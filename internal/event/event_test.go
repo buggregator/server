@@ -1,6 +1,7 @@
 package event
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"testing"
@@ -173,4 +174,35 @@ func (m *mockMapper) ToPreview(_ json.RawMessage) (json.RawMessage, error) {
 
 func (m *mockMapper) ToSearchableText(_ json.RawMessage) string {
 	return m.searchText
+}
+
+func TestBuildPreview_IsSticky(t *testing.T) {
+	reg := NewPreviewRegistry()
+	// The mapper drops every field it does not know, as module mappers do.
+	reg.Register("mapped", &mockMapper{previewPayload: json.RawMessage(`{"message":"m"}`)})
+
+	cases := []struct {
+		name, typ, payload string
+		want               bool
+	}{
+		{"mapped type, sticky", "mapped", `{"message":"m","is_sticky":true}`, true},
+		{"no mapper, sticky", "custom", `{"is_sticky":true,"x":1}`, true},
+		{"absent", "mapped", `{"message":"m"}`, false},
+		{"false", "mapped", `{"is_sticky":false}`, false},
+		{"string, not bool", "mapped", `{"is_sticky":"true"}`, false},
+		{"nested only", "mapped", `{"context":{"is_sticky":true}}`, false},
+		{"not json", "mapped", `"is_sticky"`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := reg.BuildPreview(Event{UUID: "u", Type: c.typ, Payload: json.RawMessage(c.payload)})
+			if p.IsSticky != c.want {
+				t.Errorf("IsSticky = %v, want %v", p.IsSticky, c.want)
+			}
+			b, _ := json.Marshal(p)
+			if has := bytes.Contains(b, []byte(`"is_sticky"`)); has != c.want {
+				t.Errorf("JSON %s: is_sticky present = %v, want %v", b, has, c.want)
+			}
+		})
+	}
 }
