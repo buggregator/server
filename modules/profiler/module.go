@@ -63,3 +63,28 @@ func (m *Module) OnEventStored(ev event.Event) {
 		slog.Warn("profiler: failed to store profile", "err", err)
 	}
 }
+
+// OnEventReplaced removes the profile of a profiler event replaced by key:
+// nothing links to it any more (the event now names the new profile).
+func (m *Module) OnEventReplaced(old, replacement event.Event) {
+	if old.Type != "profiler" || m.db == nil {
+		return
+	}
+	var prev, next struct {
+		ProfileUUID string `json:"profile_uuid"`
+	}
+	if json.Unmarshal(old.Payload, &prev) != nil || prev.ProfileUUID == "" {
+		return
+	}
+	_ = json.Unmarshal(replacement.Payload, &next)
+	if prev.ProfileUUID == next.ProfileUUID {
+		return
+	}
+	if _, err := m.db.Exec(`DELETE FROM profile_edges WHERE profile_uuid = ?`, prev.ProfileUUID); err != nil {
+		slog.Warn("profiler: failed to delete replaced profile edges", "err", err)
+		return
+	}
+	if _, err := m.db.Exec(`DELETE FROM profiles WHERE uuid = ?`, prev.ProfileUUID); err != nil {
+		slog.Warn("profiler: failed to delete replaced profile", "err", err)
+	}
+}

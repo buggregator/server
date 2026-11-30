@@ -48,6 +48,12 @@ type Store interface {
 	// UpdatePayload replaces the payload of a stored event; ErrNotFound when
 	// there is none.
 	UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error
+	// FindByReplaceKey returns the stored event of project and type with
+	// this replace key; nil when there is none.
+	FindByReplaceKey(ctx context.Context, project, eventType, key string) (*Event, error)
+	// Replace gives the stored event uuid the payload, timestamp and replace
+	// key of ev, keeping its uuid and pin; ErrNotFound when there is none.
+	Replace(ctx context.Context, uuid string, ev Event) error
 	Pin(ctx context.Context, uuid string) error
 	Unpin(ctx context.Context, uuid string) error
 }

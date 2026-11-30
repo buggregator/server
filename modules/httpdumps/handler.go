@@ -29,7 +29,14 @@ func (h *handler) Match(r *http.Request) bool {
 }
 
 func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
-	eventUUID := event.GenerateUUID()
+	// A request with a replace key that matches a stored dump reuses its
+	// uuid: the dump is updated in place and the old attachments go.
+	replaceKey := event.NormalizeReplaceKey(r.Header.Get("X-Buggregator-Replace-Key"))
+	eventUUID := storage.ReuseReplacedEvent(r.Context(), h.db, h.attachments, "http_dump_attachments",
+		r.Header.Get("X-Buggregator-Detected-Project"), "http-dump", replaceKey)
+	if eventUUID == "" {
+		eventUUID = event.GenerateUUID()
+	}
 
 	// Headers as arrays (PSR-7 format).
 	headers := make(map[string][]string)
@@ -156,8 +163,9 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	b, _ := json.Marshal(payload)
 
 	return &event.Incoming{
-		UUID:    eventUUID,
-		Type:    "http-dump",
-		Payload: json.RawMessage(b),
+		UUID:       eventUUID,
+		Type:       "http-dump",
+		Payload:    json.RawMessage(b),
+		ReplaceKey: replaceKey,
 	}, nil
 }

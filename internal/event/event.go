@@ -15,6 +15,9 @@ type Event struct {
 	Timestamp float64         `json:"timestamp"`
 	Project   string          `json:"project,omitempty"`
 	IsPinned  bool            `json:"is_pinned"`
+	// ReplaceKey: an event of the same project and type with this key
+	// replaces the stored one in place instead of adding a new entry.
+	ReplaceKey string `json:"replace_key,omitempty"`
 }
 
 // Incoming is what an ingestion handler produces before storage.
@@ -23,6 +26,14 @@ type Incoming struct {
 	Type    string
 	Payload json.RawMessage
 	Project string
+
+	// ReplaceKey, when set, makes this event replace the stored event of the
+	// same project, type and key: that event keeps its uuid and pin and gets
+	// this payload and time. The module sets it from its own field (Monolog
+	// context, Sentry tag, mail header); the HTTP pipeline falls back to the
+	// X-Buggregator-Replace-Key header, and EventService to a top-level
+	// "replace_key" in the payload.
+	ReplaceKey string
 
 	// Merge, when set, folds this payload into a stored event with the same
 	// UUID and type instead of storing a new one (Ray sends follow-ups such
@@ -61,6 +72,9 @@ type Preview struct {
 	// (top-level "is_sticky": true in the payload). Set for every type,
 	// since a module's preview payload drops fields it does not know.
 	IsSticky bool `json:"is_sticky,omitempty"`
+	// ReplaceKey: the event is updated in place by later events with the
+	// same key (a live tile).
+	ReplaceKey string `json:"replace_key,omitempty"`
 	// Facets are the event's filterable values ({"host": ["web-1"]}), so
 	// the UI can filter live events the same way the API does.
 	Facets map[string][]string `json:"facets,omitempty"`
@@ -73,10 +87,11 @@ func NewEvent(inc *Incoming) Event {
 		uuid = GenerateUUID()
 	}
 	return Event{
-		UUID:      uuid,
-		Type:      inc.Type,
-		Payload:   inc.Payload,
-		Timestamp: float64(time.Now().UnixMicro()) / 1_000_000,
-		Project:   inc.Project,
+		UUID:       uuid,
+		Type:       inc.Type,
+		Payload:    inc.Payload,
+		Timestamp:  float64(time.Now().UnixMicro()) / 1_000_000,
+		Project:    inc.Project,
+		ReplaceKey: inc.ReplaceKey,
 	}
 }

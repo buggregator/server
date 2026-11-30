@@ -61,7 +61,7 @@ func (m *Module) Name() string { return "Xdebug Trace" }
 func (m *Module) Type() string { return Type }
 
 func (m *Module) HTTPHandler() module.HTTPIngestionHandler {
-	return &handler{dir: m.dir, limits: m.limits}
+	return &handler{dir: m.dir, limits: m.limits, db: func() *sql.DB { return m.db }}
 }
 
 func (m *Module) PreviewMapper() event.PreviewMapper { return previewMapper{} }

@@ -23,7 +23,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`)
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +267,7 @@ func TestOpenPooled_ConcurrentWritesAndReads(t *testing.T) {
 
 	if _, err := db.Exec(`CREATE TABLE events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestOpenPooled_InMemoryUsesOneConnection(t *testing.T) {
 
 			if _, err := db.Exec(`CREATE TABLE events (
 				uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-				timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+				timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 			)`); err != nil {
 				t.Fatal(err)
 			}

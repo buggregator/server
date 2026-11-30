@@ -22,12 +22,31 @@ func projectKey(project string) string {
 // storeErrorEvent stores a parsed error event with its exceptions and breadcrumbs
 // in a single DB transaction.
 func storeErrorEvent(db *sql.DB, ev *ErrorEvent, payload json.RawMessage, projectID string) (string, error) {
+	return storeErrorEventReplacing(db, ev, payload, projectID, false)
+}
+
+// storeErrorEventReplacing stores the error event like storeErrorEvent; with
+// replace it first removes the rows stored under the same event_id (the
+// earlier event of a replace key), in the same transaction.
+func storeErrorEventReplacing(db *sql.DB, ev *ErrorEvent, payload json.RawMessage, projectID string, replace bool) (string, error) {
 	projectID = projectKey(projectID)
 	tx, err := db.Begin()
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+
+	if replace && ev.EventID != "" {
+		for _, q := range []string{
+			`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN (SELECT id FROM sentry_error_events WHERE event_id = ?)`,
+			`DELETE FROM sentry_exceptions WHERE error_event_id IN (SELECT id FROM sentry_error_events WHERE event_id = ?)`,
+			`DELETE FROM sentry_error_events WHERE event_id = ?`,
+		} {
+			if _, err := tx.Exec(q, ev.EventID); err != nil {
+				return "", fmt.Errorf("replace sentry_error_events: %w", err)
+			}
+		}
+	}
 
 	id := event.GenerateUUID()
 	fingerprint := computeFingerprint(ev)

@@ -32,20 +32,25 @@ func (h *tcpHandler) HandleConnection(conn net.Conn) {
 			continue
 		}
 
-		// Extract project from context.
-		project := ""
+		// Extract project and replace key from context (or extra).
+		project, replaceKey := "", ""
 		if ctx, ok := payload["context"].(map[string]any); ok {
 			if p, ok := ctx["project"].(string); ok {
 				project = p
 			}
+			replaceKey, _ = ctx["replace_key"].(string)
+		}
+		if extra, ok := payload["extra"].(map[string]any); ok && replaceKey == "" {
+			replaceKey, _ = extra["replace_key"].(string)
 		}
 
 		b, _ := json.Marshal(payload)
 
 		inc := &event.Incoming{
-			Type:    "monolog",
-			Payload: json.RawMessage(b),
-			Project: project,
+			Type:       "monolog",
+			Payload:    json.RawMessage(b),
+			Project:    project,
+			ReplaceKey: replaceKey,
 		}
 
 		if err := h.eventService.HandleIncoming(context.Background(), inc); err != nil {

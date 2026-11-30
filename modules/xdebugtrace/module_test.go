@@ -36,7 +36,7 @@ func newEnv(t *testing.T, limits Limits) *testEnv {
 	t.Cleanup(func() { db.Close() })
 	if _, err := db.Exec(`CREATE TABLE events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`); err != nil {
 		t.Fatal(err)
 	}

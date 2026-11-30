@@ -212,7 +212,7 @@ func setupTestDB(t *testing.T) *storage.SQLiteStore {
 	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestInstrumentedStore_StoreAndGauge(t *testing.T) {
 	db, _ := storage.Open(":memory:")
 	db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`)
 	defer db.Close()
 
@@ -263,7 +263,7 @@ func TestInstrumentedStore_DeleteDecrementsGauge(t *testing.T) {
 	db, _ := storage.Open(":memory:")
 	db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`)
 	defer db.Close()
 
@@ -295,7 +295,7 @@ func TestInstrumentedStore_QueryDuration(t *testing.T) {
 	db, _ := storage.Open(":memory:")
 	db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`)
 	defer db.Close()
 
@@ -317,7 +317,7 @@ func TestInstrumentedStore_SeedGauge(t *testing.T) {
 	db, _ := storage.Open(":memory:")
 	db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0
+		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
 	)`)
 	// Pre-populate.
 	db.Exec(`INSERT INTO events (uuid, type, payload, timestamp, project, is_pinned) VALUES ('a', 'sentry', '{}', '1.0', 'default', 0)`)

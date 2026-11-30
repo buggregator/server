@@ -113,6 +113,16 @@ func (r *Registry) NotifyEventsDeleted(uuids []string) {
 	}
 }
 
+// NotifyEventReplaced calls OnEventReplaced on modules that implement
+// EventReplaceListener.
+func (r *Registry) NotifyEventReplaced(old, replacement event.Event) {
+	for _, m := range r.modules {
+		if l, ok := m.(EventReplaceListener); ok {
+			l.OnEventReplaced(old, replacement)
+		}
+	}
+}
+
 // AgePruners returns the modules that implement AgePruner.
 func (r *Registry) AgePruners() []AgePruner {
 	var out []AgePruner

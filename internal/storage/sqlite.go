@@ -145,8 +145,8 @@ func (s *SQLiteStore) deleteReturning(ctx context.Context, query string, args ..
 
 func (s *SQLiteStore) Store(ctx context.Context, ev event.Event) error {
 	payload, _ := json.Marshal(json.RawMessage(ev.Payload))
-	const insert = `INSERT INTO events (uuid, type, payload, timestamp, project, is_pinned) VALUES (?, ?, ?, ?, ?, ?)`
-	args := []any{ev.UUID, ev.Type, string(payload), fmt.Sprintf("%.6f", ev.Timestamp), ev.Project, boolToInt(ev.IsPinned)}
+	const insert = `INSERT INTO events (uuid, type, payload, timestamp, project, is_pinned, replace_key) VALUES (?, ?, ?, ?, ?, ?, ?)`
+	args := []any{ev.UUID, ev.Type, string(payload), fmt.Sprintf("%.6f", ev.Timestamp), ev.Project, boolToInt(ev.IsPinned), nullString(ev.ReplaceKey)}
 
 	var facets []event.Facet
 	if s.facets != nil {
@@ -179,13 +179,13 @@ func (s *SQLiteStore) Store(ctx context.Context, ev event.Event) error {
 
 func (s *SQLiteStore) FindByUUID(ctx context.Context, uuid string) (*event.Event, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT uuid, type, payload, timestamp, project, is_pinned FROM events WHERE uuid = ?`, uuid,
+		`SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events WHERE uuid = ?`, uuid,
 	)
 	return scanEvent(row)
 }
 
 func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
-	query := `SELECT uuid, type, payload, timestamp, project, is_pinned FROM events`
+	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
 	conditions, args := eventConditions(opts, "", "")
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
@@ -266,8 +266,28 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) e
 }
 
 func (s *SQLiteStore) UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error {
+	return s.update(ctx, uuid, `UPDATE events SET payload = ? WHERE uuid = ?`, string(payload), uuid)
+}
+
+func (s *SQLiteStore) FindByReplaceKey(ctx context.Context, project, eventType, key string) (*event.Event, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events
+		WHERE project = ? AND type = ? AND replace_key = ? LIMIT 1`, project, eventType, key)
+	return scanEvent(row)
+}
+
+func (s *SQLiteStore) Replace(ctx context.Context, uuid string, ev event.Event) error {
+	payload, _ := json.Marshal(json.RawMessage(ev.Payload))
+	return s.update(ctx, uuid,
+		`UPDATE events SET payload = ?, timestamp = ?, replace_key = ? WHERE uuid = ?`,
+		string(payload), fmt.Sprintf("%.6f", ev.Timestamp), nullString(ev.ReplaceKey), uuid)
+}
+
+// update runs an UPDATE of one event (its last argument is the uuid) and
+// rewrites the event's facets and search text from the new payload.
+func (s *SQLiteStore) update(ctx context.Context, uuid, query string, args ...any) error {
 	if s.facets == nil && s.search == nil {
-		res, err := s.db.ExecContext(ctx, `UPDATE events SET payload = ? WHERE uuid = ?`, string(payload), uuid)
+		res, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -277,15 +297,14 @@ func (s *SQLiteStore) UpdatePayload(ctx context.Context, uuid string, payload js
 		return nil
 	}
 
-	// The merged payload may carry new facets (a Ray follow-up with origin).
+	// The new payload may carry new facets (a Ray follow-up with origin).
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	var eventType string
-	err = tx.QueryRowContext(ctx,
-		`UPDATE events SET payload = ? WHERE uuid = ? RETURNING type`, string(payload), uuid).Scan(&eventType)
+	var eventType, payload string
+	err = tx.QueryRowContext(ctx, query+` RETURNING type, payload`, args...).Scan(&eventType, &payload)
 	if err == sql.ErrNoRows {
 		return event.ErrNotFound
 	}
@@ -293,12 +312,12 @@ func (s *SQLiteStore) UpdatePayload(ctx context.Context, uuid string, payload js
 		return err
 	}
 	if s.facets != nil {
-		if err := writeFacets(ctx, tx, uuid, s.facets(eventType, payload)); err != nil {
+		if err := writeFacets(ctx, tx, uuid, s.facets(eventType, json.RawMessage(payload))); err != nil {
 			return err
 		}
 	}
 	if s.search != nil {
-		if err := writeSearch(ctx, tx, uuid, s.search(eventType, payload)); err != nil {
+		if err := writeSearch(ctx, tx, uuid, s.search(eventType, json.RawMessage(payload))); err != nil {
 			return err
 		}
 	}
@@ -324,8 +343,9 @@ func scanEvent(row scannable) (*event.Event, error) {
 	var payload string
 	var ts string
 	var pinned int
+	var replaceKey sql.NullString
 
-	if err := row.Scan(&ev.UUID, &ev.Type, &payload, &ts, &ev.Project, &pinned); err != nil {
+	if err := row.Scan(&ev.UUID, &ev.Type, &payload, &ts, &ev.Project, &pinned, &replaceKey); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -335,6 +355,7 @@ func scanEvent(row scannable) (*event.Event, error) {
 	ev.Payload = json.RawMessage(payload)
 	fmt.Sscanf(ts, "%f", &ev.Timestamp)
 	ev.IsPinned = pinned != 0
+	ev.ReplaceKey = replaceKey.String
 	return &ev, nil
 }
 
@@ -343,14 +364,16 @@ func scanEventRows(rows *sql.Rows) (*event.Event, error) {
 	var payload string
 	var ts string
 	var pinned int
+	var replaceKey sql.NullString
 
-	if err := rows.Scan(&ev.UUID, &ev.Type, &payload, &ts, &ev.Project, &pinned); err != nil {
+	if err := rows.Scan(&ev.UUID, &ev.Type, &payload, &ts, &ev.Project, &pinned, &replaceKey); err != nil {
 		return nil, err
 	}
 
 	ev.Payload = json.RawMessage(payload)
 	fmt.Sscanf(ts, "%f", &ev.Timestamp)
 	ev.IsPinned = pinned != 0
+	ev.ReplaceKey = replaceKey.String
 	return &ev, nil
 }
 
@@ -359,4 +382,12 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// nullString stores an empty string as NULL.
+func nullString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
