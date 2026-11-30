@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 type handler struct {
@@ -111,8 +113,16 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 			body = enriched
 		}
 
+		// A replace key keeps the stored event's uuid: the error rows go
+		// under it too, so the feed card and the Errors pages agree.
+		replace := false
+		if kept := h.replacedUUID(body, project); kept != "" {
+			uuid, replace = kept, true
+			body = injectEventID(body, kept)
+		}
+
 		// Store structured data if DB is available.
-		h.storeJSONEvent(body, project)
+		h.storeJSONEvent(body, project, replace)
 
 		// Detect transactions (have spans + start_timestamp but no exception).
 		// Transactions are stored in structured tables but should not appear
@@ -136,7 +146,7 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 }
 
 // storeJSONEvent stores a plain JSON error event in structured tables.
-func (h *handler) storeJSONEvent(body []byte, project string) {
+func (h *handler) storeJSONEvent(body []byte, project string, replace bool) {
 	if h.db == nil {
 		return
 	}
@@ -146,9 +156,20 @@ func (h *handler) storeJSONEvent(body []byte, project string) {
 		return
 	}
 
-	if _, err := storeErrorEvent(h.db, &ev, body, project); err != nil {
+	if _, err := storeErrorEventReplacing(h.db, &ev, body, project, replace); err != nil {
 		slog.Warn("sentry: failed to store structured error event", "err", err)
 	}
+}
+
+// replacedUUID is the uuid of the stored Sentry event with the payload's
+// replace key (the tag, else a root "replace_key" as EventService reads
+// it), or "" when there is none.
+func (h *handler) replacedUUID(payload []byte, project string) string {
+	key := replaceKeyTag(payload)
+	if key == "" {
+		key = event.PayloadReplaceKey(payload)
+	}
+	return storage.FindReplacedEvent(context.Background(), h.db, project, "sentry", key)
 }
 
 // handleEnvelope parses Sentry envelope format and routes each item
@@ -318,6 +339,14 @@ func (h *handler) handleEventItem(item EnvelopeItem, envelopeEventID string, pro
 		payload = injectEventID(payload, envelopeEventID)
 	}
 
+	// A replace key keeps the stored event's uuid (see Handle).
+	replace := false
+	if kept := h.replacedUUID(payload, project); kept != "" {
+		uuid, replace = kept, true
+		ev.EventID = kept
+		payload = injectEventID(payload, kept)
+	}
+
 	payload = normalizeExceptionList(payload)
 
 	// Resolve source code for browser/JS frames that only carry file+line.
@@ -327,7 +356,7 @@ func (h *handler) handleEventItem(item EnvelopeItem, envelopeEventID string, pro
 	}
 
 	if parsed && h.db != nil {
-		if _, err := storeErrorEvent(h.db, &ev, payload, project); err != nil {
+		if _, err := storeErrorEventReplacing(h.db, &ev, payload, project, replace); err != nil {
 			slog.Warn("sentry: failed to store structured error event", "err", err)
 		}
 	}

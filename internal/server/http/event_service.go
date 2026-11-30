@@ -59,7 +59,9 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 	}
 
 	// Merges and replaces read a stored event and write it back: one at a
-	// time, so two follow-ups or two events with one key do not race.
+	// time, so two follow-ups or two events with one key do not race. The
+	// lock is held through store, broadcast and NotifyEventStored (webhooks
+	// included): fine at a debugging tool's event rates.
 	if (inc.Merge != nil && inc.UUID != "") || inc.ReplaceKey != "" {
 		mergeMu.Lock()
 		defer mergeMu.Unlock()

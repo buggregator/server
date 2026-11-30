@@ -1,25 +1,36 @@
 package xdebugtrace
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // HeaderDetectedType is set by the ingestion pipeline from
 // X-Buggregator-Event or the DSN userinfo (xdebug-trace@host).
 const headerDetectedType = "X-Buggregator-Detected-Type"
 
+// Set by the ingestion pipeline (see internal/server/http/ingestion.go).
+const (
+	headerDetectedProject = "X-Buggregator-Detected-Project"
+	headerReplaceKey      = "X-Buggregator-Replace-Key"
+)
+
 type handler struct {
 	dir    string
 	limits Limits
+	// db finds the stored trace of a replace key; nil before OnInit.
+	db func() *sql.DB
 }
 
 func (h *handler) Priority() int { return 41 }
@@ -89,6 +100,13 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	}
 	ok = true
 
+	// A replace key keeps the stored trace's uuid: move the new files under
+	// it, so the payload, the index and the startup sweep all agree.
+	if kept := h.replacedUUID(r); kept != "" && kept != uuid {
+		name = h.moveTrace(uuid, kept, name, len(index) > 0)
+		uuid = kept
+	}
+
 	p := Payload{
 		File:       name,
 		Name:       headerValue(r, "X-Buggregator-Trace-Name"),
@@ -99,6 +117,46 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	}
 	b, _ := json.Marshal(p)
 	return &event.Incoming{UUID: uuid, Type: Type, Payload: b}, nil
+}
+
+// replacedUUID is the uuid of the stored trace with the request's replace
+// key, or "" when there is none.
+func (h *handler) replacedUUID(r *http.Request) string {
+	if h.db == nil {
+		return ""
+	}
+	kept := storage.FindReplacedEvent(r.Context(), h.db(), r.Header.Get(headerDetectedProject),
+		Type, r.Header.Get(headerReplaceKey))
+	if !validUUID(kept) {
+		return ""
+	}
+	return kept
+}
+
+// moveTrace renames the files written under uuid to kept, replacing the
+// kept trace's files, and returns the new trace file name. A file of the
+// kept trace the new one has no counterpart for (the other compression,
+// an index) is removed.
+func (h *handler) moveTrace(uuid, kept, name string, hasIndex bool) string {
+	ext := strings.TrimPrefix(name, uuid)
+	keptName := kept + ext
+	if err := os.Rename(filepath.Join(h.dir, name), filepath.Join(h.dir, keptName)); err != nil {
+		slog.Warn("xdebug-trace: failed to move replaced trace", "err", err)
+		return name
+	}
+	for _, other := range []string{extPlain, extGzip} {
+		if other != ext {
+			os.Remove(filepath.Join(h.dir, kept+other))
+		}
+	}
+	if hasIndex {
+		if err := os.Rename(filepath.Join(h.dir, uuid+extIndex), filepath.Join(h.dir, kept+extIndex)); err != nil {
+			slog.Warn("xdebug-trace: failed to move replaced index", "err", err)
+		}
+	} else {
+		os.Remove(filepath.Join(h.dir, kept+extIndex))
+	}
+	return keptName
 }
 
 // headerValue trims a client header to a sane length.
