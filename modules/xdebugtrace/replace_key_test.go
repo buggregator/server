@@ -104,6 +104,23 @@ func TestReplaceKey_FilesFollowTheEvent(t *testing.T) {
 		t.Fatalf("after the sweep: files %v, want %v", got, want)
 	}
 
+	// The kept name cannot be taken (here: a directory is in the way): the
+	// upload fails and the stored trace keeps its files and payload.
+	blocker := filepath.Join(dir, kept+extPlain)
+	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(sample)))
+	r.Header.Set(headerDetectedType, Type)
+	r.Header.Set(headerReplaceKey, "checkout")
+	if in, err := mod.HTTPHandler().Handle(r); err == nil {
+		t.Fatalf("upload over a blocked name: %+v, want an error", in)
+	}
+	os.RemoveAll(blocker)
+	if got := files(); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("files after the failed replace %v, want %v", got, want)
+	}
+
 	// Without a key a trace is a new event with files of its own.
 	upload([]byte(sample), "")
 	if got := files(); len(got) != 4 {
