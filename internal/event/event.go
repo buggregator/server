@@ -57,6 +57,10 @@ type Preview struct {
 	Project        string          `json:"project,omitempty"`
 	SearchableText string          `json:"searchable_text"`
 	IsPinned       bool            `json:"is_pinned"`
+	// IsSticky: the sender asked the UI to keep the event on top
+	// (top-level "is_sticky": true in the payload). Set for every type,
+	// since a module's preview payload drops fields it does not know.
+	IsSticky bool `json:"is_sticky,omitempty"`
 	// Facets are the event's filterable values ({"host": ["web-1"]}), so
 	// the UI can filter live events the same way the API does.
 	Facets map[string][]string `json:"facets,omitempty"`

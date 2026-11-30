@@ -1,6 +1,9 @@
 package event
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // PreviewMapper transforms full event payloads into preview/searchable form.
 type PreviewMapper interface {
@@ -34,6 +37,7 @@ func (r *PreviewRegistry) BuildPreview(ev Event) Preview {
 		Timestamp: ev.Timestamp,
 		Project:   ev.Project,
 		IsPinned:  ev.IsPinned,
+		IsSticky:  payloadIsSticky(ev.Payload),
 	}
 
 	mapper := r.Get(ev.Type)
@@ -46,6 +50,18 @@ func (r *PreviewRegistry) BuildPreview(ev Event) Preview {
 	p.Facets = FacetMap(r.Facets(ev.Type, ev.Payload))
 
 	return p
+}
+
+// payloadIsSticky reports a top-level "is_sticky": true in a payload. The
+// substring check skips decoding payloads that do not mention it.
+func payloadIsSticky(payload json.RawMessage) bool {
+	if !bytes.Contains(payload, []byte(`"is_sticky"`)) {
+		return false
+	}
+	var p struct {
+		IsSticky bool `json:"is_sticky"`
+	}
+	return json.Unmarshal(payload, &p) == nil && p.IsSticky
 }
 
 // Facets returns the filterable values of a payload of eventType, or nil
