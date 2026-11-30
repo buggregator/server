@@ -34,11 +34,21 @@ func TestReplaceKeyTag(t *testing.T) {
 	}
 }
 
-// TestReplaceKey_ErrorRowsFollowTheFeedEvent: errors with one replace_key tag
-// (plain /store and an envelope) replace the feed event in place, and the
-// structured error rows follow it: one row, under the feed event's uuid,
-// with the newest payload.
+// TestReplaceKey_ErrorRowsFollowTheFeedEvent: errors with one replace key
+// (plain /store and an envelope; the key as a tag or as the request header)
+// replace the feed event in place, and the structured error rows follow it:
+// one row, under the feed event's uuid, with the newest payload.
 func TestReplaceKey_ErrorRowsFollowTheFeedEvent(t *testing.T) {
+	for _, viaHeader := range []bool{false, true} {
+		name := "tag"
+		if viaHeader {
+			name = "header"
+		}
+		t.Run(name, func(t *testing.T) { testErrorRowsFollow(t, viaHeader) })
+	}
+}
+
+func testErrorRowsFollow(t *testing.T, viaHeader bool) {
 	db := setupTestDB(t)
 	m := storage.NewMigrator(db)
 	if err := m.AddFromFS("core", storage.CoreMigrations, "migrations"); err != nil {
@@ -54,7 +64,7 @@ func TestReplaceKey_ErrorRowsFollowTheFeedEvent(t *testing.T) {
 
 	errorJSON := func(id, msg, key string) string {
 		tags := `{}`
-		if key != "" {
+		if key != "" && !viaHeader {
 			tags = `{"replace_key":"` + key + `"}`
 		}
 		return `{"event_id":"` + id + `","level":"error","platform":"php","tags":` + tags +
@@ -63,9 +73,16 @@ func TestReplaceKey_ErrorRowsFollowTheFeedEvent(t *testing.T) {
 	}
 	send := func(path, body string) {
 		t.Helper()
-		inc, err := h.Handle(httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if viaHeader && !strings.Contains(body, "plain") {
+			r.Header.Set(httpserver.HeaderReplaceKey, "health")
+		}
+		inc, err := h.Handle(r)
 		if err != nil || inc == nil {
 			t.Fatalf("handle %s: %v, %v", path, inc, err)
+		}
+		if inc.ReplaceKey == "" { // as the ingestion pipeline does
+			inc.ReplaceKey = r.Header.Get(httpserver.HeaderReplaceKey)
 		}
 		if err := es.HandleIncoming(ctx, inc); err != nil {
 			t.Fatal(err)
@@ -125,5 +142,50 @@ func TestReplaceKey_ErrorRowsFollowTheFeedEvent(t *testing.T) {
 	db.QueryRow(`SELECT COUNT(*) FROM sentry_exceptions WHERE error_event_id NOT IN (SELECT id FROM sentry_error_events)`).Scan(&orphans)
 	if orphans != 0 {
 		t.Errorf("%d exception rows left without their error event", orphans)
+	}
+}
+
+// TestReplaceKey_TransactionDoesNotReplace: a legacy /store transaction
+// carrying the tag (a scope tag is on every event) leaves the stored error
+// and its rows alone.
+func TestReplaceKey_TransactionDoesNotReplace(t *testing.T) {
+	db := setupTestDB(t)
+	m := storage.NewMigrator(db)
+	if err := m.AddFromFS("core", storage.CoreMigrations, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	store := storage.NewSQLiteStore(db)
+	es := httpserver.NewEventService(store, ws.NewHub(), module.NewRegistry(), nil, db)
+	h := &handler{db: db}
+	ctx := context.Background()
+
+	inc, err := h.Handle(httptest.NewRequest(http.MethodPost, "/api/1/store/", strings.NewReader(
+		`{"event_id":"ccccccccccccccccccccccccccccccc1","level":"error","tags":{"replace_key":"health"},`+
+			`"exception":{"values":[{"type":"RuntimeException","value":"boom"}]}}`)))
+	if err != nil || inc == nil {
+		t.Fatalf("error: %v, %v", inc, err)
+	}
+	if err := es.HandleIncoming(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	txn, err := h.Handle(httptest.NewRequest(http.MethodPost, "/api/1/store/", strings.NewReader(
+		`{"event_id":"ccccccccccccccccccccccccccccccc2","type":"transaction","transaction":"GET /","tags":{"replace_key":"health"},`+
+			`"start_timestamp":1,"timestamp":2,"spans":[]}`)))
+	if err != nil || txn != nil {
+		t.Fatalf("transaction: %v, %v", txn, err)
+	}
+
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM sentry_error_events WHERE event_id = ? AND payload LIKE '%boom%'`,
+		"ccccccccccccccccccccccccccccccc1").Scan(&n)
+	if n != 1 {
+		t.Errorf("error rows of the stored error = %d, want 1 (untouched by the transaction)", n)
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM sentry_exceptions`).Scan(&n)
+	if n != 1 {
+		t.Errorf("exception rows = %d, want 1", n)
 	}
 }

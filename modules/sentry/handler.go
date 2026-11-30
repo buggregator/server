@@ -98,6 +98,10 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		project = h.projectByKey(publicKey(r))
 	}
 
+	// The replace key header: the pipeline gives it to the feed event when
+	// the payload has no tag, so the error rows must follow it too.
+	headerKey := r.Header.Get(httpserver.HeaderReplaceKey)
+
 	// Try parsing as plain JSON first (legacy /store format).
 	var parsed map[string]any
 	if json.Unmarshal(body, &parsed) == nil {
@@ -114,11 +118,14 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		}
 
 		// A replace key keeps the stored event's uuid: the error rows go
-		// under it too, so the feed card and the Errors pages agree.
+		// under it too, so the feed card and the Errors pages agree. A
+		// transaction is no feed event: it never replaces one.
 		replace := false
-		if kept := h.replacedUUID(body, project); kept != "" {
-			uuid, replace = kept, true
-			body = injectEventID(body, kept)
+		if !isTransaction(parsed) {
+			if kept := h.replacedUUID(body, project, headerKey); kept != "" {
+				uuid, replace = kept, true
+				body = injectEventID(body, kept)
+			}
 		}
 
 		// Store structured data if DB is available.
@@ -142,7 +149,7 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	}
 
 	// Not valid JSON — parse as envelope format.
-	return h.handleEnvelope(body, project)
+	return h.handleEnvelopeKey(body, project, headerKey)
 }
 
 // storeJSONEvent stores a plain JSON error event in structured tables.
@@ -161,11 +168,15 @@ func (h *handler) storeJSONEvent(body []byte, project string, replace bool) {
 	}
 }
 
-// replacedUUID is the uuid of the stored Sentry event with the payload's
-// replace key (the tag, else a root "replace_key" as EventService reads
-// it), or "" when there is none.
-func (h *handler) replacedUUID(payload []byte, project string) string {
+// replacedUUID is the uuid of the stored Sentry event with the event's
+// replace key, or "" when there is none. The key is found in the order the
+// pipeline uses for the feed event: the tag, the request header, a root
+// "replace_key".
+func (h *handler) replacedUUID(payload []byte, project, headerKey string) string {
 	key := replaceKeyTag(payload)
+	if key == "" {
+		key = headerKey
+	}
 	if key == "" {
 		key = event.PayloadReplaceKey(payload)
 	}
@@ -175,6 +186,11 @@ func (h *handler) replacedUUID(payload []byte, project string) string {
 // handleEnvelope parses Sentry envelope format and routes each item
 // to the appropriate storage function.
 func (h *handler) handleEnvelope(body []byte, project string) (*event.Incoming, error) {
+	return h.handleEnvelopeKey(body, project, "")
+}
+
+// handleEnvelopeKey is handleEnvelope with the request's replace key header.
+func (h *handler) handleEnvelopeKey(body []byte, project, headerKey string) (*event.Incoming, error) {
 	envHeader, items, err := parseEnvelopeItems(body)
 	if err != nil {
 		return nil, err
@@ -195,7 +211,7 @@ func (h *handler) handleEnvelope(body []byte, project string) (*event.Incoming, 
 	for _, item := range items {
 		switch item.Type {
 		case "event":
-			uuid, payload := h.handleEventItem(item, envHeader.EventID, project)
+			uuid, payload := h.handleEventItemKey(item, envHeader.EventID, project, headerKey)
 			if uuid != "" {
 				primaryUUID = uuid
 			}
@@ -315,6 +331,11 @@ func replaceKeyTag(payload []byte) string {
 // envelopeEventID is the event_id from the envelope header — Sentry SDK v4+
 // omits event_id from the item payload, so we inject it when missing.
 func (h *handler) handleEventItem(item EnvelopeItem, envelopeEventID string, project string) (string, json.RawMessage) {
+	return h.handleEventItemKey(item, envelopeEventID, project, "")
+}
+
+// handleEventItemKey is handleEventItem with the request's replace key header.
+func (h *handler) handleEventItemKey(item EnvelopeItem, envelopeEventID, project, headerKey string) (string, json.RawMessage) {
 	var ev ErrorEvent
 	parsed := true
 	if err := json.Unmarshal(item.Payload, &ev); err != nil {
@@ -341,7 +362,7 @@ func (h *handler) handleEventItem(item EnvelopeItem, envelopeEventID string, pro
 
 	// A replace key keeps the stored event's uuid (see Handle).
 	replace := false
-	if kept := h.replacedUUID(payload, project); kept != "" {
+	if kept := h.replacedUUID(payload, project, headerKey); kept != "" {
 		uuid, replace = kept, true
 		ev.EventID = kept
 		payload = injectEventID(payload, kept)

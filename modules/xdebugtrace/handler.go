@@ -103,8 +103,15 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	// A replace key keeps the stored trace's uuid: move the new files under
 	// it, so the payload, the index and the startup sweep all agree.
 	if kept := h.replacedUUID(r); kept != "" && kept != uuid {
-		name = h.moveTrace(uuid, kept, name, len(index) > 0)
-		uuid = kept
+		keptName, err := h.moveTrace(uuid, kept, name, len(index) > 0)
+		if err != nil {
+			// The pipeline would still replace the stored trace by the key
+			// header, under its uuid: fail the upload, keep the old trace.
+			os.Remove(filepath.Join(h.dir, name))
+			os.Remove(filepath.Join(h.dir, uuid+extIndex))
+			return nil, fmt.Errorf("xdebug-trace: replace trace: %w", err)
+		}
+		name, uuid = keptName, kept
 	}
 
 	p := Payload{
@@ -136,13 +143,13 @@ func (h *handler) replacedUUID(r *http.Request) string {
 // moveTrace renames the files written under uuid to kept, replacing the
 // kept trace's files, and returns the new trace file name. A file of the
 // kept trace the new one has no counterpart for (the other compression,
-// an index) is removed.
-func (h *handler) moveTrace(uuid, kept, name string, hasIndex bool) string {
+// an index) is removed. An error when the trace file could not be moved:
+// the kept trace's files are then untouched.
+func (h *handler) moveTrace(uuid, kept, name string, hasIndex bool) (string, error) {
 	ext := strings.TrimPrefix(name, uuid)
 	keptName := kept + ext
 	if err := os.Rename(filepath.Join(h.dir, name), filepath.Join(h.dir, keptName)); err != nil {
-		slog.Warn("xdebug-trace: failed to move replaced trace", "err", err)
-		return name
+		return "", err
 	}
 	for _, other := range []string{extPlain, extGzip} {
 		if other != ext {
@@ -156,7 +163,7 @@ func (h *handler) moveTrace(uuid, kept, name string, hasIndex bool) string {
 	} else {
 		os.Remove(filepath.Join(h.dir, kept+extIndex))
 	}
-	return keptName
+	return keptName, nil
 }
 
 // headerValue trims a client header to a sane length.
