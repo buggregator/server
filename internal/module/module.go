@@ -70,6 +70,14 @@ type EventDeleteListener interface {
 	OnEventsDeleted(uuids []string)
 }
 
+// EventReplaceListener is an optional Module add-on for modules that keep
+// data outside the events table keyed by something in the payload. It is
+// called after a replace key updated stored event old in place with the
+// payload of replacement (replacement.UUID is old.UUID).
+type EventReplaceListener interface {
+	OnEventReplaced(old, replacement event.Event)
+}
+
 // AgePruner is an optional Module add-on for modules that keep rows with no
 // event card (Sentry logs, metrics, traces). Retention with max_age calls it
 // to delete those rows older than cutoff; it returns how many it deleted.

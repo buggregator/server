@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,5 +205,38 @@ func TestBuildPreview_IsSticky(t *testing.T) {
 				t.Errorf("JSON %s: is_sticky present = %v, want %v", b, has, c.want)
 			}
 		})
+	}
+}
+
+func TestPayloadReplaceKey(t *testing.T) {
+	long := strings.Repeat("я", MaxReplaceKey)
+	cases := []struct {
+		name, payload, want string
+	}{
+		{"root string", `{"replace_key":"tile","v":1}`, "tile"},
+		{"trimmed", `{"replace_key":"  tile "}`, "tile"},
+		{"absent", `{"v":1}`, ""},
+		{"nested only", `{"context":{"replace_key":"x"}}`, ""},
+		{"not a string", `{"replace_key":5}`, ""},
+		{"not json", `"replace_key"`, ""},
+		{"cut to max, valid utf-8", `{"replace_key":"` + long + `"}`, strings.Repeat("я", MaxReplaceKey/2)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := PayloadReplaceKey(json.RawMessage(c.payload)); got != c.want {
+				t.Errorf("got %q (len %d), want %q", got, len(got), c.want)
+			}
+		})
+	}
+
+	reg := NewPreviewRegistry()
+	reg.Register("mapped", &mockMapper{previewPayload: json.RawMessage(`{}`)})
+	b, _ := json.Marshal(reg.BuildPreview(Event{UUID: "u", Type: "mapped", Payload: json.RawMessage(`{}`), ReplaceKey: "tile"}))
+	if !bytes.Contains(b, []byte(`"replace_key":"tile"`)) {
+		t.Errorf("preview %s lacks replace_key", b)
+	}
+	b, _ = json.Marshal(reg.BuildPreview(Event{UUID: "u", Type: "mapped", Payload: json.RawMessage(`{}`)}))
+	if bytes.Contains(b, []byte(`replace_key`)) {
+		t.Errorf("preview %s has replace_key without one", b)
 	}
 }

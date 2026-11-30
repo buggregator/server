@@ -52,12 +52,30 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 
 	// A follow-up of a stored event is merged into it. The lock covers the
 	// first insert too, so a follow-up racing its first payload still merges.
-	if inc.Merge != nil && inc.UUID != "" {
+	if inc.ReplaceKey != "" {
+		inc.ReplaceKey = event.NormalizeReplaceKey(inc.ReplaceKey)
+	} else {
+		inc.ReplaceKey = event.PayloadReplaceKey(inc.Payload)
+	}
+
+	// Merges and replaces read a stored event and write it back: one at a
+	// time, so two follow-ups or two events with one key do not race.
+	if (inc.Merge != nil && inc.UUID != "") || inc.ReplaceKey != "" {
 		mergeMu.Lock()
 		defer mergeMu.Unlock()
+	}
+
+	if inc.Merge != nil && inc.UUID != "" {
 		stored, err := s.store.FindByUUID(ctx, inc.UUID)
 		if err != nil {
 			return err
+		}
+		// A follow-up to an event that replaced another one by key: that
+		// event lives on under the uuid it replaced.
+		if kept, ok := replacedUUIDs.get(inc.UUID); stored == nil && ok {
+			if stored, err = s.store.FindByUUID(ctx, kept); err != nil {
+				return err
+			}
 		}
 		// Same project too: another project's event is never changed.
 		if stored != nil && stored.Type == inc.Type && stored.Project == inc.Project {
@@ -70,6 +88,13 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 				return err
 			}
 			// Deleted after FindByUUID: the follow-up is stored as a new event.
+		}
+	}
+
+	if inc.ReplaceKey != "" {
+		done, err := s.replace(ctx, inc)
+		if done || err != nil {
+			return err
 		}
 	}
 
@@ -104,6 +129,77 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 
 // mergeMu serializes merges: both EventService instances share one store.
 var mergeMu sync.Mutex
+
+// replace updates the stored event of inc's project, type and replace key
+// in place: it keeps its uuid and pin and gets inc's payload and time. done
+// is false when there is no such event (inc is then stored as a new one).
+// inc.UUID becomes the kept uuid, so the client's answer names it.
+func (s *EventService) replace(ctx context.Context, inc *event.Incoming) (done bool, err error) {
+	old, err := s.store.FindByReplaceKey(ctx, inc.Project, inc.Type, inc.ReplaceKey)
+	if err != nil || old == nil {
+		return false, err
+	}
+	ev := event.NewEvent(inc)
+	start := time.Now()
+	if err := s.store.Replace(ctx, old.UUID, ev); err != nil {
+		if errors.Is(err, event.ErrNotFound) {
+			return false, nil
+		}
+		if s.metrics != nil {
+			s.metrics.EventsIngestionErrors.WithLabelValues(ev.Type, "store_failed").Inc()
+		}
+		return false, err
+	}
+	if s.metrics != nil {
+		s.metrics.EventsReceivedTotal.WithLabelValues(ev.Type, ev.Project).Inc()
+		s.metrics.EventsIngestionDuration.WithLabelValues(ev.Type).Observe(time.Since(start).Seconds())
+		s.metrics.EventsPayloadBytes.WithLabelValues(ev.Type).Observe(float64(len(ev.Payload)))
+	}
+
+	replaced := *old
+	replaced.Payload = ev.Payload
+	replaced.Timestamp = ev.Timestamp
+	replaced.ReplaceKey = ev.ReplaceKey
+	if ev.UUID != old.UUID {
+		replacedUUIDs.put(ev.UUID, old.UUID)
+	}
+	inc.UUID = old.UUID
+
+	slog.Info("event replaced", "uuid", old.UUID, "type", old.Type, "project", old.Project, "replace_key", ev.ReplaceKey)
+
+	s.registry.NotifyEventReplaced(*old, replaced)
+	preview := s.registry.Previews().BuildPreview(replaced)
+	s.hub.Broadcast("events.project."+replaced.Project, "event.received", preview)
+	s.registry.NotifyEventStored(replaced)
+	return true, nil
+}
+
+// replacedUUIDs maps the uuid an event came with to the uuid of the event it
+// replaced by key, for follow-ups (Ray) that name the first one. Guarded by
+// mergeMu, bounded: the oldest entries go first.
+var replacedUUIDs = &uuidAliases{max: 4096, m: map[string]string{}}
+
+type uuidAliases struct {
+	max   int
+	m     map[string]string
+	order []string
+}
+
+func (a *uuidAliases) get(uuid string) (string, bool) {
+	kept, ok := a.m[uuid]
+	return kept, ok
+}
+
+func (a *uuidAliases) put(uuid, kept string) {
+	if _, ok := a.m[uuid]; !ok {
+		a.order = append(a.order, uuid)
+	}
+	a.m[uuid] = kept
+	for len(a.order) > a.max {
+		delete(a.m, a.order[0])
+		a.order = a.order[1:]
+	}
+}
 
 // merge folds inc into the stored event and re-broadcasts it; the UI replaces
 // the event with the same uuid. Modules are not notified again.

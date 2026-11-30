@@ -14,6 +14,9 @@ const (
 	// Internal headers set by the ingestion pipeline for handler matching.
 	HeaderDetectedType    = "X-Buggregator-Detected-Type"
 	HeaderDetectedProject = "X-Buggregator-Detected-Project"
+	// HeaderReplaceKey: an event with this key replaces the stored event of
+	// the same project and type with the same key (see event.Incoming).
+	HeaderReplaceKey = "X-Buggregator-Replace-Key"
 )
 
 // IngestionPipeline tries each registered handler in priority order.
@@ -95,6 +98,9 @@ func (p *IngestionPipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 			if incoming.Project == "" {
 				incoming.Project = r.Header.Get(HeaderDetectedProject)
+			}
+			if incoming.ReplaceKey == "" {
+				incoming.ReplaceKey = r.Header.Get(HeaderReplaceKey)
 			}
 
 			if err := p.eventService.HandleIncoming(r.Context(), incoming); err != nil {

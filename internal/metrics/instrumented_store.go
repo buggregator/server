@@ -126,6 +126,20 @@ func (s *InstrumentedStore) UpdatePayload(ctx context.Context, uuid string, payl
 	return err
 }
 
+func (s *InstrumentedStore) FindByReplaceKey(ctx context.Context, project, eventType, key string) (*event.Event, error) {
+	start := time.Now()
+	ev, err := s.inner.FindByReplaceKey(ctx, project, eventType, key)
+	s.collector.StorageQueryDuration.WithLabelValues("find_by_replace_key").Observe(time.Since(start).Seconds())
+	return ev, err
+}
+
+func (s *InstrumentedStore) Replace(ctx context.Context, uuid string, ev event.Event) error {
+	start := time.Now()
+	err := s.inner.Replace(ctx, uuid, ev)
+	s.collector.StorageQueryDuration.WithLabelValues("replace").Observe(time.Since(start).Seconds())
+	return err
+}
+
 func (s *InstrumentedStore) Pin(ctx context.Context, uuid string) error {
 	start := time.Now()
 	err := s.inner.Pin(ctx, uuid)

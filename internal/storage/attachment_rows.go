@@ -27,3 +27,31 @@ func DeleteAttachmentRows(ctx context.Context, db *sql.DB, table string, eventUU
 	}
 	return nil
 }
+
+// ReuseReplacedEvent prepares an event of a module that keeps attachments
+// for a replace key: when a stored event of project, eventType and key
+// exists, its attachment rows and files are removed and its uuid is
+// returned, so the module stores the new attachments under it and the
+// event is replaced in place. "" when there is none (or no key). An empty
+// project is the default one, as EventService stores it.
+func ReuseReplacedEvent(ctx context.Context, db *sql.DB, files *AttachmentStore, table, project, eventType, key string) string {
+	if db == nil || key == "" {
+		return ""
+	}
+	if project == "" {
+		project = "default"
+	}
+	var uuid string
+	if db.QueryRowContext(ctx,
+		`SELECT uuid FROM events WHERE project = ? AND type = ? AND replace_key = ? LIMIT 1`,
+		project, eventType, key).Scan(&uuid) != nil {
+		return ""
+	}
+	if err := DeleteAttachmentRows(ctx, db, table, []string{uuid}); err != nil {
+		return ""
+	}
+	if files != nil {
+		files.DeleteByEvent(uuid)
+	}
+	return uuid
+}

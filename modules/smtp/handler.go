@@ -170,8 +170,15 @@ func (s *session) Data(r io.Reader) error {
 		return nil
 	}
 
-	// Generate event UUID for attachment storage.
-	eventUUID := event.GenerateUUID()
+	// Generate event UUID for attachment storage. A message with a replace
+	// key that matches a stored one reuses its uuid: the event is updated
+	// in place and the old attachments go.
+	replaceKey := event.NormalizeReplaceKey(mailHeader(raw, "X-Buggregator-Replace-Key"))
+	eventUUID := storage.ReuseReplacedEvent(context.Background(), s.backend.db, s.backend.attachments,
+		"smtp_attachments", s.project, "smtp", replaceKey)
+	if eventUUID == "" {
+		eventUUID = event.GenerateUUID()
+	}
 
 	// Store attachments and collect CID→URL mappings for inline images.
 	cidMap := make(map[string]string) // cid -> preview URL
@@ -206,10 +213,11 @@ func (s *session) Data(r io.Reader) error {
 	payload, _ := json.Marshal(parsed)
 
 	inc := &event.Incoming{
-		UUID:    eventUUID,
-		Type:    "smtp",
-		Payload: json.RawMessage(payload),
-		Project: s.project,
+		UUID:       eventUUID,
+		Type:       "smtp",
+		Payload:    json.RawMessage(payload),
+		Project:    s.project,
+		ReplaceKey: replaceKey,
 	}
 
 	if err := s.backend.eventService.HandleIncoming(context.Background(), inc); err != nil {
@@ -481,4 +489,14 @@ func convertToUTF8(data []byte, charset string) []byte {
 		return data
 	}
 	return decoded
+}
+
+// mailHeader reads one header of a raw message; "" when it has none or the
+// header block does not parse.
+func mailHeader(raw []byte, name string) string {
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return ""
+	}
+	return msg.Header.Get(name)
 }

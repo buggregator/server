@@ -123,10 +123,11 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		}
 
 		return &event.Incoming{
-			UUID:    uuid,
-			Type:    "sentry",
-			Payload: json.RawMessage(body),
-			Project: project,
+			UUID:       uuid,
+			Type:       "sentry",
+			Payload:    json.RawMessage(body),
+			Project:    project,
+			ReplaceKey: replaceKeyTag(body),
 		}, nil
 	}
 
@@ -251,11 +252,42 @@ func (h *handler) handleEnvelope(body []byte, project string) (*event.Incoming, 
 	}
 
 	return &event.Incoming{
-		UUID:    primaryUUID,
-		Type:    primaryType,
-		Payload: primaryPayload,
-		Project: project,
+		UUID:       primaryUUID,
+		Type:       primaryType,
+		Payload:    primaryPayload,
+		Project:    project,
+		ReplaceKey: replaceKeyTag(primaryPayload),
 	}, nil
+}
+
+// replaceKeyTag reads the event's "replace_key" tag: Sentry SDKs cannot add
+// a field or a header of their own, but every one sets tags. Tags come as
+// an object or as a list of [key, value] pairs.
+func replaceKeyTag(payload []byte) string {
+	if !bytes.Contains(payload, []byte(`"replace_key"`)) {
+		return ""
+	}
+	var ev struct {
+		Tags json.RawMessage `json:"tags"`
+	}
+	if json.Unmarshal(payload, &ev) != nil || len(ev.Tags) == 0 {
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(ev.Tags, &obj) == nil {
+		v, _ := obj["replace_key"].(string)
+		return v
+	}
+	var pairs [][]any
+	if json.Unmarshal(ev.Tags, &pairs) == nil {
+		for _, p := range pairs {
+			if len(p) == 2 && p[0] == "replace_key" {
+				v, _ := p[1].(string)
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // handleEventItem processes an "event" envelope item (error/message event).

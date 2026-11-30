@@ -176,3 +176,35 @@ func TestRay_MergeLimit(t *testing.T) {
 		t.Errorf("%d payloads, want %d", n, maxMergedPayloads)
 	}
 }
+
+// A Ray event that replaced another one by key lives on under the replaced
+// uuid; its follow-ups (named by its own uuid) merge into that event.
+func TestRay_FollowUpOfReplacedEvent(t *testing.T) {
+	es, store := newRayService(t)
+	send := func(body, key string) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		inc, err := (&handler{}).Handle(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inc.ReplaceKey = key
+		if err := es.HandleIncoming(context.Background(), inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`{"uuid":"r-1","payloads":[{"type":"log"}],"meta":{"php_version":"8.3"}}`, "tile")
+	send(`{"uuid":"r-2","payloads":[{"type":"table"}],"meta":{"php_version":"8.3"}}`, "tile")
+	send(`{"uuid":"r-2","payloads":[{"type":"color"}],"meta":{"php_version":"8.3"}}`, "tile")
+
+	evs, err := store.FindAll(context.Background(), event.FindOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].UUID != "r-1" {
+		t.Fatalf("events %+v, want one under r-1", evs)
+	}
+	if got := strings.Join(rayPayloadTypes(t, store, "r-1"), ","); got != "table,color" {
+		t.Errorf("payload types %s, want table,color", got)
+	}
+}
