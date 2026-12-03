@@ -274,6 +274,14 @@ func (a *App) Run() {
 		}
 	}
 
+	configuredFrontend, err := frontend.WithEditorConfig(frontendFS, a.cfg.Editor)
+	if err != nil {
+		slog.Error("failed to configure frontend editor", "err", err)
+		selfupdate.Exit(1)
+		return
+	}
+	frontendFS = configuredFrontend
+
 	// Register ingestion pipeline + frontend fallback as catch-all.
 	pipeline := httpserver.NewIngestionPipeline(a.registry.Handlers(), eventService, frontendFS)
 	mux.Handle("/", pipeline)
