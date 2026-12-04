@@ -273,3 +273,11 @@ modules:
 #     name: My Application
 #   - key: staging
 #     name: Staging Environment
+
+# Editor preferences applied on each page load. Environment variables override:
+# EDITOR_NAME, EDITOR_HOST, EDITOR_LOCAL.
+# Both host and local are required to enable custom file path mapping.
+editor:
+  name: ""
+  host: ""
+  local: ""

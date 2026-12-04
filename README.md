@@ -158,6 +158,23 @@ claude mcp add buggregator -- buggregator mcp
 
 Zero config to start. Every setting is a flag, an environment variable or a line in `buggregator.yaml` (flags win over variables, variables over the file). Annotated example: [`buggregator.yaml.example`](buggregator.yaml.example). All options: [Server configuration](https://docs.buggregator.dev/config/server.html).
 
+Configure the UI's Code editor and Custom file path mapping with:
+
+```bash
+EDITOR_NAME=phpstorm
+EDITOR_HOST=/var/www/html
+EDITOR_LOCAL=/Users/me/projects/app
+```
+
+Use an editor key such as `phpstorm`, `vscode`, `cursor`, or `subl`.
+Both paths are required to enable mapping: the host (server/container) prefix is
+replaced with the local prefix. Configured values are applied to browser
+preferences on each page load; unset values leave browser preferences unchanged.
+While mapping is configured, it replaces the entire browser mapping list on every
+page load. Changes made in Settings are lost on reload.
+These settings also work in YAML under `editor` (`name`, `host`, `local`);
+environment variables take precedence.
+
 ## Build from source
 
 Needs Go 1.26+, PHP 8.1+ with Composer (for the VarDumper parser) and Make.

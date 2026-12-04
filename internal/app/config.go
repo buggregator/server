@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/auth"
+	"github.com/buggregator/server/v2/internal/frontend"
 	"gopkg.in/yaml.v3"
 )
 
@@ -51,20 +52,21 @@ type UIConfig struct {
 
 // Config holds application configuration.
 type Config struct {
-	Server   ServerConfig   `yaml:"server"`
-	Database DatabaseConfig `yaml:"database"`
-	Storage  StorageConfig  `yaml:"storage"`
-	TCP      TCPConfig      `yaml:"tcp"`
-	Metrics  MetricsConfig  `yaml:"metrics"`
-	MCP      MCPConfig      `yaml:"mcp"`
-	Xdebug   XdebugConfig   `yaml:"xdebug"`
-	Auth     AuthConfig     `yaml:"auth"`
-	UI       UIConfig       `yaml:"ui"`
-	Sentry   SentryConfig   `yaml:"sentry"`
-	Modules  ModulesConfig  `yaml:"modules"`
-	Webhooks []WebhookDef   `yaml:"webhooks"`
-	Projects []ProjectDef   `yaml:"projects"`
-	Mocks    []MockDef      `yaml:"mocks"`
+	Server   ServerConfig          `yaml:"server"`
+	Database DatabaseConfig        `yaml:"database"`
+	Storage  StorageConfig         `yaml:"storage"`
+	TCP      TCPConfig             `yaml:"tcp"`
+	Metrics  MetricsConfig         `yaml:"metrics"`
+	MCP      MCPConfig             `yaml:"mcp"`
+	Xdebug   XdebugConfig          `yaml:"xdebug"`
+	Auth     AuthConfig            `yaml:"auth"`
+	UI       UIConfig              `yaml:"ui"`
+	Editor   frontend.EditorConfig `yaml:"editor"`
+	Sentry   SentryConfig          `yaml:"sentry"`
+	Modules  ModulesConfig         `yaml:"modules"`
+	Webhooks []WebhookDef          `yaml:"webhooks"`
+	Projects []ProjectDef          `yaml:"projects"`
+	Mocks    []MockDef             `yaml:"mocks"`
 	// MocksOpenAPI are OpenAPI specs turned into read-only mock rules at start.
 	MocksOpenAPI []MockOpenAPIDef `yaml:"mocks_openapi"`
 	// UpdateCheck asks GitHub for the latest release so the UI can say a new
@@ -592,6 +594,7 @@ func LoadConfig() Config {
 	cfg.UI.DefaultLimit = resolveLimit(0, fileCfg.UI.DefaultLimit, uiDefaultLimit, os.Getenv("UI_DEFAULT_LIMIT"))
 	cfg.UI.MaxLimit = resolveLimit(5000, fileCfg.UI.MaxLimit, uiMaxLimit, os.Getenv("UI_MAX_LIMIT"))
 	cfg.UI.DefaultWindow = coalesce(os.Getenv("UI_DEFAULT_WINDOW"), fileCfg.UI.DefaultWindow)
+	cfg.Editor = resolveEditorConfig(fileCfg.Editor)
 
 	cfg.Retention.MaxAge = coalesce(cfg.Retention.MaxAge, os.Getenv("RETENTION_MAX_AGE"), fileCfg.Retention.MaxAge)
 	cfg.Retention.MaxAgeDur = parseRetentionAge(cfg.Retention.MaxAge)
