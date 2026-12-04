@@ -8,8 +8,8 @@ import (
 
 func resolveEditorConfig(file frontend.EditorConfig) frontend.EditorConfig {
 	return frontend.EditorConfig{
-		Name:  coalesce(os.Getenv("BUGGRERATOR_EDITOR"), file.Name),
-		Host:  coalesce(os.Getenv("BUGGRERATOR_EDITOR_HOST"), file.Host),
-		Local: coalesce(os.Getenv("BUGGRERATOR_EDITOR_LOCAL"), file.Local),
+		Name:  coalesce(os.Getenv("EDITOR_NAME"), file.Name),
+		Host:  coalesce(os.Getenv("EDITOR_HOST"), file.Host),
+		Local: coalesce(os.Getenv("EDITOR_LOCAL"), file.Local),
 	}
 }

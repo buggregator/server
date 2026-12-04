@@ -161,15 +161,17 @@ Zero config to start. Every setting is a flag, an environment variable or a line
 Configure the UI's Code editor and Custom file path mapping with:
 
 ```bash
-BUGGRERATOR_EDITOR=phpstorm
-BUGGRERATOR_EDITOR_HOST=/var/www/html
-BUGGRERATOR_EDITOR_LOCAL=/Users/me/projects/app
+EDITOR_NAME=phpstorm
+EDITOR_HOST=/var/www/html
+EDITOR_LOCAL=/Users/me/projects/app
 ```
 
 Use an editor key such as `phpstorm`, `vscode`, `cursor`, or `subl`.
 Both paths are required to enable mapping: the host (server/container) prefix is
 replaced with the local prefix. Configured values are applied to browser
 preferences on each page load; unset values leave browser preferences unchanged.
+While mapping is configured, it replaces the entire browser mapping list on every
+page load. Changes made in Settings are lost on reload.
 These settings also work in YAML under `editor` (`name`, `host`, `local`);
 environment variables take precedence.
 

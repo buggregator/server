@@ -275,7 +275,7 @@ modules:
 #     name: Staging Environment
 
 # Editor preferences applied on each page load. Environment variables override:
-# BUGGRERATOR_EDITOR, BUGGRERATOR_EDITOR_HOST, BUGGRERATOR_EDITOR_LOCAL.
+# EDITOR_NAME, EDITOR_HOST, EDITOR_LOCAL.
 # Both host and local are required to enable custom file path mapping.
 editor:
   name: ""
