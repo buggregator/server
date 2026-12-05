@@ -52,6 +52,7 @@ func TestOpenAPIFetch_Guard(t *testing.T) {
 		{"redirect to file", anyMode, toFile.URL, "redirect to a file url"},
 		{"metadata, public mode", public, "http://169.254.169.254/", "not allowed"},
 		{"localhost, public mode", public, spec.URL, "local or private address"},
+		{"localhost, unknown mode", newOpenAPIFetcher("all"), spec.URL, "local or private address"},
 		{"off", off, spec.URL, "is off"},
 		{"not http", anyMode, "file:///etc/passwd", "http or https"},
 	} {

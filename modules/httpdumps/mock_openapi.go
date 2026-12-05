@@ -95,17 +95,18 @@ const (
 // openAPIFetcher downloads a spec by URL.
 type openAPIFetcher func(ctx context.Context, rawURL string) ([]byte, error)
 
-// newOpenAPIFetcher returns the fetcher for a mode; an unknown mode is any.
+// newOpenAPIFetcher returns the fetcher for a mode; an unknown mode is
+// public, as in the config.
 func newOpenAPIFetcher(mode string) openAPIFetcher {
 	switch mode {
 	case OpenAPIFetchOff:
 		return func(context.Context, string) ([]byte, error) {
 			return nil, fmt.Errorf("%w: download by url is off (mocks_openapi_fetch: off); give the spec text", errOpenAPI)
 		}
-	case OpenAPIFetchPublic:
-		return httpOpenAPIFetcher(openAPIClient(netguard.PublicOnly))
-	default:
+	case OpenAPIFetchAny:
 		return httpOpenAPIFetcher(openAPIClient(netguard.AnyAddress))
+	default:
+		return httpOpenAPIFetcher(openAPIClient(netguard.PublicOnly))
 	}
 }
 

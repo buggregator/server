@@ -76,8 +76,9 @@ var defaultSourceFetcher = newSourceFetcher(SourceFetchPrivate)
 // sourceClient is the HTTP client of the fetcher. With privateOnly the dialer
 // checks the address it actually connects to, after DNS, so a public name or
 // one rebound to a public IP is refused too, and redirects stay on the host.
+// Without it cloud metadata and link-local addresses are still refused.
 func sourceClient(privateOnly bool) *http.Client {
-	dialer := &net.Dialer{Timeout: sourceFetchTimeout}
+	dialer := &net.Dialer{Timeout: sourceFetchTimeout, Control: netguard.AnyAddress.Control}
 	if privateOnly {
 		dialer.Control = privateAddressOnly
 	}
