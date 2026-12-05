@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/buggregator/server/v2/internal/netguard"
 )
 
 // OpenAPI import (#4493): a spec (3.0 or 3.1, YAML or JSON) becomes one rule
@@ -74,36 +77,99 @@ type OpenAPIResult struct {
 
 var errOpenAPI = errors.New("openapi")
 
-// fetchOpenAPI downloads a spec: http/https only, at most MaxOpenAPISpec,
-// within openAPIFetchTimeout.
-func fetchOpenAPI(ctx context.Context, rawURL string) ([]byte, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("%w: url must be http or https", errOpenAPI)
+// OpenAPI import by URL, config mocks_openapi_fetch. Cloud metadata,
+// link-local and special addresses are refused in every mode (see
+// netguard.Forbidden), checked at dial time, redirects included; proxy
+// settings are ignored, so the check sees the real target.
+const (
+	// OpenAPIFetchAny downloads from loopback, private and public hosts:
+	// a spec on the dev machine or a docker service is the usual case. The
+	// default.
+	OpenAPIFetchAny = "any"
+	// OpenAPIFetchPublic downloads from public hosts only.
+	OpenAPIFetchPublic = "public"
+	// OpenAPIFetchOff never downloads; the spec text can still be given.
+	OpenAPIFetchOff = "off"
+)
+
+// openAPIFetcher downloads a spec by URL.
+type openAPIFetcher func(ctx context.Context, rawURL string) ([]byte, error)
+
+// newOpenAPIFetcher returns the fetcher for a mode; an unknown mode is any.
+func newOpenAPIFetcher(mode string) openAPIFetcher {
+	switch mode {
+	case OpenAPIFetchOff:
+		return func(context.Context, string) ([]byte, error) {
+			return nil, fmt.Errorf("%w: download by url is off (mocks_openapi_fetch: off); give the spec text", errOpenAPI)
+		}
+	case OpenAPIFetchPublic:
+		return httpOpenAPIFetcher(openAPIClient(netguard.PublicOnly))
+	default:
+		return httpOpenAPIFetcher(openAPIClient(netguard.AnyAddress))
 	}
-	ctx, cancel := context.WithTimeout(ctx, openAPIFetchTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errOpenAPI, err)
+}
+
+// defaultOpenAPIFetcher serves a module that set no mode (tests).
+var defaultOpenAPIFetcher = newOpenAPIFetcher(OpenAPIFetchAny)
+
+// openAPIMaxRedirects bounds the redirects of one download.
+const openAPIMaxRedirects = 5
+
+// openAPIClient dials only addresses p allows, after DNS, for the first
+// request and every redirect.
+func openAPIClient(p netguard.Policy) *http.Client {
+	dialer := &net.Dialer{Timeout: openAPIFetchTimeout, Control: p.Control}
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:               nil, // a proxy would hide the target address from the check
+			DialContext:         dialer.DialContext,
+			TLSHandshakeTimeout: openAPIFetchTimeout,
+			ForceAttemptHTTP2:   true,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= openAPIMaxRedirects {
+				return fmt.Errorf("more than %d redirects", openAPIMaxRedirects)
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return fmt.Errorf("redirect to a %s url", req.URL.Scheme)
+			}
+			return nil
+		},
 	}
-	req.Header.Set("Accept", "application/yaml, application/json;q=0.9, */*;q=0.5")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: download: %v", errOpenAPI, err)
+}
+
+// httpOpenAPIFetcher downloads a spec with client: http/https only, at most
+// MaxOpenAPISpec, within openAPIFetchTimeout.
+func httpOpenAPIFetcher(client *http.Client) openAPIFetcher {
+	return func(ctx context.Context, rawURL string) ([]byte, error) {
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("%w: url must be http or https", errOpenAPI)
+		}
+		ctx, cancel := context.WithTimeout(ctx, openAPIFetchTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errOpenAPI, err)
+		}
+		req.Header.Set("Accept", "application/yaml, application/json;q=0.9, */*;q=0.5")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%w: download: %v", errOpenAPI, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("%w: download: %s answered %d", errOpenAPI, u.Host, resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOpenAPISpec+1))
+		if err != nil {
+			return nil, fmt.Errorf("%w: download: %v", errOpenAPI, err)
+		}
+		if len(data) > MaxOpenAPISpec {
+			return nil, fmt.Errorf("%w: spec is larger than 5 MB", errOpenAPI)
+		}
+		return data, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: download: %s answered %d", errOpenAPI, u.Host, resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOpenAPISpec+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: download: %v", errOpenAPI, err)
-	}
-	if len(data) > MaxOpenAPISpec {
-		return nil, fmt.Errorf("%w: spec is larger than 5 MB", errOpenAPI)
-	}
-	return data, nil
 }
 
 // omap is a YAML/JSON object that keeps its key order, so generated bodies
@@ -929,7 +995,7 @@ func importOpenAPI(ctx context.Context, rules *mockStore, in OpenAPIImport, sour
 	case strings.TrimSpace(in.Spec) == "" && in.URL == "":
 		return OpenAPIResult{}, ValidationError{"spec": "give the spec text or its url"}
 	case in.URL != "":
-		data, err := fetchOpenAPI(ctx, in.URL)
+		data, err := rules.fetchOpenAPI(ctx, in.URL)
 		if err != nil {
 			return OpenAPIResult{}, ValidationError{"url": strings.TrimPrefix(err.Error(), "openapi: ")}
 		}

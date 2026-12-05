@@ -25,6 +25,10 @@ func New(attachments *storage.AttachmentStore, db *sql.DB) *Module {
 	return &Module{attachments: attachments, db: db, mocks: newMockStore(db), mcpMockWrite: true}
 }
 
+// SetOpenAPIFetch sets where OpenAPI specs may be downloaded from by URL:
+// OpenAPIFetchAny (default), OpenAPIFetchPublic or OpenAPIFetchOff.
+func (m *Module) SetOpenAPIFetch(mode string) { m.mocks.fetch = newOpenAPIFetcher(mode) }
+
 // SetEventService gives the mock server the service that stores captured requests.
 func (m *Module) SetEventService(es EventStorer) { m.events = es }
 

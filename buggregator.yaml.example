@@ -266,6 +266,11 @@ modules:
 #     group: shop-api              # optional; default openapi:<project>:<info.title>
 #     base_path: ""                # optional; "" = no prefix
 
+# Import of an OpenAPI spec by URL (UI, API, MCP mock_import_openapi). Cloud
+# metadata and link-local addresses (169.254.0.0/16, fd00:ec2::254, …) are
+# refused in every mode; proxy settings are not used for the download.
+mocks_openapi_fetch: ${MOCKS_OPENAPI_FETCH:any}  # any (local + public) | public | off
+
 # Pre-defined projects. The "default" project always exists.
 # Additional projects can be defined here.
 # projects:
