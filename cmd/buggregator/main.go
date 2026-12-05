@@ -264,6 +264,7 @@ func run() {
 		httpDumpMod = httpdumps.New(attachments, db)
 		httpDumpMod.SetMockRules(append(mockRules(cfg.Mocks), openAPIMockRules(cfg.MocksOpenAPI)...))
 		httpDumpMod.SetMCPMockWrite(cfg.MCP.MockWriteOn())
+		httpDumpMod.SetOpenAPIFetch(cfg.MocksOpenAPIFetch)
 		registry.Register(httpDumpMod) // catch-all, must be last
 	}
 

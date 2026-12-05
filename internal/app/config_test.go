@@ -366,6 +366,16 @@ func TestSourceFetchMode(t *testing.T) {
 	}
 }
 
+func TestOpenAPIFetchMode(t *testing.T) {
+	for in, want := range map[string]string{
+		"any": "any", "PUBLIC": "public", " off ": "off", "private": "public", "all": "public",
+	} {
+		if got := openAPIFetchMode(in); got != want {
+			t.Errorf("openAPIFetchMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // /api/settings gives the setup help the real listen ports: only listeners
 // that are on, only addresses with a fixed port.
 func TestConfig_ListenPorts(t *testing.T) {

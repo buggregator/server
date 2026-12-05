@@ -69,6 +69,11 @@ type Config struct {
 	Mocks    []MockDef             `yaml:"mocks"`
 	// MocksOpenAPI are OpenAPI specs turned into read-only mock rules at start.
 	MocksOpenAPI []MockOpenAPIDef `yaml:"mocks_openapi"`
+	// MocksOpenAPIFetch: where an OpenAPI spec may be imported from by URL
+	// (UI, API, MCP): "any" (default) local and public hosts, "public"
+	// public hosts only, "off" never. Cloud metadata and link-local
+	// addresses are refused in every mode.
+	MocksOpenAPIFetch string `yaml:"mocks_openapi_fetch"`
 	// UpdateCheck asks GitHub for the latest release so the UI can say a new
 	// version is out.
 	UpdateCheck UpdateCheckConfig `yaml:"update_check"`
@@ -481,6 +486,7 @@ func LoadConfig() Config {
 	flag.StringVar(&retentionMaxEvents, "retention-max-events", "", "Keep at most this many events (0 = no cap)")
 	flag.StringVar(&cfg.Update.SelfUpdate, "update-self", "", "Update from the UI: auto (default), on, off")
 	flag.StringVar(&cfg.Sentry.SourceFetch, "sentry-source-fetch", "", "Fetch JS frame sources from: private (default), any, off")
+	flag.StringVar(&cfg.MocksOpenAPIFetch, "mocks-openapi-fetch", "", "Import OpenAPI specs by URL from: any (default), public, off")
 	flag.Parse()
 
 	fileCfg := loadConfigFile(configFile)
@@ -632,6 +638,7 @@ func LoadConfig() Config {
 	// Mock rules from config file (read-only in the UI).
 	cfg.Mocks = fileCfg.Mocks
 	cfg.MocksOpenAPI = fileCfg.MocksOpenAPI
+	cfg.MocksOpenAPIFetch = openAPIFetchMode(coalesce(cfg.MocksOpenAPIFetch, os.Getenv("MOCKS_OPENAPI_FETCH"), fileCfg.MocksOpenAPIFetch, "any"))
 
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
@@ -676,6 +683,18 @@ func sourceFetchMode(v string) string {
 	default:
 		slog.Warn("sentry.source_fetch must be private, any or off; using private", "value", v)
 		return "private"
+	}
+}
+
+// openAPIFetchMode checks mocks_openapi_fetch; an unknown value is the
+// safer public.
+func openAPIFetchMode(v string) string {
+	switch m := strings.ToLower(strings.TrimSpace(v)); m {
+	case "any", "public", "off":
+		return m
+	default:
+		slog.Warn("mocks_openapi_fetch must be any, public or off; using public", "value", v)
+		return "public"
 	}
 }
 

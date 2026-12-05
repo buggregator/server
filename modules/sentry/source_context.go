@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/netguard"
 )
 
 // Source context resolution for browser/JS stack frames.
@@ -74,8 +76,9 @@ var defaultSourceFetcher = newSourceFetcher(SourceFetchPrivate)
 // sourceClient is the HTTP client of the fetcher. With privateOnly the dialer
 // checks the address it actually connects to, after DNS, so a public name or
 // one rebound to a public IP is refused too, and redirects stay on the host.
+// Without it cloud metadata and link-local addresses are still refused.
 func sourceClient(privateOnly bool) *http.Client {
-	dialer := &net.Dialer{Timeout: sourceFetchTimeout}
+	dialer := &net.Dialer{Timeout: sourceFetchTimeout, Control: netguard.AnyAddress.Control}
 	if privateOnly {
 		dialer.Control = privateAddressOnly
 	}
@@ -99,11 +102,6 @@ func sourceClient(privateOnly bool) *http.Client {
 	}
 }
 
-// metadataIPs are cloud metadata endpoints inside the allowed ranges: AWS
-// IMDS over IPv6 is in fc00::/7. The IPv4 ones (169.254.169.254, ECS
-// 169.254.170.2) are link-local and refused anyway.
-var metadataIPs = []net.IP{net.ParseIP("fd00:ec2::254")}
-
 // privateAddressOnly is a net.Dialer Control: it runs before connect with the
 // resolved address and refuses anything but loopback and private IPs. Link
 // local (169.254.0.0/16, cloud metadata), unspecified and public are refused.
@@ -113,21 +111,12 @@ func privateAddressOnly(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip := net.ParseIP(host)
-	if ip != nil && (ip.IsLoopback() || ip.IsPrivate()) && !isMetadataIP(ip) {
+	if ip != nil && (ip.IsLoopback() || ip.IsPrivate()) && !netguard.Forbidden(ip) {
 		return nil
 	}
 	err = fmt.Errorf("source fetch: %s is not a loopback or private address (sentry.source_fetch: any allows it)", host)
 	slog.Debug(err.Error())
 	return err
-}
-
-func isMetadataIP(ip net.IP) bool {
-	for _, m := range metadataIPs {
-		if m.Equal(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 func httpFetcher(client *http.Client) sourceFetcher {

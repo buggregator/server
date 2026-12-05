@@ -85,6 +85,16 @@ func TestSourceFetchAny(t *testing.T) {
 	if _, ok := fetch(srv.URL + "/redirect-other?to=" + other); !ok {
 		t.Error("any: a redirect to another host is followed")
 	}
+	if _, ok := fetch("http://169.254.169.254/latest/meta-data/"); ok {
+		t.Error("any: cloud metadata was fetched")
+	}
+	// Refused before connect, not by a timeout or the metadata server's answer.
+	if _, err := sourceClient(false).Get("http://169.254.169.254/latest/meta-data/"); err == nil || !strings.Contains(err.Error(), "address not allowed") {
+		t.Errorf("any: metadata dial err = %v, want address not allowed", err)
+	}
+	if _, ok := fetch(srv.URL + "/redirect-other?to=http://169.254.169.254/latest/meta-data/"); ok {
+		t.Error("any: a redirect to cloud metadata was followed")
+	}
 }
 
 func TestSourceFetchOff(t *testing.T) {

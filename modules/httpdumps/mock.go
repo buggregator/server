@@ -1,6 +1,7 @@
 package httpdumps
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -212,6 +213,8 @@ func (r *MockRule) matches(method, path, project string, req *mockRequest) bool 
 // so matching a request does no SQL.
 type mockStore struct {
 	db *sql.DB
+	// fetch downloads OpenAPI specs by URL; nil is defaultOpenAPIFetcher.
+	fetch openAPIFetcher
 
 	mu     sync.RWMutex
 	config []MockRule
@@ -223,6 +226,14 @@ var errMockReadOnly = errors.New("mock rule comes from the config file and is re
 
 func newMockStore(db *sql.DB) *mockStore {
 	return &mockStore{db: db}
+}
+
+// fetchOpenAPI downloads a spec with the module's fetch mode.
+func (s *mockStore) fetchOpenAPI(ctx context.Context, rawURL string) ([]byte, error) {
+	if s.fetch == nil {
+		return defaultOpenAPIFetcher(ctx, rawURL)
+	}
+	return s.fetch(ctx, rawURL)
 }
 
 func (s *mockStore) setConfig(rules []MockRule) {
