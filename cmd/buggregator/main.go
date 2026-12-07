@@ -263,6 +263,7 @@ func run() {
 	var httpDumpMod *httpdumps.Module
 	if enabled.IsEnabled("http-dump") {
 		httpDumpMod = httpdumps.New(attachments, db)
+		httpDumpMod.SetMockProxyTo(cfg.MocksProxyTo)
 		httpDumpMod.SetMockRules(append(mockRules(cfg.Mocks), openAPIMockRules(cfg.MocksOpenAPI)...))
 		httpDumpMod.SetMCPMockWrite(cfg.MCP.MockWriteOn())
 		httpDumpMod.SetOpenAPIFetch(cfg.MocksOpenAPIFetch)
@@ -340,7 +341,7 @@ func mockRules(defs []app.MockDef) []httpdumps.MockRule {
 		r := httpdumps.MockRule{
 			Name: d.Name, Method: d.Method, Path: d.Path, Status: d.Status,
 			Headers: d.Headers, Body: d.Body, Project: d.Project,
-			Template: d.Template, Seed: d.Seed,
+			Template: d.Template, Seed: d.Seed, ProxyTo: d.ProxyTo,
 		}
 		for _, c := range d.Conditions {
 			r.Conditions = append(r.Conditions, httpdumps.MockCondition{In: c.In, Name: c.Name, Op: c.Op, Value: c.Value})

@@ -55,6 +55,10 @@ type MockRule struct {
 	// Conditions on request headers and JSON body fields (#512); all must
 	// hold. Empty: method, path and project alone decide.
 	Conditions []MockCondition `json:"conditions"`
+	// ProxyTo, when set, forwards the request to that API instead of
+	// answering (#530): status, headers and body are not used. Only rules of
+	// buggregator.yaml may have it (mock_proxy.go).
+	ProxyTo string `json:"proxy_to,omitempty"`
 	// Group names the OpenAPI import that made the rule ("" = none).
 	Group     string `json:"group"`
 	Enabled   bool   `json:"enabled"`
@@ -121,6 +125,15 @@ func (r *MockRule) Normalize() error {
 	r.Project = strings.TrimSpace(r.Project)
 	r.Name = strings.TrimSpace(r.Name)
 	r.Conditions = normalizeConditions(r.Conditions, errs)
+
+	r.ProxyTo = strings.TrimSpace(r.ProxyTo)
+	if r.ProxyTo != "" {
+		if err := validateProxyTo(r.ProxyTo); err != nil {
+			errs["proxy_to"] = err.Error()
+		} else if r.Template {
+			errs["proxy_to"] = "a forwarding rule has no template"
+		}
+	}
 
 	if r.Template {
 		if _, err := parseMockTemplate("body", r.Body, nil); err != nil {
@@ -215,6 +228,8 @@ type mockStore struct {
 	db *sql.DB
 	// fetch downloads OpenAPI specs by URL; nil is defaultOpenAPIFetcher.
 	fetch openAPIFetcher
+	// proxy forwards proxy_to rules (mocks_proxy_to); nil when off.
+	proxy *http.Client
 
 	mu     sync.RWMutex
 	config []MockRule
@@ -225,8 +240,11 @@ var errMockNotFound = errors.New("mock rule not found")
 var errMockReadOnly = errors.New("mock rule comes from the config file and is read-only")
 
 func newMockStore(db *sql.DB) *mockStore {
-	return &mockStore{db: db}
+	return &mockStore{db: db, proxy: newMockProxyClient(MockProxyAny)}
 }
+
+// proxyClient is the client of proxy_to rules; nil when forwarding is off.
+func (s *mockStore) proxyClient() *http.Client { return s.proxy }
 
 // fetchOpenAPI downloads a spec with the module's fetch mode.
 func (s *mockStore) fetchOpenAPI(ctx context.Context, rawURL string) ([]byte, error) {
@@ -383,6 +401,9 @@ func (s *mockStore) near(method, path, project string, req *mockRequest) []MockN
 
 // create stores a new rule; source is "api" or "mcp".
 func (s *mockStore) create(r MockRule, source string) (MockRule, error) {
+	if r.ProxyTo != "" {
+		return MockRule{}, errProxyToConfigOnly
+	}
 	if err := r.Normalize(); err != nil {
 		return MockRule{}, err
 	}
@@ -416,6 +437,9 @@ func (s *mockStore) create(r MockRule, source string) (MockRule, error) {
 }
 
 func (s *mockStore) update(id string, r MockRule) (MockRule, error) {
+	if r.ProxyTo != "" {
+		return MockRule{}, errProxyToConfigOnly
+	}
 	old, err := s.get(id)
 	if err != nil {
 		return MockRule{}, err

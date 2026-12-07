@@ -52,6 +52,10 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	project := mockProject(r)
 	req := mockRequestOf(r, path)
 	rule := m.rules.match(r.Method, path, project, req)
+	if rule != nil && rule.ProxyTo != "" {
+		m.forward(w, r, path, project, rule)
+		return
+	}
 
 	// Mock bodies are user content served from the UI's origin: run them in an
 	// opaque origin, whatever headers the rule sets.
@@ -109,7 +113,7 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rule == nil {
 		sent.Near = m.rules.near(r.Method, path, project, req)
 	}
-	m.store(r, project, rule, sent)
+	m.store(r, project, rule, sent, nil, nil)
 
 	if delayMs > 0 {
 		select {
@@ -220,8 +224,11 @@ func mockInfo(rule *MockRule, sent mockSent) map[string]any {
 	return info
 }
 
-// store captures the request as an HTTP dump with a "mock" field (see mockInfo).
-func (m *mockServer) store(r *http.Request, project string, rule *MockRule, sent mockSent) {
+// store captures the request as an HTTP dump with a "mock" field (see
+// mockInfo). A forwarded request (mock_proxy.go) adds fwd as mock.forwarded
+// and, when the API answered, response as the "response" field of HTTP
+// proxy dumps (its decoded body also stands as mock.body).
+func (m *mockServer) store(r *http.Request, project string, rule *MockRule, sent mockSent, fwd, response map[string]any) {
 	if m.events == nil {
 		return
 	}
@@ -236,11 +243,21 @@ func (m *mockServer) store(r *http.Request, project string, rule *MockRule, sent
 		slog.Warn("mock: failed to capture request", "err", err)
 		return
 	}
-	payload["mock"] = mockInfo(rule, sent)
+	info := mockInfo(rule, sent)
+	if fwd != nil {
+		info["forwarded"] = fwd
+	}
+	if response != nil {
+		info["body"] = response["body"]
+		payload["response"] = response
+	}
+	payload["mock"] = info
 	inc.Payload, _ = json.Marshal(payload)
 	inc.Project = project
 
-	if err := m.events.HandleIncoming(r.Context(), inc); err != nil {
+	// Stored even when the client has gone (a forwarded answer is streamed
+	// before it is stored).
+	if err := m.events.HandleIncoming(context.WithoutCancel(r.Context()), inc); err != nil {
 		slog.Warn("mock: failed to store request", "err", err)
 	}
 }

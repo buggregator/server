@@ -249,6 +249,13 @@ func writeResponse(w io.Writer, resp *http.Response, clientHTTP11 bool) {
 	}
 }
 
+// CappedBuffer keeps the first bytes written (up to its limit) to it and drops the rest,
+// never failing a write: a copy of a streamed body for the dump.
+type CappedBuffer = cappedBuffer
+
+// NewCappedBuffer returns a CappedBuffer keeping limit bytes.
+func NewCappedBuffer(limit int) *CappedBuffer { return &cappedBuffer{limit: limit} }
+
 // cappedBuffer keeps the first limit bytes written to it and drops the rest,
 // never failing a write.
 type cappedBuffer struct {
@@ -291,6 +298,9 @@ var hopHeaders = []string{
 	"Proxy-Authorization", "Te", "Trailer",
 	"Transfer-Encoding", "Upgrade",
 }
+
+// RemoveHopHeaders drops the hop-by-hop headers a proxy must not pass on.
+func RemoveHopHeaders(h http.Header) { removeHopHeaders(h) }
 
 func removeHopHeaders(h http.Header) {
 	for _, hdr := range hopHeaders {

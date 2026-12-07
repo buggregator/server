@@ -256,6 +256,10 @@ modules:
 #     path: /payments
 #     status: 402
 #     body: '{"error": "card_declined"}'
+#   - method: ANY                  # forward everything else to the real API
+#     path: /payments/*            # (keep it after the specific rules); the path after
+#     proxy_to: https://payments.example.com/   # /mock is appended: /mock/payments/x -> https://payments.example.com/payments/x
+#                                  # status/headers/body are not used; the answer is captured like a proxy dump
 
 # OpenAPI 3.0/3.1 specs (YAML or JSON) turned into read-only mock rules at start:
 # one rule per operation; the spec's example as the body, else a template with
@@ -270,6 +274,10 @@ modules:
 # metadata and link-local addresses (169.254.0.0/16, fd00:ec2::254, …) are
 # refused in every mode; proxy settings are not used for the download.
 mocks_openapi_fetch: ${MOCKS_OPENAPI_FETCH:any}  # any (local + public) | public | off
+
+# Where mock rules with proxy_to may forward to. Cloud metadata and link-local
+# addresses are refused in every mode; off skips proxy_to rules.
+mocks_proxy_to: ${MOCKS_PROXY_TO:any}  # any (local + public) | public | off
 
 # Pre-defined projects. The "default" project always exists.
 # Additional projects can be defined here.
