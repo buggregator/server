@@ -235,6 +235,11 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 		return nil, http.StatusInternalServerError, err
 	}
 
+	// The transaction's profile, only while its profiler event is there; a
+	// failed lookup leaves it out, never the trace.
+	var profileUUID sql.NullString
+	db.QueryRow(`SELECT e.uuid FROM sentry_transactions t JOIN events e ON e.uuid = t.profile_uuid WHERE t.id = ?`, txnID).Scan(&profileUUID)
+
 	// Load all spans.
 	spans, rootSpanID := loadAllSpans(db, traceID, txnID, startTS, pc, pa)
 	sources, _ := traceSourcesServices(db, traceID, pc, pa)
@@ -260,6 +265,7 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 			"span_id":          nullIfEmpty(rootSpanID),
 			"source":           txnSource,
 			"service_name":     scanNullString(txnService),
+			"profile_uuid":     nullIfEmpty(profileUUID.String),
 		},
 		"spans":             spans,
 		"related_errors":    relatedErrors,

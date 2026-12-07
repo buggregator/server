@@ -144,6 +144,7 @@ func run() {
 	if enabled.IsEnabled("sentry") {
 		sentryMod := sentry.New()
 		sentryMod.SetSourceFetch(cfg.Sentry.SourceFetch)
+		sentryMod.SetProfiles(enabled.IsEnabled("profiler"))
 		registry.Register(sentryMod)
 	}
 	if enabled.IsEnabled("ray") {

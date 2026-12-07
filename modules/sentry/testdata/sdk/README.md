@@ -15,6 +15,7 @@ when compressed). `sdk_fixtures_test.go` replays them through the handler.
 | `crons-php` | `sentry/sentry` 4.38.0 (PHP 8, Docker) | gzip; `check_in` item with `content_type`, `duration: null` on `in_progress`, `release: ""`, `unit: ""` on crontab, null thresholds; envelope has `dsn` and `event_id` |
 | `laravel-n1` | `sentry/sentry-laravel` 4.31.0 (Laravel 12, PHP 8.3, Docker; `buggregator/examples` app) | one gzip `transaction` for `GET /n1`: 30 posts, each lazy-loading its user and counting comments (N+1, 2×30 `db.sql.query` spans); `SENTRY_TRACE_SQL_ORIGIN_THRESHOLD_MS=0`, yet those spans carry no `code.*` (the SDK looks only 20 frames deep) |
 | `laravel-queue` | `sentry/sentry-laravel` 4.31.0 (same app, `QUEUE_CONNECTION=database`, `SENTRY_TRACE_QUEUE_ENABLED=true`) | `GET /dispatch` with two `queue.publish` spans; then one `queue.process` transaction per attempt: job A fails (`internal_error` + its `RuntimeException` event) and passes on attempt 2 (`messaging.message.retry.count: 1`), job B passes. `messaging.message.receive.latency` is in seconds |
+| `profile-php` | `sentry/sentry` 4.39.0 (PHP 8.3 + Excimer, Docker) | one envelope: `transaction` `GET /report` and its `profile` item (v1): frames, leaf-first stacks, 9 samples ~10 ms apart, `fib` recursion 22 deep; `thread_id` as a string |
 
 Each script sends: an exception with a breadcrumb, user and tag; a warning
 message; a transaction `GET /orders` with a DB span and an HTTP client span
@@ -36,6 +37,7 @@ NODE_PATH=<dir with playwright-core> node recorder/browser-run.js   # serves out
 NODE_PATH=<dir with @sentry/node> node recorder/feedback.js
 NODE_PATH=<dir with @sentry/node> node recorder/crons-node.js
 docker run --rm -i --add-host=host.docker.internal:host-gateway composer:2 sh -c 'cd /tmp && composer require -q sentry/sentry && cat > t.php && php t.php' < recorder/crons-php.php
+# profile-php needs Excimer: php:8.3-cli, `pecl install excimer && docker-php-ext-enable excimer`, composer, then recorder/profile-php.php the same way
 NODE_PATH=<dir with @sentry/browser@7> node recorder/user-report.js <error event_id> > ur.txt  # POST ur.txt as text/plain
 ```
 
@@ -44,6 +46,6 @@ Move `out/all` to `out/<sdk>` after each SDK, then
 replaces local paths, host name, time zone and CPU with neutral values and
 fixes envelope item lengths.
 
-For `crons-php`, capture.py must listen on `0.0.0.0` (the container reaches
+For `crons-php` and `profile-php`, capture.py must listen on `0.0.0.0` (the container reaches
 the host as `host.docker.internal`); replace `host.docker.internal` with
 `127.0.0.1` in the recorded bodies before export.

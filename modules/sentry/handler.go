@@ -29,6 +29,9 @@ type handler struct {
 	notifyStored func(project string, kinds []string)
 	// fetchSource fetches JS frame sources; nil is the private-only default.
 	fetchSource sourceFetcher
+	// profiles turns "profile" items into profiler events; on only when the
+	// profiler module is enabled.
+	profiles bool
 }
 
 // storedKinds collects the kinds of structured rows stored for one request,
@@ -208,6 +211,10 @@ func (h *handler) handleEnvelopeKey(body []byte, project, headerKey string) (*ev
 	var kinds storedKinds
 	defer func() { h.announce(project, kinds) }()
 
+	// A profile becomes a profiler event, the envelope's card when it has
+	// no error event (a profile comes with its transaction).
+	var profileEv *event.Incoming
+
 	for _, item := range items {
 		switch item.Type {
 		case "event":
@@ -254,6 +261,11 @@ func (h *handler) handleEnvelopeKey(body []byte, project, headerKey string) (*ev
 				kinds.add("feedback")
 			}
 
+		case "profile":
+			if h.profiles && profileEv == nil {
+				profileEv = profileEvent(item.Payload, project)
+			}
+
 		default:
 			// Known non-essential item types are silently discarded.
 			if !nonFeedItemTypes[item.Type] {
@@ -280,6 +292,14 @@ func (h *handler) handleEnvelopeKey(body []byte, project, headerKey string) (*ev
 				break
 			}
 		}
+	}
+
+	if profileEv != nil {
+		if primaryPayload == nil {
+			h.linkProfile(profileEv)
+			return profileEv, nil
+		}
+		slog.Debug("sentry: profile dropped, the envelope also has an event")
 	}
 
 	// If still no payload, the envelope only contained non-feed items
