@@ -22,6 +22,13 @@ func (p *previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, err
 		"hostname": data["hostname"],
 		"date":     data["date"],
 	}
+	// A sampled profile (from Sentry) says so: the card shows samples and
+	// wall time, not CPU and memory.
+	for _, k := range []string{"source", "sampled", "samples", "period_ns", "trace_id", "transaction_id"} {
+		if v, ok := data[k]; ok {
+			preview[k] = v
+		}
+	}
 
 	b, _ := json.Marshal(preview)
 	return b, nil
