@@ -370,8 +370,8 @@ func TestOpenAPIFetchMode(t *testing.T) {
 	for in, want := range map[string]string{
 		"any": "any", "PUBLIC": "public", " off ": "off", "private": "public", "all": "public",
 	} {
-		if got := openAPIFetchMode(in); got != want {
-			t.Errorf("openAPIFetchMode(%q) = %q, want %q", in, got, want)
+		if got := netMode("mocks_openapi_fetch", in); got != want {
+			t.Errorf("netMode(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

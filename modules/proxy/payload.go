@@ -52,15 +52,7 @@ func buildHTTPDumpEvent(req *capturedRequest, resp *capturedResponse, durationMs
 	}
 
 	if resp != nil {
-		respHeaders := make(map[string][]string)
-		for k, v := range resp.Headers {
-			respHeaders[k] = v
-		}
-		payload["response"] = map[string]any{
-			"status_code": resp.StatusCode,
-			"headers":     respHeaders,
-			"body":        truncateBody(decodedBody(resp.Body, resp.Headers)),
-		}
+		payload["response"] = ResponsePayload(resp.StatusCode, resp.Headers, resp.Body)
 	}
 
 	b, _ := json.Marshal(payload)
@@ -87,6 +79,25 @@ type capturedResponse struct {
 	Headers    http.Header
 	Body       []byte
 }
+
+// ResponsePayload is the "response" field of a dump: the status, the
+// headers and the body decoded for reading (see decodedBody), capped. The
+// mock server's proxy_to rules store forwarded answers the same way.
+func ResponsePayload(status int, headers http.Header, body []byte) map[string]any {
+	h := make(map[string][]string, len(headers))
+	for k, v := range headers {
+		h[k] = v
+	}
+	return map[string]any{
+		"status_code": status,
+		"headers":     h,
+		"body":        truncateBody(decodedBody(body, headers)),
+	}
+}
+
+// MaxCapturedBody is how much of a body a dump keeps (more is marked
+// truncated).
+const MaxCapturedBody = maxBodySize
 
 // truncateBody caps body at maxBodySize and marks it as truncated.
 func truncateBody(body []byte) string {

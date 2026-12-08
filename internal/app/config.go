@@ -77,6 +77,11 @@ type Config struct {
 	// public hosts only, "off" never. Cloud metadata and link-local
 	// addresses are refused in every mode.
 	MocksOpenAPIFetch string `yaml:"mocks_openapi_fetch"`
+	// MocksProxyTo: where mock rules with proxy_to may forward to: "any"
+	// (default) local and public hosts, "public" public hosts only, "off"
+	// no forwarding. Cloud metadata and link-local addresses are refused in
+	// every mode.
+	MocksProxyTo string `yaml:"mocks_proxy_to"`
 	// UpdateCheck asks GitHub for the latest release so the UI can say a new
 	// version is out.
 	UpdateCheck UpdateCheckConfig `yaml:"update_check"`
@@ -175,6 +180,8 @@ type MockDef struct {
 	Seed     int64 `yaml:"seed"` // not 0: the same fake data on every request
 	// Conditions on request headers and JSON body fields; all must hold.
 	Conditions []MockConditionDef `yaml:"conditions"`
+	// ProxyTo forwards the request to this API instead of answering (#530).
+	ProxyTo string `yaml:"proxy_to"`
 }
 
 // SMTPMockDef is one SMTP mock rule of buggregator.yaml:
@@ -533,6 +540,7 @@ func LoadConfig() Config {
 	flag.StringVar(&cfg.Update.SelfUpdate, "update-self", "", "Update from the UI: auto (default), on, off")
 	flag.StringVar(&cfg.Sentry.SourceFetch, "sentry-source-fetch", "", "Fetch JS frame sources from: private (default), any, off")
 	flag.StringVar(&cfg.MocksOpenAPIFetch, "mocks-openapi-fetch", "", "Import OpenAPI specs by URL from: any (default), public, off")
+	flag.StringVar(&cfg.MocksProxyTo, "mocks-proxy-to", "", "Mock rules with proxy_to may forward to: any (default), public, off")
 	flag.Parse()
 
 	fileCfg := loadConfigFile(configFile)
@@ -685,7 +693,8 @@ func LoadConfig() Config {
 	cfg.Mocks = fileCfg.Mocks
 	cfg.SMTPMocks = fileCfg.SMTPMocks
 	cfg.MocksOpenAPI = fileCfg.MocksOpenAPI
-	cfg.MocksOpenAPIFetch = openAPIFetchMode(coalesce(cfg.MocksOpenAPIFetch, os.Getenv("MOCKS_OPENAPI_FETCH"), fileCfg.MocksOpenAPIFetch, "any"))
+	cfg.MocksOpenAPIFetch = netMode("mocks_openapi_fetch", coalesce(cfg.MocksOpenAPIFetch, os.Getenv("MOCKS_OPENAPI_FETCH"), fileCfg.MocksOpenAPIFetch, "any"))
+	cfg.MocksProxyTo = netMode("mocks_proxy_to", coalesce(cfg.MocksProxyTo, os.Getenv("MOCKS_PROXY_TO"), fileCfg.MocksProxyTo, "any"))
 
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
@@ -733,14 +742,14 @@ func sourceFetchMode(v string) string {
 	}
 }
 
-// openAPIFetchMode checks mocks_openapi_fetch; an unknown value is the
-// safer public.
-func openAPIFetchMode(v string) string {
+// netMode checks an any/public/off option (mocks_openapi_fetch,
+// mocks_proxy_to); an unknown value is the safer public.
+func netMode(option, v string) string {
 	switch m := strings.ToLower(strings.TrimSpace(v)); m {
 	case "any", "public", "off":
 		return m
 	default:
-		slog.Warn("mocks_openapi_fetch must be any, public or off; using public", "value", v)
+		slog.Warn(option+" must be any, public or off; using public", "value", v)
 		return "public"
 	}
 }

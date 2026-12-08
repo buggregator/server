@@ -32,14 +32,23 @@ func (m *Module) SetOpenAPIFetch(mode string) { m.mocks.fetch = newOpenAPIFetche
 // SetEventService gives the mock server the service that stores captured requests.
 func (m *Module) SetEventService(es EventStorer) { m.events = es }
 
+// SetMockProxyTo sets where proxy_to rules may forward to: MockProxyAny
+// (default), MockProxyPublic or MockProxyOff. Call it before SetMockRules.
+func (m *Module) SetMockProxyTo(mode string) { m.mocks.proxy = newMockProxyClient(mode) }
+
 // SetMockRules sets the read-only mock rules from buggregator.yaml. Invalid
-// rules are logged and skipped.
+// rules are logged and skipped, and so are proxy_to rules when forwarding is
+// off.
 func (m *Module) SetMockRules(rules []MockRule) {
 	valid := make([]MockRule, 0, len(rules))
 	for i, r := range rules {
 		r.Enabled = true
 		if err := r.Normalize(); err != nil {
 			slog.Warn("mock: skipping config rule", "index", i, "path", r.Path, "err", err)
+			continue
+		}
+		if r.ProxyTo != "" && m.mocks.proxyClient() == nil {
+			slog.Warn("mock: skipping proxy_to rule, forwarding is off (mocks_proxy_to: off)", "index", i, "path", r.Path)
 			continue
 		}
 		valid = append(valid, r)
