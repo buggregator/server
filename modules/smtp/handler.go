@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -33,8 +34,8 @@ type smtpServer struct {
 	db           *sql.DB
 }
 
-func newSMTPServer(addr string, es EventStorer, att *storage.AttachmentStore, db *sql.DB) *smtpServer {
-	be := &backend{eventService: es, attachments: att, db: db}
+func newSMTPServer(addr string, es EventStorer, att *storage.AttachmentStore, db *sql.DB, rules *ruleStore) *smtpServer {
+	be := &backend{eventService: es, attachments: att, db: db, rules: rules}
 	s := gosmtp.NewServer(be)
 	s.Addr = addr
 	s.Domain = "localhost"
@@ -74,18 +75,27 @@ type backend struct {
 	eventService EventStorer
 	attachments  *storage.AttachmentStore
 	db           *sql.DB
+	rules        *ruleStore // nil: no SMTP mock rules
 }
 
 func (b *backend) NewSession(c *gosmtp.Conn) (gosmtp.Session, error) {
-	return &session{backend: b}, nil
+	return &session{backend: b, conn: c}, nil
 }
 
 // session implements gosmtp.Session.
 type session struct {
 	backend *backend
+	conn    *gosmtp.Conn // nil in tests that drive a session directly
 	from    string
 	to      []string
 	project string // extracted from SMTP AUTH username
+
+	// What SMTP mock rules did to the current message before DATA:
+	// recipients a rule refused, and the rule that stopped the transaction
+	// (AUTH, MAIL, a dropped connection). Without DATA they are stored as
+	// an attempt when the transaction ends.
+	rejectedTo []RejectedRecipient
+	stopped    *Rejection
 }
 
 // AuthMechanisms implements gosmtp.AuthSession. go-smtp v0.24 only offers
@@ -99,16 +109,25 @@ func (s *session) Auth(mech string) (sasl.Server, error) {
 	switch mech {
 	case sasl.Plain:
 		return sasl.NewPlainServer(func(identity, username, password string) error {
-			s.setProject(username)
-			return nil
+			return s.authenticated(username)
 		}), nil
 	case sasl.Login:
 		return &loginServer{auth: func(username, password string) error {
-			s.setProject(username)
-			return nil
+			return s.authenticated(username)
 		}}, nil
 	}
 	return nil, gosmtp.ErrAuthUnknownMechanism
+}
+
+// authenticated sets the project from the username, then lets the auth
+// rules answer.
+func (s *session) authenticated(username string) error {
+	s.setProject(username)
+	rej, err := s.applyRule(&sessionView{Stage: StageAuth, Project: s.project})
+	if rej != nil {
+		s.stopped = rej
+	}
+	return err
 }
 
 // setProject takes the project key from an AUTH username:
@@ -150,12 +169,27 @@ func (l *loginServer) Next(response []byte) (challenge []byte, done bool, err er
 }
 
 func (s *session) Mail(from string, opts *gosmtp.MailOptions) error {
+	s.flushAttempt()
 	s.from = from
-	return nil
+	rej, err := s.applyRule(&sessionView{Stage: StageMail, Project: s.project, From: from})
+	if rej != nil {
+		s.stopped = rej
+	}
+	return err
 }
+
 func (s *session) Rcpt(to string, opts *gosmtp.RcptOptions) error {
-	s.to = append(s.to, to)
-	return nil
+	rej, err := s.applyRule(&sessionView{Stage: StageRcpt, Project: s.project, From: s.from, To: []string{to}})
+	switch {
+	case rej == nil:
+		s.to = append(s.to, to)
+	case rej.Action == ActionDisconnect:
+		s.stopped = rej
+		s.rejectedTo = append(s.rejectedTo, RejectedRecipient{Email: to, Rejection: *rej})
+	default:
+		s.rejectedTo = append(s.rejectedTo, RejectedRecipient{Email: to, Rejection: *rej})
+	}
+	return err
 }
 
 func (s *session) Data(r io.Reader) error {
@@ -169,6 +203,17 @@ func (s *session) Data(r io.Reader) error {
 		slog.Error("smtp: failed to parse email", "err", err)
 		return nil
 	}
+
+	// DATA rules see the whole message. A refused or dropped message is
+	// still stored, marked with what the rule did.
+	view := &sessionView{Stage: StageData, Project: s.project, From: s.from, To: s.to, Subject: &parsed.Subject}
+	if msg, err := mail.ReadMessage(bytes.NewReader(raw)); err == nil {
+		view.Header = msg.Header
+	}
+	rej, ruleErr := s.applyRule(view)
+	parsed.Rejected = rej
+	parsed.RejectedRecipients = s.rejectedTo
+	s.rejectedTo, s.stopped = nil, nil
 
 	// Generate event UUID for attachment storage. A message with a replace
 	// key that matches a stored one reuses its uuid: the event is updated
@@ -223,12 +268,110 @@ func (s *session) Data(r io.Reader) error {
 	if err := s.backend.eventService.HandleIncoming(context.Background(), inc); err != nil {
 		slog.Error("smtp: failed to store event", "err", err)
 	}
-	return nil
+	return ruleErr
 }
 
 // Reset runs after every message; AUTH is per connection, so the project stays.
-func (s *session) Reset()        { s.from = ""; s.to = nil }
-func (s *session) Logout() error { return nil }
+func (s *session) Reset() {
+	s.flushAttempt()
+	s.from = ""
+	s.to = nil
+}
+
+func (s *session) Logout() error {
+	s.flushAttempt()
+	return nil
+}
+
+// errDisconnected is returned by a step whose rule dropped the connection;
+// the client never reads it.
+var errDisconnected = errors.New("connection dropped by an SMTP rule")
+
+// applyRule runs the first rule matching v: it pauses, then refuses the
+// step, drops the connection or (accept) lets it go on. It returns what the
+// rule did to the message (nil: nothing) and the step's error.
+func (s *session) applyRule(v *sessionView) (*Rejection, error) {
+	r := s.backend.rules.match(v)
+	if r == nil {
+		return nil, nil
+	}
+	if r.DelayMs > 0 {
+		time.Sleep(time.Duration(r.DelayMs) * time.Millisecond)
+	}
+	rej := &Rejection{Stage: v.Stage, Action: r.Action, RuleID: r.ID, RuleName: r.Name}
+	switch r.Action {
+	case ActionAccept:
+		return nil, nil
+	case ActionDisconnect:
+		if s.conn != nil {
+			s.conn.Conn().Close()
+		}
+		return rej, errDisconnected
+	}
+	rej.Code, rej.Enhanced, rej.Message = r.Reply.Code, r.Reply.Enhanced, r.Reply.Message
+	return rej, &gosmtp.SMTPError{Code: r.Reply.Code, EnhancedCode: enhancedCode(r.Reply.Enhanced), Message: r.Reply.Message}
+}
+
+func enhancedCode(s string) gosmtp.EnhancedCode {
+	var c gosmtp.EnhancedCode
+	if _, err := fmt.Sscanf(s, "%d.%d.%d", &c[0], &c[1], &c[2]); err != nil {
+		return gosmtp.EnhancedCodeNotSet
+	}
+	return c
+}
+
+// flushAttempt stores a message that rules stopped before DATA (AUTH or
+// MAIL refused, every recipient refused, a dropped connection) as an
+// attempt: the envelope and what the rules answered, no body.
+func (s *session) flushAttempt() {
+	if s.stopped == nil && len(s.rejectedTo) == 0 {
+		return
+	}
+	attempt := &ParsedEmail{
+		From: []EmailAddress{}, To: []EmailAddress{}, Cc: []EmailAddress{}, Bcc: []string{}, ReplyTo: []EmailAddress{},
+		Attempt: true, Rejected: s.stopped, RejectedRecipients: s.rejectedTo,
+	}
+	if s.from != "" {
+		attempt.From = []EmailAddress{{Email: s.from}}
+	}
+	for _, to := range s.to {
+		attempt.To = append(attempt.To, EmailAddress{Email: to})
+	}
+	for _, r := range s.rejectedTo {
+		attempt.To = append(attempt.To, EmailAddress{Email: r.Email})
+	}
+	if attempt.Rejected == nil {
+		attempt.Rejected = &s.rejectedTo[0].Rejection
+	}
+	s.stopped, s.rejectedTo = nil, nil
+
+	if s.backend.eventService == nil {
+		return
+	}
+	payload, _ := json.Marshal(attempt)
+	inc := &event.Incoming{UUID: event.GenerateUUID(), Type: "smtp", Payload: payload, Project: s.project}
+	if err := s.backend.eventService.HandleIncoming(context.Background(), inc); err != nil {
+		slog.Error("smtp: failed to store a refused attempt", "err", err)
+	}
+}
+
+// Rejection is what an SMTP mock rule did to a message: refused a step
+// with a code, or dropped the connection.
+type Rejection struct {
+	Stage    string `json:"stage"`
+	Action   string `json:"action"` // reply or disconnect
+	Code     int    `json:"code,omitempty"`
+	Enhanced string `json:"enhanced,omitempty"`
+	Message  string `json:"message,omitempty"`
+	RuleID   string `json:"rule_id"`
+	RuleName string `json:"rule_name"`
+}
+
+// RejectedRecipient is a recipient a rule refused at RCPT TO.
+type RejectedRecipient struct {
+	Email string `json:"email"`
+	Rejection
+}
 
 // EmailAddress represents an email address.
 type EmailAddress struct {
@@ -263,6 +406,13 @@ type ParsedEmail struct {
 	// Calendar is the invite from a text/calendar part or an .ics
 	// attachment; omitted when there is none.
 	Calendar *CalendarInvite `json:"calendar,omitempty"`
+	// SMTP mock rules (#531). Rejected: what a rule answered at DATA (the
+	// message was received and is shown), or, for an attempt, the step that
+	// stopped it. Attempt: a rule stopped the message before DATA, so there
+	// is no body. RejectedRecipients: recipients refused at RCPT TO.
+	Rejected           *Rejection          `json:"rejected,omitempty"`
+	Attempt            bool                `json:"attempt,omitempty"`
+	RejectedRecipients []RejectedRecipient `json:"rejected_recipients,omitempty"`
 }
 
 func parseEmail(raw []byte, recipients []string) (*ParsedEmail, []parsedAttachment, error) {

@@ -67,6 +67,9 @@ type Config struct {
 	Webhooks []WebhookDef          `yaml:"webhooks"`
 	Projects []ProjectDef          `yaml:"projects"`
 	Mocks    []MockDef             `yaml:"mocks"`
+	// SMTPMocks are read-only SMTP mock rules (#531): errors, pauses and
+	// dropped connections at the steps of an SMTP session.
+	SMTPMocks []SMTPMockDef `yaml:"smtp_mocks"`
 	// MocksOpenAPI are OpenAPI specs turned into read-only mock rules at start.
 	MocksOpenAPI []MockOpenAPIDef `yaml:"mocks_openapi"`
 	// MocksOpenAPIFetch: where an OpenAPI spec may be imported from by URL
@@ -172,6 +175,49 @@ type MockDef struct {
 	Seed     int64 `yaml:"seed"` // not 0: the same fake data on every request
 	// Conditions on request headers and JSON body fields; all must hold.
 	Conditions []MockConditionDef `yaml:"conditions"`
+}
+
+// SMTPMockDef is one SMTP mock rule of buggregator.yaml:
+//
+//   - name: mailbox-full
+//     stage: rcpt                      # auth | mail | rcpt | data (default)
+//     match: { to: "*@full.example.com" }
+//     reply: { code: 452, enhanced: "4.2.2", message: "Mailbox full" }
+//     delay: 2s
+//     probability: 30                  # % of matching sessions, default 100
+//     action: disconnect               # reply (default) | disconnect | accept
+//
+// match: from, to and subject are equals with * as any text; header maps a
+// header name to a value (equals) or to {op: value}. conditions takes the
+// full form (field, name, op, value) as in the API.
+type SMTPMockDef struct {
+	Name    string `yaml:"name"`
+	Project string `yaml:"project"`
+	Stage   string `yaml:"stage"`
+	Action  string `yaml:"action"`
+	Match   struct {
+		From    string               `yaml:"from"`
+		To      string               `yaml:"to"`
+		Subject string               `yaml:"subject"`
+		Header  map[string]yaml.Node `yaml:"header"`
+	} `yaml:"match"`
+	Conditions []SMTPMockConditionDef `yaml:"conditions"`
+	Reply      struct {
+		Code     int    `yaml:"code"`
+		Enhanced string `yaml:"enhanced"`
+		Message  string `yaml:"message"`
+	} `yaml:"reply"`
+	Delay       string `yaml:"delay"`
+	DelayMs     int    `yaml:"delay_ms"`
+	Probability int    `yaml:"probability"`
+}
+
+// SMTPMockConditionDef is one condition of an SMTP mock rule.
+type SMTPMockConditionDef struct {
+	Field string `yaml:"field"`
+	Name  string `yaml:"name"`
+	Op    string `yaml:"op"`
+	Value string `yaml:"value"`
 }
 
 // MockConditionDef is one condition of a config mock rule: in (header or
@@ -637,6 +683,7 @@ func LoadConfig() Config {
 
 	// Mock rules from config file (read-only in the UI).
 	cfg.Mocks = fileCfg.Mocks
+	cfg.SMTPMocks = fileCfg.SMTPMocks
 	cfg.MocksOpenAPI = fileCfg.MocksOpenAPI
 	cfg.MocksOpenAPIFetch = openAPIFetchMode(coalesce(cfg.MocksOpenAPIFetch, os.Getenv("MOCKS_OPENAPI_FETCH"), fileCfg.MocksOpenAPIFetch, "any"))
 

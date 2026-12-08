@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/app"
@@ -106,6 +107,8 @@ func run() {
 	// TCP modules.
 	monologMod := monolog.New(cfg.MonologAddr)
 	smtpMod := smtpmod.New(cfg.SMTPAddr, attachments, db)
+	smtpMod.SetRules(smtpMockRules(cfg.SMTPMocks))
+	smtpMod.SetMCPRuleWrite(cfg.MCP.MockWriteOn())
 	smtpMod.SetRelay(smtpmod.RelayConfig{
 		Host:               cfg.SMTPRelay.Host,
 		Port:               cfg.SMTPRelay.Port,
@@ -334,6 +337,54 @@ func openAPIMockRules(defs []app.MockOpenAPIDef) []httpdumps.MockRule {
 
 // mockRules converts the mocks section of buggregator.yaml. A delay that is
 // not a duration is logged and dropped; the rest is validated by the module.
+// smtpMockRules turns the smtp_mocks section into SMTP mock rules. The
+// short match form becomes conditions: from, to and subject equals (with *),
+// header name → value (equals) or → {op: value}.
+func smtpMockRules(defs []app.SMTPMockDef) []smtpmod.Rule {
+	rules := make([]smtpmod.Rule, 0, len(defs))
+	for _, d := range defs {
+		r := smtpmod.Rule{
+			Name: d.Name, Project: d.Project, Stage: d.Stage, Action: d.Action,
+			Reply:   smtpmod.RuleReply{Code: d.Reply.Code, Enhanced: d.Reply.Enhanced, Message: d.Reply.Message},
+			DelayMs: d.DelayMs, Probability: d.Probability,
+		}
+		for field, v := range map[string]string{smtpmod.FieldFrom: d.Match.From, smtpmod.FieldTo: d.Match.To, smtpmod.FieldSubject: d.Match.Subject} {
+			if v != "" {
+				r.Conditions = append(r.Conditions, smtpmod.RuleCondition{Field: field, Op: smtpmod.OpEquals, Value: v})
+			}
+		}
+		for name, node := range d.Match.Header {
+			var value string
+			if node.Decode(&value) == nil {
+				r.Conditions = append(r.Conditions, smtpmod.RuleCondition{Field: smtpmod.FieldHeader, Name: name, Op: smtpmod.OpEquals, Value: value})
+				continue
+			}
+			var ops map[string]string
+			if err := node.Decode(&ops); err != nil {
+				slog.Warn("smtp_mocks: header condition is neither a value nor {op: value}, ignored", "rule", d.Name, "header", name)
+				continue
+			}
+			for op, v := range ops {
+				r.Conditions = append(r.Conditions, smtpmod.RuleCondition{Field: smtpmod.FieldHeader, Name: name, Op: op, Value: v})
+			}
+		}
+		// Map order is random: keep the conditions in a stable order.
+		sort.SliceStable(r.Conditions, func(i, j int) bool { return r.Conditions[i].String() < r.Conditions[j].String() })
+		for _, c := range d.Conditions {
+			r.Conditions = append(r.Conditions, smtpmod.RuleCondition{Field: c.Field, Name: c.Name, Op: c.Op, Value: c.Value})
+		}
+		if d.Delay != "" {
+			if delay, err := time.ParseDuration(d.Delay); err == nil {
+				r.DelayMs = int(delay / time.Millisecond)
+			} else {
+				slog.Warn("smtp_mocks: delay is not a duration, ignored", "rule", d.Name, "delay", d.Delay)
+			}
+		}
+		rules = append(rules, r)
+	}
+	return rules
+}
+
 func mockRules(defs []app.MockDef) []httpdumps.MockRule {
 	rules := make([]httpdumps.MockRule, 0, len(defs))
 	for _, d := range defs {

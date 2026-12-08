@@ -27,6 +27,16 @@ func (p *previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, err
 		}
 		preview["parts"] = parts
 	}
+	// SMTP mock rules (#531): the feed card marks a refused message.
+	if data.Rejected != nil {
+		preview["rejected"] = data.Rejected
+	}
+	if data.Attempt {
+		preview["attempt"] = true
+	}
+	if len(data.RejectedRecipients) > 0 {
+		preview["rejected_recipients"] = data.RejectedRecipients
+	}
 	if c := data.Calendar; c != nil {
 		preview["calendar"] = map[string]any{"summary": c.Summary, "method": c.Method, "start": c.Start, "tz": c.TZ, "all_day": c.AllDay}
 	}

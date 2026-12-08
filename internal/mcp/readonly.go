@@ -8,6 +8,7 @@ var WriteTools = []string{
 	"event_delete",
 	"mock_rule_create", "mock_rule_update", "mock_rule_delete",
 	"mock_rule_from_request", "mock_import_openapi", "mock_group_delete",
+	"smtp_rule_create", "smtp_rule_update", "smtp_rule_delete",
 	"xdebug_step", "xdebug_continue", "xdebug_stop", "xdebug_wait",
 	"xdebug_breakpoint_set", "xdebug_breakpoint_remove", "xdebug_eval",
 }
@@ -18,6 +19,7 @@ var ReadTools = []string{
 	"events_list", "events_facets", "event_get", "sentry_event", "vardump_get", "queue_jobs", "sentry_traces_list", "sentry_trace_get",
 	"profiler_summary", "profiler_top", "profiler_call_graph",
 	"mock_rules_list", "mock_rule_get", "mock_rule_preview", "mock_requests_list", "mock_template_helpers",
+	"smtp_rules_list",
 	"xdebug_sessions", "xdebug_location", "xdebug_stack", "xdebug_variables", "xdebug_property", "xdebug_breakpoints",
 	"xdebug_traces", "xdebug_trace_summary", "xdebug_trace_calls", "xdebug_trace_call",
 }
