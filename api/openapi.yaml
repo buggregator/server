@@ -3668,6 +3668,193 @@ paths:
           $ref: '#/components/responses/Error'
         '502':
           $ref: '#/components/responses/Error'
+  /api/smtp/rules:
+    get:
+      tags:
+      - SMTP
+      operationId: smtpListRules
+      summary: List the SMTP mock rules in matching order
+      description: Rules from smtp_mocks in the config file come first (read-only), then stored rules by position.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: Rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SMTPRuleList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - SMTP
+      operationId: smtpCreateRule
+      summary: Create an SMTP mock rule
+      description: The new rule gets source api, goes last and applies to the next SMTP step. At most 500 stored rules per
+        project. enabled defaults to true.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SMTPRuleInput'
+      responses:
+        '201':
+          description: Created rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SMTPRule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Invalid rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockValidationError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/smtp/rules/order:
+    post:
+      tags:
+      - SMTP
+      operationId: smtpReorderRules
+      summary: Reorder stored SMTP mock rules
+      description: Listed stored rules go first, in the given order; the others keep their order after them. Config rules
+        cannot be moved.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MockOrderInput'
+      responses:
+        '200':
+          description: All rules in the new order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SMTPRuleList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/smtp/rules/{id}:
+    get:
+      tags:
+      - SMTP
+      operationId: smtpGetRule
+      summary: Get one SMTP mock rule
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: SMTP rule ID.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SMTPRule'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags:
+      - SMTP
+      operationId: smtpUpdateRule
+      summary: Replace a stored SMTP mock rule
+      description: Replaces all editable fields (a missing enabled is true, missing conditions are cleared). id, source,
+        position and created_at cannot change. Config rules are read-only (409).
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: SMTP rule ID.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SMTPRuleInput'
+      responses:
+        '200':
+          description: Updated rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SMTPRule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Invalid rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockValidationError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags:
+      - SMTP
+      operationId: smtpDeleteRule
+      summary: Delete a stored SMTP mock rule
+      description: Config rules are read-only (409).
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: SMTP rule ID.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: boolean
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/smtp/stats:
     get:
       tags:
@@ -5889,6 +6076,103 @@ components:
           type: string
           format: date-time
           nullable: true
+    SMTPRuleCondition:
+      type: object
+      required:
+      - field
+      properties:
+        field:
+          type: string
+          enum: [from, to, subject, header]
+          description: 'from: MAIL FROM (stage mail on); to: the recipient at rcpt, any accepted recipient at data; subject
+            and header: stage data only.'
+        name:
+          type: string
+          description: Header name, for field header.
+        op:
+          type: string
+          enum: [equals, not_equals, contains, exists, not_exists]
+          default: equals
+          description: Case-insensitive; equals and not_equals take * as any text (*@example.com).
+        value:
+          type: string
+    SMTPRuleReply:
+      type: object
+      properties:
+        code:
+          type: integer
+          minimum: 400
+          maximum: 599
+        enhanced:
+          type: string
+          description: Enhanced status code, e.g. 4.2.2; its first digit matches the code's.
+        message:
+          type: string
+          description: One line; default "Rejected by a Buggregator SMTP rule".
+    SMTPRuleInput:
+      type: object
+      description: Body size limit 1 MB.
+      properties:
+        project:
+          type: string
+          description: Project key (the SMTP AUTH username before @); empty = every project.
+        name:
+          type: string
+        stage:
+          type: string
+          enum: [auth, mail, rcpt, data]
+          default: data
+        conditions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/SMTPRuleCondition'
+        action:
+          type: string
+          enum: [reply, disconnect, accept]
+          default: reply
+          description: 'reply: answer reply.code; disconnect: close the connection; accept: only pause (needs delay_ms).'
+        reply:
+          $ref: '#/components/schemas/SMTPRuleReply'
+        delay_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+          description: Pause before the answer.
+        probability:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+          description: Percent of matching steps the rule fires for, rolled per step (each RCPT TO, each MAIL, each message).
+        enabled:
+          type: boolean
+          default: true
+    SMTPRule:
+      allOf:
+      - $ref: '#/components/schemas/SMTPRuleInput'
+      - type: object
+        properties:
+          id:
+            type: string
+          position:
+            type: integer
+          source:
+            type: string
+            enum: [config, api, mcp]
+          read_only:
+            type: boolean
+          created_at:
+            type: string
+          updated_at:
+            type: string
+    SMTPRuleList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SMTPRule'
     SMTPRelayInfo:
       type: object
       required:
@@ -7468,6 +7752,41 @@ components:
                 description: Content was cut at 1 MB (the whole message is in `raw`)
         calendar:
           $ref: '#/components/schemas/SmtpCalendarInvite'
+        rejected:
+          $ref: '#/components/schemas/SmtpRejection'
+        attempt:
+          type: boolean
+          description: An SMTP mock rule stopped the message before DATA (AUTH, MAIL, every RCPT refused, or a dropped connection); no body.
+        rejected_recipients:
+          type: array
+          description: Recipients an SMTP mock rule refused at RCPT TO.
+          items:
+            allOf:
+            - $ref: '#/components/schemas/SmtpRejection'
+            - type: object
+              properties:
+                email:
+                  type: string
+    SmtpRejection:
+      type: object
+      description: What an SMTP mock rule did to the message.
+      properties:
+        stage:
+          type: string
+          enum: [auth, mail, rcpt, data]
+        action:
+          type: string
+          enum: [reply, disconnect]
+        code:
+          type: integer
+        enhanced:
+          type: string
+        message:
+          type: string
+        rule_id:
+          type: string
+        rule_name:
+          type: string
     SmtpCalendarInvite:
       type: object
       description: First event of a `text/calendar` part, else of an `.ics` attachment. Omitted when there is none. Times
