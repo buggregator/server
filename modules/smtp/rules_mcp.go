@@ -32,7 +32,7 @@ type ruleFields struct {
 	Action      *string          `json:"action,omitempty" jsonschema:"reply (default), disconnect or accept"`
 	Reply       *RuleReply       `json:"reply,omitempty" jsonschema:"For action reply: code (400-599), enhanced (e.g. 4.2.2, optional), message"`
 	DelayMs     *int             `json:"delay_ms,omitempty" jsonschema:"Pause before the answer, 0-60000 ms"`
-	Probability *int             `json:"probability,omitempty" jsonschema:"Percent of matching sessions the rule fires for, 1-100 (default 100)"`
+	Probability *int             `json:"probability,omitempty" jsonschema:"Percent of matching steps the rule fires for (rolled per step: each RCPT TO, each MAIL, each message), 1-100 (default 100)"`
 	Enabled     *bool            `json:"enabled,omitempty" jsonschema:"Default true"`
 	Conditions  *[]RuleCondition `json:"conditions,omitempty" jsonschema:"All must hold. Each: field (from: MAIL FROM, stage mail on; to: the recipient at rcpt, any accepted recipient at data; subject and header: stage data only), name (header name, for field header), op (equals, not_equals, contains, exists, not_exists), value. equals/not_equals take * as any text (*@example.com). Case-insensitive. [] clears them."`
 }

@@ -191,7 +191,7 @@ type MockDef struct {
 //     match: { to: "*@full.example.com" }
 //     reply: { code: 452, enhanced: "4.2.2", message: "Mailbox full" }
 //     delay: 2s
-//     probability: 30                  # % of matching sessions, default 100
+//     probability: 30                  # % of matching steps (each RCPT, MAIL, message), default 100
 //     action: disconnect               # reply (default) | disconnect | accept
 //
 // match: from, to and subject are equals with * as any text; header maps a

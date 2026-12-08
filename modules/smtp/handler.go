@@ -193,6 +193,11 @@ func (s *session) Rcpt(to string, opts *gosmtp.RcptOptions) error {
 }
 
 func (s *session) Data(r io.Reader) error {
+	// The recipients refused before DATA belong to this message, even when
+	// it is too big or does not parse: never store them as an attempt too.
+	rejectedTo := s.rejectedTo
+	s.rejectedTo, s.stopped = nil, nil
+
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -212,8 +217,7 @@ func (s *session) Data(r io.Reader) error {
 	}
 	rej, ruleErr := s.applyRule(view)
 	parsed.Rejected = rej
-	parsed.RejectedRecipients = s.rejectedTo
-	s.rejectedTo, s.stopped = nil, nil
+	parsed.RejectedRecipients = rejectedTo
 
 	// Generate event UUID for attachment storage. A message with a replace
 	// key that matches a stored one reuses its uuid: the event is updated

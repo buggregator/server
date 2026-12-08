@@ -101,7 +101,7 @@ type Rule struct {
 	Action      string          `json:"action"`
 	Reply       RuleReply       `json:"reply"`
 	DelayMs     int             `json:"delay_ms"`
-	Probability int             `json:"probability"` // % of matching sessions the rule fires for
+	Probability int             `json:"probability"` // % of matching steps the rule fires for, rolled per step
 	Enabled     bool            `json:"enabled"`
 	Position    int             `json:"position"`
 	Source      string          `json:"source"`
