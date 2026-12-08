@@ -27,6 +27,9 @@ type Module struct {
 	db           *sql.DB
 	store        event.Store // set in RegisterRoutes, used by the protected API
 	relay        *relay      // outgoing SMTP for releasing a caught message
+	rules        *ruleStore  // SMTP mock rules (#531)
+	// mcpRuleWrite exposes the MCP rule write tools (mcp.mock_write).
+	mcpRuleWrite bool
 
 	mu      sync.Mutex
 	waiters []*waiter
@@ -37,7 +40,33 @@ type EventStorer interface {
 }
 
 func New(addr string, attachments *storage.AttachmentStore, db *sql.DB) *Module {
-	return &Module{addr: addr, attachments: attachments, db: db}
+	return &Module{addr: addr, attachments: attachments, db: db, rules: newRuleStore(db), mcpRuleWrite: true}
+}
+
+// SetRules sets the read-only SMTP mock rules from buggregator.yaml. Invalid
+// rules are logged and skipped.
+func (m *Module) SetRules(rules []Rule) {
+	valid := make([]Rule, 0, len(rules))
+	for i, r := range rules {
+		r.Enabled = true
+		if err := r.Normalize(); err != nil {
+			slog.Warn("smtp_mocks: skipping config rule", "index", i, "name", r.Name, "err", err)
+			continue
+		}
+		valid = append(valid, r)
+	}
+	m.rules.setConfig(valid)
+}
+
+// SetMCPRuleWrite turns the MCP rule write tools on or off. Default: on.
+func (m *Module) SetMCPRuleWrite(on bool) { m.mcpRuleWrite = on }
+
+func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
+	return migrator.AddFromFS("smtp", migrations, "migrations")
+}
+
+func (m *Module) OnInit(_ *sql.DB) error {
+	return m.rules.reload()
 }
 
 // SetRelay sets the outgoing SMTP server caught messages can be released to.
@@ -64,7 +93,7 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 		{
 			Name:    "smtp",
 			Address: m.addr,
-			Starter: newSMTPServer(m.addr, m.eventService, m.attachments, m.db),
+			Starter: newSMTPServer(m.addr, m.eventService, m.attachments, m.db, m.rules),
 		},
 	}
 }
@@ -78,6 +107,7 @@ func (m *Module) RegisterRoutes(_ *http.ServeMux, store event.Store) {
 // RegisterProtectedRoutes adds the SMTP testing API behind the API auth.
 func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 	registerSMTPAPI(mux, m.store, m, protect)
+	registerRuleAPI(mux, m.rules, protect)
 }
 
 // OnEventStored notifies any long-poll waiters when a new SMTP event arrives.

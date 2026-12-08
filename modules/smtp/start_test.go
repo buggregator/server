@@ -47,7 +47,7 @@ func TestSMTPStart_BindsBeforeReturn(t *testing.T) {
 	addr := free.Addr().String()
 	free.Close()
 
-	srv := newSMTPServer(addr, nil, nil, nil)
+	srv := newSMTPServer(addr, nil, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := srv.Start(ctx); err != nil {

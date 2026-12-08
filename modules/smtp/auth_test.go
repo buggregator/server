@@ -40,7 +40,7 @@ func startSMTP(t *testing.T) (addr string, store *storage.SQLiteStore) {
 	_, store, _ = setupAPITest(t)
 	es := serverhttp.NewEventService(store, ws.NewHub(), module.NewRegistry(), nil, nil)
 
-	srv := newSMTPServer("127.0.0.1:0", es, nil, nil)
+	srv := newSMTPServer("127.0.0.1:0", es, nil, nil, nil)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

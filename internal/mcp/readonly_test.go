@@ -10,6 +10,7 @@ import (
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/httpdumps"
+	"github.com/buggregator/server/v2/modules/smtp"
 	"github.com/buggregator/server/v2/modules/xdebug"
 	"github.com/buggregator/server/v2/modules/xdebugtrace"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,6 +29,7 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 	dumps := httpdumps.New(nil, db)
 	mods := []module.Module{
 		dumps,
+		smtp.New("127.0.0.1:0", nil, db),
 		xdebug.New(xdebug.Config{Addr: "127.0.0.1:0", AllowEval: true, AllowControl: true}),
 		xdebugtrace.New(t.TempDir(), xdebugtrace.Limits{}),
 	}
