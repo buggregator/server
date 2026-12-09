@@ -12,6 +12,9 @@ import (
 type handler struct {
 }
 
+// passThroughKeys are optional profile fields stored as sent.
+var passThroughKeys = []string{"type", "filename", "source", "sampled", "samples", "period_ns", "metrics", "count_type"}
+
 func (h *handler) Priority() int { return 40 }
 
 func (h *handler) Match(r *http.Request) bool {
@@ -52,6 +55,17 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		"peaks":        peaks,
 		"edges":        edges,
 		"total_edges":  len(edges),
+	}
+	// Optional fields of other senders, kept when present (frontend#421):
+	// Trap sends type, filename, metrics and count_type; a sampled profile
+	// sends source, sampled, samples and period_ns.
+	var extra map[string]json.RawMessage
+	if json.Unmarshal(body, &extra) == nil {
+		for _, k := range passThroughKeys {
+			if v, ok := extra[k]; ok && string(v) != "null" {
+				payload[k] = v
+			}
+		}
 	}
 	b, _ := json.Marshal(payload)
 

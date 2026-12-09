@@ -23,8 +23,9 @@ func (p *previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, err
 		"date":     data["date"],
 	}
 	// A sampled profile (from Sentry) says so: the card shows samples and
-	// wall time, not CPU and memory.
-	for _, k := range []string{"source", "sampled", "samples", "period_ns", "trace_id", "transaction_id"} {
+	// wall time, not CPU and memory. Trap says which metrics it measured
+	// and what the file was (frontend#421).
+	for _, k := range []string{"source", "sampled", "samples", "period_ns", "trace_id", "transaction_id", "type", "filename", "metrics", "count_type"} {
 		if v, ok := data[k]; ok {
 			preview[k] = v
 		}
