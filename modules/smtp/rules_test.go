@@ -441,3 +441,24 @@ func TestSMTPRules_API(t *testing.T) {
 		t.Errorf("get deleted: %d, want 404", code)
 	}
 }
+
+// TestSMTPRules_DefaultProject: mail sent without AUTH is stored under
+// "default", so a rule for project default answers it; a rule for another
+// project does not (#9101).
+func TestSMTPRules_DefaultProject(t *testing.T) {
+	addr, _, _ := startRulesSMTP(t,
+		Rule{Project: "other", Stage: StageRcpt, Reply: RuleReply{Code: 550, Message: "other"}},
+		Rule{Project: "default", Stage: StageRcpt, Conditions: []RuleCondition{{Field: FieldTo, Value: "*@x.test"}}, Reply: RuleReply{Code: 450, Message: "default"}},
+	)
+	c := dial(t, addr)
+	if err := c.Mail("app@shop.test"); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Rcpt("u@x.test")
+	if err == nil || !strings.Contains(err.Error(), "450") {
+		t.Fatalf("RCPT without AUTH: want 450 from the default rule, got %v", err)
+	}
+	if err := c.Rcpt("u@y.test"); err != nil {
+		t.Fatalf("RCPT u@y.test: want success, got %v", err)
+	}
+}

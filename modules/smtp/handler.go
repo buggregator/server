@@ -287,6 +287,10 @@ func (s *session) Logout() error {
 	return nil
 }
 
+// defaultRuleProject is the project of a session without AUTH, as the event
+// service stores its mail.
+const defaultRuleProject = "default"
+
 // errDisconnected is returned by a step whose rule dropped the connection;
 // the client never reads it.
 var errDisconnected = errors.New("connection dropped by an SMTP rule")
@@ -295,6 +299,11 @@ var errDisconnected = errors.New("connection dropped by an SMTP rule")
 // step, drops the connection or (accept) lets it go on. It returns what the
 // rule did to the message (nil: nothing) and the step's error.
 func (s *session) applyRule(v *sessionView) (*Rejection, error) {
+	// Mail without AUTH is stored under the default project, so a rule for
+	// "default" must answer it too (#9101).
+	if v.Project == "" {
+		v.Project = defaultRuleProject
+	}
 	r := s.backend.rules.match(v)
 	if r == nil {
 		return nil, nil
