@@ -350,6 +350,45 @@ func TestSMTPRules_DelayAndProbability(t *testing.T) {
 	waitSMTP(t, store, 1) // only the refused MAIL is an attempt
 }
 
+// TestRuleStore_LostRollFallsThrough: a matching rule that loses its roll is
+// skipped and the next matching rule decides (#9100).
+func TestRuleStore_LostRollFallsThrough(t *testing.T) {
+	s := newRuleStore(nil)
+	flaky := Rule{Name: "flaky", Probability: 30, Reply: RuleReply{Code: 451}}
+	invoices := Rule{Name: "invoices", Conditions: []RuleCondition{{Field: FieldSubject, Op: OpContains, Value: "invoice"}}, Action: ActionDisconnect}
+	rules := []Rule{flaky, invoices}
+	for i := range rules {
+		rules[i].Enabled = true
+		if err := rules[i].Normalize(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.setConfig(rules)
+	invoice, other := "Invoice 7", "Hello"
+	for _, tc := range []struct {
+		name    string
+		subject *string
+		roll    int
+		want    string // rule name; "" = none
+	}{
+		{"won roll", &invoice, 29, "flaky"},
+		{"lost roll, next rule matches", &invoice, 30, "invoices"},
+		{"lost roll, nothing else", &other, 99, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.roll = func() int { return tc.roll }
+			got := s.match(&sessionView{Stage: StageData, Subject: tc.subject})
+			name := ""
+			if got != nil {
+				name = got.Name
+			}
+			if name != tc.want {
+				t.Errorf("match = %q, want %q", name, tc.want)
+			}
+		})
+	}
+}
+
 // TestSMTPRules_API: REST CRUD, validation, read-only config rules, order;
 // a stored rule applies to the next session.
 func TestSMTPRules_API(t *testing.T) {
@@ -400,5 +439,26 @@ func TestSMTPRules_API(t *testing.T) {
 	}
 	if code, _ := do("GET", "/api/smtp/rules/"+id, ""); code != 404 {
 		t.Errorf("get deleted: %d, want 404", code)
+	}
+}
+
+// TestSMTPRules_DefaultProject: mail sent without AUTH is stored under
+// "default", so a rule for project default answers it; a rule for another
+// project does not (#9101).
+func TestSMTPRules_DefaultProject(t *testing.T) {
+	addr, _, _ := startRulesSMTP(t,
+		Rule{Project: "other", Stage: StageRcpt, Reply: RuleReply{Code: 550, Message: "other"}},
+		Rule{Project: "default", Stage: StageRcpt, Conditions: []RuleCondition{{Field: FieldTo, Value: "*@x.test"}}, Reply: RuleReply{Code: 450, Message: "default"}},
+	)
+	c := dial(t, addr)
+	if err := c.Mail("app@shop.test"); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Rcpt("u@x.test")
+	if err == nil || !strings.Contains(err.Error(), "450") {
+		t.Fatalf("RCPT without AUTH: want 450 from the default rule, got %v", err)
+	}
+	if err := c.Rcpt("u@y.test"); err != nil {
+		t.Fatalf("RCPT u@y.test: want success, got %v", err)
 	}
 }

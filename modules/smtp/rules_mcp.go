@@ -20,7 +20,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 
 const smtpRuleHelp = "An SMTP mock rule answers one step of an SMTP session sent to Buggregator's SMTP port: " +
 	"stage auth (AUTH), mail (MAIL FROM), rcpt (RCPT TO, once per recipient) or data (after the message). " +
-	"Rules are tried in order; the first enabled one whose stage, project and conditions match decides, then probability (1-100 %, default 100) says how often it fires; when it does not, the step goes as usual. " +
+	"Rules are tried in order; the first enabled one whose stage, project and conditions match and that fires decides. probability (1-100 %, default 100) says how often a matching rule fires; when it does not, the next rules are tried, and with none the step goes as usual. " +
 	"action reply (default) answers reply.code (4xx temporary, 5xx permanent), reply.enhanced (e.g. 5.1.1) and reply.message; " +
 	"disconnect drops the connection; accept only pauses (needs delay_ms). delay_ms (0-60000) pauses before the answer. " +
 	"A refused message still shows in the feed: refused at data it is stored whole with payload.rejected; refused before data it is stored as an attempt (payload.attempt, no body); refused recipients are in payload.rejected_recipients."
@@ -32,7 +32,7 @@ type ruleFields struct {
 	Action      *string          `json:"action,omitempty" jsonschema:"reply (default), disconnect or accept"`
 	Reply       *RuleReply       `json:"reply,omitempty" jsonschema:"For action reply: code (400-599), enhanced (e.g. 4.2.2, optional), message"`
 	DelayMs     *int             `json:"delay_ms,omitempty" jsonschema:"Pause before the answer, 0-60000 ms"`
-	Probability *int             `json:"probability,omitempty" jsonschema:"Percent of matching steps the rule fires for (rolled per step: each RCPT TO, each MAIL, each message), 1-100 (default 100)"`
+	Probability *int             `json:"probability,omitempty" jsonschema:"Percent of matching steps the rule fires for (rolled per step: each RCPT TO, each MAIL, each message; a lost roll passes on to the next rule), 1-100 (default 100)"`
 	Enabled     *bool            `json:"enabled,omitempty" jsonschema:"Default true"`
 	Conditions  *[]RuleCondition `json:"conditions,omitempty" jsonschema:"All must hold. Each: field (from: MAIL FROM, stage mail on; to: the recipient at rcpt, any accepted recipient at data; subject and header: stage data only), name (header name, for field header), op (equals, not_equals, contains, exists, not_exists), value. equals/not_equals take * as any text (*@example.com). Case-insensitive. [] clears them."`
 }
