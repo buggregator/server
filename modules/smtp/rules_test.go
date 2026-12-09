@@ -350,6 +350,45 @@ func TestSMTPRules_DelayAndProbability(t *testing.T) {
 	waitSMTP(t, store, 1) // only the refused MAIL is an attempt
 }
 
+// TestRuleStore_LostRollFallsThrough: a matching rule that loses its roll is
+// skipped and the next matching rule decides (#9100).
+func TestRuleStore_LostRollFallsThrough(t *testing.T) {
+	s := newRuleStore(nil)
+	flaky := Rule{Name: "flaky", Probability: 30, Reply: RuleReply{Code: 451}}
+	invoices := Rule{Name: "invoices", Conditions: []RuleCondition{{Field: FieldSubject, Op: OpContains, Value: "invoice"}}, Action: ActionDisconnect}
+	rules := []Rule{flaky, invoices}
+	for i := range rules {
+		rules[i].Enabled = true
+		if err := rules[i].Normalize(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.setConfig(rules)
+	invoice, other := "Invoice 7", "Hello"
+	for _, tc := range []struct {
+		name    string
+		subject *string
+		roll    int
+		want    string // rule name; "" = none
+	}{
+		{"won roll", &invoice, 29, "flaky"},
+		{"lost roll, next rule matches", &invoice, 30, "invoices"},
+		{"lost roll, nothing else", &other, 99, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.roll = func() int { return tc.roll }
+			got := s.match(&sessionView{Stage: StageData, Subject: tc.subject})
+			name := ""
+			if got != nil {
+				name = got.Name
+			}
+			if name != tc.want {
+				t.Errorf("match = %q, want %q", name, tc.want)
+			}
+		})
+	}
+}
+
 // TestSMTPRules_API: REST CRUD, validation, read-only config rules, order;
 // a stored rule applies to the next session.
 func TestSMTPRules_API(t *testing.T) {

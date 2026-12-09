@@ -6144,7 +6144,7 @@ components:
           minimum: 1
           maximum: 100
           default: 100
-          description: Percent of matching steps the rule fires for, rolled per step (each RCPT TO, each MAIL, each message).
+          description: Percent of matching steps the rule fires for, rolled per step (each RCPT TO, each MAIL, each message). A lost roll passes on to the next rule.
         enabled:
           type: boolean
           default: true

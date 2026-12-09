@@ -431,31 +431,29 @@ func (s *ruleStore) get(id string) (Rule, error) {
 	return Rule{}, errRuleNotFound
 }
 
-// match returns the first rule matching v, or nil. A matching rule that
-// loses its probability roll returns nil: the step goes as usual.
+// match returns the first rule that matches v and fires, or nil. A matching
+// rule that loses its probability roll is skipped as if it did not match, so
+// the rules after it still get their turn (#9100): "fires 30 % of the time"
+// never hides the rest of the list the other 70 %.
 func (s *ruleStore) match(v *sessionView) *Rule {
 	if s == nil {
 		return nil
 	}
 	s.mu.RLock()
-	var hit *Rule
+	defer s.mu.RUnlock()
 	for _, list := range [][]Rule{s.config, s.stored} {
 		for i := range list {
-			if list[i].matches(v) {
-				r := list[i]
-				hit = &r
-				break
+			if !list[i].matches(v) {
+				continue
 			}
-		}
-		if hit != nil {
-			break
+			if list[i].Probability < 100 && s.roll() >= list[i].Probability {
+				continue
+			}
+			r := list[i]
+			return &r
 		}
 	}
-	s.mu.RUnlock()
-	if hit == nil || (hit.Probability < 100 && s.roll() >= hit.Probability) {
-		return nil
-	}
-	return hit
+	return nil
 }
 
 func (s *ruleStore) create(r Rule, source string) (Rule, error) {

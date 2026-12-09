@@ -55,7 +55,8 @@ smtp_relay:
 
 # SMTP mock rules: make the SMTP server refuse, pause or drop a step of a
 # session, to test how the app handles mail errors. Rules are tried in order;
-# the first whose stage, project and match fit decides. stage: auth | mail |
+# the first whose stage, project and match fit (and that fires, see
+# probability) decides. stage: auth | mail |
 # rcpt (once per recipient) | data (default; the only stage that sees subject
 # and headers). from/to/subject compare with * as any text, case-insensitive.
 # A refused message still shows in the feed, marked. Rules from this file are
@@ -66,14 +67,14 @@ smtp_relay:
 #     match: { to: "*@full.example.com" }
 #     reply: { code: 452, enhanced: "4.2.2", message: "Mailbox full" }
 #     delay: 2s                                   # pause before the answer, up to 60s
-#   - name: flaky-relay
-#     stage: data
-#     reply: { code: 451, message: "Try again later" }
-#     probability: 30                             # % of matching messages, default 100
 #   - name: drop-on-invoices
 #     match:
 #       header: { Subject: { contains: "Invoice" } }   # or header: { X-Tag: "value" }
 #     action: disconnect                          # reply (default) | disconnect | accept (only the delay)
+#   - name: flaky-relay                           # no match: keep such catch-all rules last
+#     stage: data
+#     reply: { code: 451, message: "Try again later" }
+#     probability: 30                             # % of matching messages, default 100; else the next rule is tried
 
 # Broadcast events (module broadcast): Buggregator answers the Pusher HTTP API
 # (POST /apps/{app_id}/events, /batch_events) that Laravel Reverb, Pusher and
