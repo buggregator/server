@@ -193,6 +193,12 @@ type ExceptionList struct {
 	Values []ExceptionValue `json:"values"`
 }
 
+// main is the thrown exception: Sentry lists a chain oldest (root cause)
+// first, so it is the last value. Call only with at least one value.
+func (l *ExceptionList) main() ExceptionValue {
+	return l.Values[len(l.Values)-1]
+}
+
 // UnmarshalJSON also accepts a bare array of exceptions (sentry-go).
 func (e *ExceptionList) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)

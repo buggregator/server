@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/buggregator/server/v2/internal/event"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -16,7 +17,7 @@ type sentryEventInput struct {
 func registerSentryTools(server *sdkmcp.Server, store event.Store) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "sentry_event",
-		Description: "Get structured details of a Sentry error event: error message, severity level, exception chain with stack traces, environment, and platform. Returns clean, AI-friendly data stripped of UI-specific fields.",
+		Description: "Get structured details of a Sentry error event: error message, severity level, exception chain with stack traces (the thrown exception first, then the exceptions that caused it), environment, and platform. Returns clean, AI-friendly data stripped of UI-specific fields.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, input sentryEventInput) (*sdkmcp.CallToolResult, any, error) {
 		ev, err := store.FindByUUID(ctx, input.UUID)
 		if err != nil {
@@ -75,6 +76,9 @@ func registerSentryTools(server *sdkmcp.Server, store event.Store) {
 						exceptions = append(exceptions, exception)
 					}
 				}
+				// Sentry lists the chain oldest (root cause) first; agents read
+				// the thrown exception first, as the event page shows it.
+				slices.Reverse(exceptions)
 				result["exceptions"] = exceptions
 			}
 		}

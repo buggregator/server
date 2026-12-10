@@ -34,7 +34,8 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 		` + tsUTC("g.last_seen") + ` as last_seen,
 		g.level,
 		g.handled,
-		g.sample_event_id
+		g.sample_event_id,
+		` + eventMessageSQL("sample_e") + ` as message
 	FROM (
 		SELECT
 			e.fingerprint,
@@ -107,8 +108,9 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 			handled                    sql.NullBool
 			count                      int
 			firstSeen, lastSeen        string
+			message                    sql.NullString
 		)
-		if err := rows.Scan(&fingerprint, &excType, &excValue, &count, &firstSeen, &lastSeen, &level, &handled, &sampleEventID); err != nil {
+		if err := rows.Scan(&fingerprint, &excType, &excValue, &count, &firstSeen, &lastSeen, &level, &handled, &sampleEventID, &message); err != nil {
 			apiError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -122,6 +124,7 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 			"level":           scanNullString(level),
 			"handled":         scanNullBool(handled),
 			"sample_event_id": sampleEventID,
+			"message":         scanNullString(message),
 		})
 	}
 
@@ -141,7 +144,8 @@ func handleExceptionsChronological(db *sql.DB, w http.ResponseWriter, r *http.Re
 		(SELECT COUNT(*) FROM sentry_error_events e2 WHERE e2.fingerprint = e.fingerprint) as occurrence_count,
 		(SELECT se.exception_type FROM sentry_exceptions se WHERE se.error_event_id = e.id AND se.position = 0 LIMIT 1) as exception_type,
 		(SELECT se.exception_value FROM sentry_exceptions se WHERE se.error_event_id = e.id AND se.position = 0 LIMIT 1) as exception_value,
-		e.level, e.handled, e."transaction", ` + tsUTC("e.received_at") + ` as received_at, e.trace_id
+		e.level, e.handled, e."transaction", ` + tsUTC("e.received_at") + ` as received_at, e.trace_id,
+		` + eventMessageSQL("e") + ` as message
 	FROM sentry_error_events e`
 
 	countQuery := `SELECT COUNT(*) FROM sentry_error_events e`
@@ -201,9 +205,9 @@ func handleExceptionsChronological(db *sql.DB, w http.ResponseWriter, r *http.Re
 			handled                  sql.NullBool
 			txn                      sql.NullString
 			receivedAt               string
-			traceID                  sql.NullString
+			traceID, message         sql.NullString
 		)
-		if err := rows.Scan(&id, &eventID, &fingerprint, &occurrenceCount, &excType, &excValue, &level, &handled, &txn, &receivedAt, &traceID); err != nil {
+		if err := rows.Scan(&id, &eventID, &fingerprint, &occurrenceCount, &excType, &excValue, &level, &handled, &txn, &receivedAt, &traceID, &message); err != nil {
 			apiError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -219,6 +223,7 @@ func handleExceptionsChronological(db *sql.DB, w http.ResponseWriter, r *http.Re
 			"transaction":      scanNullString(txn),
 			"received_at":      receivedAt,
 			"trace_id":         scanNullString(traceID),
+			"message":          scanNullString(message),
 		})
 	}
 
@@ -475,4 +480,18 @@ func computeOffsetMS(baseTSStr, spanTSStr sql.NullString) int {
 		return 0
 	}
 	return int(spanTime.Sub(baseTime).Milliseconds())
+}
+
+// eventMessageSQL is the event's message stored in <alias>.payload: message
+// as a string or its {formatted, message} form, else logentry. Exception
+// events carry one too when a log line came with the exception; lists title
+// by it only where exception_type is empty. NULL when there is none.
+func eventMessageSQL(alias string) string {
+	p := alias + ".payload"
+	return `COALESCE(
+		CASE WHEN json_type(` + p + `, '$.message') = 'text' THEN NULLIF(json_extract(` + p + `, '$.message'), '') END,
+		NULLIF(json_extract(` + p + `, '$.message.formatted'), ''),
+		NULLIF(json_extract(` + p + `, '$.message.message'), ''),
+		NULLIF(json_extract(` + p + `, '$.logentry.formatted'), ''),
+		NULLIF(json_extract(` + p + `, '$.logentry.message'), ''))`
 }

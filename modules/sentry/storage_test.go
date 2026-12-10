@@ -44,15 +44,15 @@ func TestStoreErrorEvent(t *testing.T) {
 		"exception": {
 			"values": [
 				{
+					"type": "LogicException",
+					"value": "Root cause",
+					"mechanism": {"type": "chained", "handled": true}
+				},
+				{
 					"type": "RuntimeException",
 					"value": "Something went wrong",
 					"mechanism": {"type": "generic", "handled": false},
 					"stacktrace": {"frames": [{"filename": "app.php", "lineno": 42}]}
-				},
-				{
-					"type": "LogicException",
-					"value": "Root cause",
-					"mechanism": {"type": "chained", "handled": true}
 				}
 			]
 		},
@@ -109,7 +109,7 @@ func TestStoreErrorEvent(t *testing.T) {
 		t.Errorf("exception count = %d, want 2", excCount)
 	}
 
-	// Verify exception positions.
+	// Verify exception positions: 0 is the thrown exception (the last value).
 	var excType string
 	db.QueryRow(`SELECT exception_type FROM sentry_exceptions WHERE error_event_id = ? AND position = 0`, id).Scan(&excType)
 	if excType != "RuntimeException" {
