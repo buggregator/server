@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 )
 
 // GET /api/logs is one stream of every log the server holds: Monolog
@@ -18,16 +20,20 @@ import (
 
 const sourceMonolog = "monolog"
 
-// logStreamSQL is the stream as one relation; ts is Unix seconds.
-const logStreamSQL = `SELECT 'monolog' AS source, uuid AS id,
-		CASE lower(COALESCE(json_extract(payload, '$.level_name'), ''))
+// Monolog's level names mapped onto the shared vocabulary.
+const monologLevelSQL = `CASE lower(COALESCE(json_extract(payload, '$.level_name'), ''))
 			WHEN 'warning' THEN 'warn'
 			WHEN 'notice' THEN 'info'
 			WHEN 'critical' THEN 'fatal'
 			WHEN 'alert' THEN 'fatal'
 			WHEN 'emergency' THEN 'fatal'
 			WHEN '' THEN 'info'
-			ELSE lower(json_extract(payload, '$.level_name')) END AS level,
+			ELSE lower(json_extract(payload, '$.level_name')) END`
+
+// monologBranchSQL and sentryBranchSQL are the two halves of the stream;
+// ts is Unix seconds. Each ends in a WHERE clause the caller may extend.
+const monologBranchSQL = `SELECT 'monolog' AS source, uuid AS id,
+		` + monologLevelSQL + ` AS level,
 		json_extract(payload, '$.level_name') AS level_name,
 		CAST(json_extract(payload, '$.message') AS TEXT) AS body,
 		json_extract(payload, '$.channel') AS channel,
@@ -38,11 +44,164 @@ const logStreamSQL = `SELECT 'monolog' AS source, uuid AS id,
 		project,
 		json_object('context', json(COALESCE(json_extract(payload, '$.context'), 'null')),
 			'extra', json(COALESCE(json_extract(payload, '$.extra'), 'null'))) AS attributes
-	FROM events WHERE type = 'monolog' AND json_valid(payload)
-	UNION ALL
-	SELECT source, id, level, level, body, NULL, service_name, trace_id, span_id,
-		(julianday(log_ts) - 2440587.5) * 86400.0, project_id, attributes
-	FROM sentry_logs`
+	FROM events WHERE type = 'monolog' AND json_valid(payload)`
+
+// ts is rounded to milliseconds: julianday's float puts 1002.0 at 1001.999….
+const sentryBranchSQL = `SELECT source, id, level, level AS level_name, body, NULL AS channel, service_name, trace_id, span_id,
+		round((julianday(log_ts) - 2440587.5) * 86400000.0) / 1000.0 AS ts, project_id AS project, attributes
+	FROM sentry_logs WHERE 1`
+
+var (
+	logSources = map[string]bool{sourceMonolog: true, sourceSentry: true, sourceOTel: true}
+	logLevels  = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true, "fatal": true}
+)
+
+// logFilter is a request's filters over the stream: source (monolog,
+// sentry, otel; comma list), level (comma list, the shared vocabulary),
+// channel, service, trace_id, search (body contains, any case), project,
+// from/to/window.
+type logFilter struct {
+	sources, levels                            []string
+	channel, service, traceID, search, project string
+	from, to                                   time.Time
+}
+
+func parseLogFilter(r *http.Request) (logFilter, error) {
+	q := r.URL.Query()
+	list := func(param string, allowed map[string]bool) ([]string, error) {
+		var vals []string
+		for _, v := range strings.Split(q.Get(param), ",") {
+			if v = strings.ToLower(strings.TrimSpace(v)); v == "" {
+				continue
+			}
+			if !allowed[v] {
+				return nil, errors.New(param + ": unknown value " + v)
+			}
+			vals = append(vals, v)
+		}
+		return vals, nil
+	}
+	var f logFilter
+	var err error
+	if f.sources, err = list("source", logSources); err != nil {
+		return f, err
+	}
+	if f.levels, err = list("level", logLevels); err != nil {
+		return f, err
+	}
+	f.channel = strings.TrimSpace(q.Get("channel"))
+	f.service = strings.TrimSpace(q.Get("service"))
+	f.traceID = strings.TrimSpace(q.Get("trace_id"))
+	f.search = strings.TrimSpace(q.Get("search"))
+	f.project = strings.TrimSpace(q.Get("project"))
+	f.from, f.to = timeWindow(r)
+	return f, nil
+}
+
+// relation is the stream under the filter as "FROM (…) WHERE …" with its
+// arguments; skip names one facet (source, level, channel, service) whose
+// filter is left out. Project, period and source narrow each branch before
+// its JSON is read; the outer WHERE keeps the exact bounds.
+func (f logFilter) relation(skip string) (string, []any) {
+	sources := f.sources
+	if skip == "source" {
+		sources = nil
+	}
+	wants := func(s ...string) bool {
+		if len(sources) == 0 {
+			return true
+		}
+		for _, v := range sources {
+			if slices.Contains(s, v) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var branches []string
+	var args []any
+	if wants(sourceMonolog) {
+		b := monologBranchSQL
+		if f.project != "" {
+			b += " AND project = ?"
+			args = append(args, f.project)
+		}
+		if !f.from.IsZero() {
+			b += " AND CAST(timestamp AS REAL) >= ?"
+			args = append(args, unixSeconds(f.from))
+		}
+		if !f.to.IsZero() {
+			b += " AND CAST(timestamp AS REAL) <= ?"
+			args = append(args, unixSeconds(f.to))
+		}
+		branches = append(branches, b)
+	}
+	if wants(sourceSentry, sourceOTel) {
+		b := sentryBranchSQL
+		if f.project != "" {
+			b += " AND project_id = ?"
+			args = append(args, f.project)
+		}
+		// log_ts is ISO text under idx_sentry_logs_ts; the bounds are
+		// widened to whole seconds here and made exact outside.
+		if !f.from.IsZero() {
+			b += " AND log_ts >= ?"
+			args = append(args, f.from.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05"))
+		}
+		if !f.to.IsZero() {
+			b += " AND log_ts < ?"
+			args = append(args, f.to.UTC().Truncate(time.Second).Add(time.Second).Format("2006-01-02T15:04:05"))
+		}
+		branches = append(branches, b)
+	}
+	if len(branches) == 0 {
+		return "FROM (" + sentryBranchSQL + ") WHERE 0", nil
+	}
+
+	conds := []string{"1"} // always a WHERE, so callers can add " AND …"
+	in := func(column string, vals []string) {
+		if len(vals) == 0 {
+			return
+		}
+		conds = append(conds, column+" IN (?"+strings.Repeat(", ?", len(vals)-1)+")")
+		for _, v := range vals {
+			args = append(args, v)
+		}
+	}
+	eq := func(column, v string) {
+		if v != "" {
+			conds = append(conds, column+" = ?")
+			args = append(args, v)
+		}
+	}
+	in("source", sources)
+	if skip != "level" {
+		in("level", f.levels)
+	}
+	if skip != "channel" {
+		eq("channel", f.channel)
+	}
+	if skip != "service" {
+		eq("service_name", f.service)
+	}
+	eq("trace_id", f.traceID)
+	if f.search != "" {
+		conds = append(conds, "instr(lower(body), lower(?)) > 0")
+		args = append(args, f.search)
+	}
+	if !f.from.IsZero() {
+		conds = append(conds, "ts >= ?")
+		args = append(args, unixSeconds(f.from))
+	}
+	if !f.to.IsZero() {
+		conds = append(conds, "ts <= ?")
+		args = append(args, unixSeconds(f.to))
+	}
+	return "FROM (" + strings.Join(branches, " UNION ALL ") + ") WHERE " + strings.Join(conds, " AND "), args
+}
+
+func unixSeconds(t time.Time) float64 { return float64(t.UnixMicro()) / 1e6 }
 
 func handleLogStream(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -55,67 +214,23 @@ func handleLogStream(db *sql.DB) http.HandlerFunc {
 	}
 }
 
-// logStream reads the stream with the request's filters: source (monolog,
-// sentry, otel; comma list), level (comma list, the shared vocabulary),
-// channel, service, trace_id, search (body contains, any case), project,
-// from/to/window, page/limit.
+// logStream reads the stream with the request's filters (see logFilter)
+// and page/limit.
 func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, int, error) {
-	q := r.URL.Query()
+	f, err := parseLogFilter(r)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	limit, offset := pagination(r, defaultLimit)
-	var conds []string
-	var args []any
-
-	in := func(column, param string, allowed map[string]bool) error {
-		var vals []any
-		for _, v := range strings.Split(q.Get(param), ",") {
-			if v = strings.ToLower(strings.TrimSpace(v)); v == "" {
-				continue
-			}
-			if allowed != nil && !allowed[v] {
-				return errors.New(param + ": unknown value " + v)
-			}
-			vals = append(vals, v)
-		}
-		if len(vals) > 0 {
-			conds = append(conds, column+" IN (?"+strings.Repeat(", ?", len(vals)-1)+")")
-			args = append(args, vals...)
-		}
-		return nil
-	}
-	if err := in("source", "source", map[string]bool{sourceMonolog: true, sourceSentry: true, sourceOTel: true}); err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	if err := in("level", "level", map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true, "fatal": true}); err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	for param, column := range map[string]string{"channel": "channel", "service": "service_name", "trace_id": "trace_id", "project": "project"} {
-		if v := strings.TrimSpace(q.Get(param)); v != "" {
-			conds = append(conds, column+" = ?")
-			args = append(args, v)
-		}
-	}
-	if v := strings.TrimSpace(q.Get("search")); v != "" {
-		conds = append(conds, "instr(lower(body), lower(?)) > 0")
-		args = append(args, v)
-	}
-	from, to := timeWindow(r)
-	if !from.IsZero() {
-		conds = append(conds, "ts >= ?")
-		args = append(args, float64(from.UnixMicro())/1e6)
-	}
-	if !to.IsZero() {
-		conds = append(conds, "ts <= ?")
-		args = append(args, float64(to.UnixMicro())/1e6)
-	}
-	where := whereOf(conds)
+	rel, args := f.relation("")
 
 	var total int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM (`+logStreamSQL+`)`+where, args...).Scan(&total); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
 	rows, err := db.Query(`SELECT source, id, level, level_name, body, channel, service_name, trace_id, span_id,
 			strftime('%Y-%m-%dT%H:%M:%fZ', ts, 'unixepoch'), project, attributes
-		FROM (`+logStreamSQL+`)`+where+`
+		`+rel+`
 		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err

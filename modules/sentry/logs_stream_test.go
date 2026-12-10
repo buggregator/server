@@ -131,3 +131,112 @@ func TestTraceRelated(t *testing.T) {
 		}
 	}
 }
+
+// /api/logs/facets: each facet counted without its own filter; source and
+// level list their whole vocabulary.
+func TestLogFacets(t *testing.T) {
+	db, _ := clearTestDB(t)
+	seedLogStream(t, db)
+
+	tests := []struct {
+		query string
+		want  map[string]map[string]float64
+	}{
+		{"", map[string]map[string]float64{
+			"source":  {"monolog": 3, "sentry": 1, "otel": 1},
+			"level":   {"trace": 0, "debug": 0, "info": 2, "warn": 1, "error": 1, "fatal": 1},
+			"channel": {"app": 2, "cache": 1},
+			"service": {"worker": 1},
+		}},
+		{"?source=monolog&level=error,fatal", map[string]map[string]float64{
+			"source":  {"monolog": 2, "sentry": 0, "otel": 0},
+			"level":   {"trace": 0, "debug": 0, "info": 1, "warn": 0, "error": 1, "fatal": 1},
+			"channel": {"app": 2},
+			"service": {},
+		}},
+		{"?channel=cache", map[string]map[string]float64{
+			"source":  {"monolog": 1, "sentry": 0, "otel": 0},
+			"level":   {"trace": 0, "debug": 0, "info": 1, "warn": 0, "error": 0, "fatal": 0},
+			"channel": {"app": 2, "cache": 1},
+			"service": {},
+		}},
+		{"?project=shop", map[string]map[string]float64{
+			"source":  {"monolog": 1, "sentry": 0, "otel": 0},
+			"level":   {"trace": 0, "debug": 0, "info": 1, "warn": 0, "error": 0, "fatal": 0},
+			"channel": {"cache": 1},
+			"service": {},
+		}},
+		// One second, one Sentry log: the bounds pushed into each branch
+		// keep the edges.
+		{"?from=1002&to=1002", map[string]map[string]float64{
+			"source":  {"monolog": 0, "sentry": 1, "otel": 0},
+			"level":   {"trace": 0, "debug": 0, "info": 0, "warn": 1, "error": 0, "fatal": 0},
+			"channel": {},
+			"service": {},
+		}},
+	}
+	for _, tt := range tests {
+		code, body := apiGet(t, db, "/api/logs/facets"+tt.query)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", tt.query, code, body)
+		}
+		for key, want := range tt.want {
+			got, _ := body[key].(map[string]any)
+			if len(got) != len(want) {
+				t.Errorf("%s %s: %v, want %v", tt.query, key, got, want)
+				continue
+			}
+			for v, n := range want {
+				if got[v] != n {
+					t.Errorf("%s %s: %v, want %v", tt.query, key, got, want)
+					break
+				}
+			}
+		}
+	}
+	if code, _ := apiGet(t, db, "/api/logs/facets?level=notice"); code != http.StatusBadRequest {
+		t.Errorf("level=notice: %d, want 400", code)
+	}
+}
+
+// /api/logs/histogram: logs per bucket with the error+fatal count, under
+// the /api/logs filters.
+func TestLogHistogram(t *testing.T) {
+	db, _ := clearTestDB(t)
+	seedLogStream(t, db)
+
+	tests := []struct {
+		query  string
+		bucket float64
+		want   [][3]float64 // t, total, error
+	}{
+		{"?bucket=2", 2, [][3]float64{{1000, 2, 1}, {1002, 2, 0}, {1004, 1, 1}}},
+		{"", 60, [][3]float64{{960, 5, 2}}},
+		{"?level=error,fatal&bucket=60", 60, [][3]float64{{960, 2, 2}}},
+		{"?source=sentry,otel&bucket=1", 1, [][3]float64{{1002, 1, 0}, {1003, 1, 0}}},
+		{"?project=none", 60, nil},
+	}
+	for _, tt := range tests {
+		code, body := apiGet(t, db, "/api/logs/histogram"+tt.query)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", tt.query, code, body)
+		}
+		data, ok := body["data"].([]any)
+		if !ok || body["bucket"] != tt.bucket || len(data) != len(tt.want) {
+			t.Errorf("%s: %v, want bucket %v data %v", tt.query, body, tt.bucket, tt.want)
+			continue
+		}
+		for i, w := range tt.want {
+			b := data[i].(map[string]any)
+			if b["t"] != w[0] || b["total"] != w[1] || b["error"] != w[2] {
+				t.Errorf("%s: %v, want %v", tt.query, data, tt.want)
+				break
+			}
+		}
+	}
+	for _, q := range []string{"?bucket=0", "?bucket=x", "?bucket=31622401", "?source=ray"} {
+		if code, _ := apiGet(t, db, "/api/logs/histogram"+q); code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", q, code)
+		}
+	}
+}

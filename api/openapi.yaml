@@ -3118,6 +3118,203 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
+  /api/logs/facets:
+    get:
+      tags:
+      - Logs
+      operationId: listLogFacets
+      summary: Values the log stream can be filtered by, with counts
+      description: >-
+        For each facet (source, level, channel, service) its values with the number of logs under the same filters
+        as `/api/logs`. A facet's counts ignore that facet's own filter, so picking one level still lists the others.
+        `source` and `level` list every value of their vocabulary, zero included.
+      security:
+      - authToken: []
+      parameters:
+      - name: source
+        in: query
+        description: Comma list of monolog, sentry, otel. Other values give 400.
+        schema:
+          type: string
+      - name: level
+        in: query
+        description: Comma list of trace, debug, info, warn, error, fatal. Other values give 400.
+        schema:
+          type: string
+      - name: channel
+        in: query
+        description: Exact Monolog channel.
+        schema:
+          type: string
+      - name: service
+        in: query
+        description: Exact service name (Sentry/OpenTelemetry logs).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        schema:
+          type: string
+      - name: search
+        in: query
+        description: Message contains this text, any case.
+        schema:
+          type: string
+      - name: project
+        in: query
+        schema:
+          type: string
+      - name: from
+        in: query
+        description: Lower time bound. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper time bound, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Counts per facet value.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - source
+                - level
+                - channel
+                - service
+                properties:
+                  source:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  level:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  channel:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  service:
+                    type: object
+                    additionalProperties:
+                      type: integer
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+  /api/logs/histogram:
+    get:
+      tags:
+      - Logs
+      operationId: logsHistogram
+      summary: Logs per time bucket, with the error count
+      description: >-
+        Counts the logs matching the same filters as `/api/logs` per time bucket. `error` counts error and fatal.
+        Empty buckets are left out. A selection wider than 1440 buckets gets wider buckets: the reply's `bucket` is
+        the width used.
+      security:
+      - authToken: []
+      parameters:
+      - name: bucket
+        in: query
+        description: Bucket width in seconds (default 60)
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 31622400
+      - name: source
+        in: query
+        description: Comma list of monolog, sentry, otel. Other values give 400.
+        schema:
+          type: string
+      - name: level
+        in: query
+        description: Comma list of trace, debug, info, warn, error, fatal. Other values give 400.
+        schema:
+          type: string
+      - name: channel
+        in: query
+        description: Exact Monolog channel.
+        schema:
+          type: string
+      - name: service
+        in: query
+        description: Exact service name (Sentry/OpenTelemetry logs).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        schema:
+          type: string
+      - name: search
+        in: query
+        description: Message contains this text, any case.
+        schema:
+          type: string
+      - name: project
+        in: query
+        schema:
+          type: string
+      - name: from
+        in: query
+        description: Lower time bound. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper time bound, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Buckets, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - bucket
+                - data
+                properties:
+                  bucket:
+                    type: integer
+                    description: Bucket width used, seconds
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - t
+                      - total
+                      - error
+                      properties:
+                        t:
+                          type: integer
+                          description: Bucket start, unix seconds
+                        total:
+                          type: integer
+                        error:
+                          type: integer
+                          description: Logs of level error or fatal
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
   /api/sentry/traces:
     get:
       tags:
