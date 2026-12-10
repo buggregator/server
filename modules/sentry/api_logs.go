@@ -43,6 +43,10 @@ func handleLogsList(db *sql.DB) http.HandlerFunc {
 			conditions = append(conditions, "l.trace_id = ?")
 			args = append(args, v)
 		}
+		if v := q.Get("span_id"); v != "" {
+			conditions = append(conditions, "l.span_id = ?")
+			args = append(args, v)
+		}
 		// Period: log_ts is stored in ISO form and covered by idx_sentry_logs_ts.
 		conditions, args = appendTimeConditions(conditions, args, r, "l.log_ts", true)
 		conditions, args = appendProject(conditions, args, r, "l.project_id")

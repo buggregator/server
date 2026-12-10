@@ -25,7 +25,7 @@ func seedLogStream(t *testing.T, db *sql.DB) {
 	storeMonolog(t, db, "mono-2", "shop",
 		`{"message":"Cache warmed","channel":"cache","level":250,"level_name":"NOTICE","context":{"trace_id":"other"},"extra":{}}`, 1001)
 	if err := storeLogs(db, []LogRecord{
-		{TraceID: trace, Level: "warn", Body: "Slow query", Timestamp: epochTS("1002")},
+		{TraceID: trace, SpanID: "a000000000000001", Level: "warn", Body: "Slow query", Timestamp: epochTS("1002")},
 		{Level: "info", Body: "Worker started", Timestamp: epochTS("1003"), Source: sourceOTel, ServiceName: "worker"},
 	}, "default"); err != nil {
 		t.Fatal(err)
@@ -62,6 +62,8 @@ func TestLogStream(t *testing.T) {
 		{"?service=worker", []string{"otel:info:Worker started"}},
 		{"?trace_id=ffff0000000000000000000000000001", []string{"sentry:warn:Slow query", "monolog:error:Order 5 failed"}},
 		{"?trace_id=other", []string{"monolog:info:Cache warmed"}},
+		{"?span_id=a000000000000001", []string{"sentry:warn:Slow query"}},
+		{"?span_id=none", nil},
 		{"?search=ORDER", []string{"monolog:error:Order 5 failed"}},
 		{"?project=shop", []string{"monolog:info:Cache warmed"}},
 		{"?from=1001&to=1003", []string{"otel:info:Worker started", "sentry:warn:Slow query", "monolog:info:Cache warmed"}},
@@ -238,5 +240,18 @@ func TestLogHistogram(t *testing.T) {
 		if code, _ := apiGet(t, db, "/api/logs/histogram"+q); code != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", q, code)
 		}
+	}
+}
+
+// /api/sentry/logs narrows to one span as /api/logs does.
+func TestSentryLogsSpanFilter(t *testing.T) {
+	db, _ := clearTestDB(t)
+	seedLogStream(t, db)
+	code, body := apiGet(t, db, "/api/sentry/logs?span_id=a000000000000001")
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	if rows := listData(t, body); len(rows) != 1 || rows[0]["body"] != "Slow query" {
+		t.Errorf("rows %v, want the one log of the span", rows)
 	}
 }

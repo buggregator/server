@@ -2187,6 +2187,11 @@ paths:
         description: Only logs of this trace.
         schema:
           type: string
+      - name: span_id
+        in: query
+        description: Only logs of this span (Sentry/OpenTelemetry logs; Monolog records carry no span).
+        schema:
+          type: string
       - name: project
         in: query
         description: Project key. Without it every project is read.
@@ -3051,6 +3056,11 @@ paths:
         description: Only logs of this trace (Monolog extra.trace_id, else context.trace_id).
         schema:
           type: string
+      - name: span_id
+        in: query
+        description: Only logs of this span (Sentry/OpenTelemetry logs; Monolog records carry no span).
+        schema:
+          type: string
       - name: search
         in: query
         description: Message contains this text, any case.
@@ -3155,6 +3165,10 @@ paths:
         in: query
         schema:
           type: string
+      - name: span_id
+        in: query
+        schema:
+          type: string
       - name: search
         in: query
         description: Message contains this text, any case.
@@ -3253,6 +3267,10 @@ paths:
         schema:
           type: string
       - name: trace_id
+        in: query
+        schema:
+          type: string
+      - name: span_id
         in: query
         schema:
           type: string
@@ -7899,6 +7917,10 @@ components:
         id:
           type: string
           description: Sentry event id of the error (not the internal id).
+        span_id:
+          type: string
+          nullable: true
+          description: Span the error was raised in, when the SDK sent one.
         exception_type:
           type: string
         received_at:
