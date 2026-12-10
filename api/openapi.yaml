@@ -9357,6 +9357,7 @@ components:
           type: integer
         closed_reason:
           type: string
+          description: 'Why a closed session ended: finished (the script ran to its end), stopped (stopped before the end), engine_closed, ide_unreachable, ide_closed, detached or idle_detached.'
         closed_at:
           type: string
           format: date-time

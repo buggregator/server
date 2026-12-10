@@ -207,6 +207,7 @@ func (s *Session) Continue(cmd, by, agent string) error {
 			s.lastContName = agent
 		}
 		s.detaching = cmd == "detach"
+		s.stopAsked = cmd == "stop"
 		return nil
 	})
 }

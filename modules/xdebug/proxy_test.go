@@ -413,3 +413,31 @@ func TestProxy_ConcurrentAgentCallsQueue(t *testing.T) {
 	}
 	d.expectQuiet(100 * time.Millisecond)
 }
+
+// An IDE session closes as finished when the script ran to its end, and as
+// stopped when the IDE pressed Stop at a pause (#9538).
+func TestProxy_IDEFinishedVersusStopped(t *testing.T) {
+	end := func(t *testing.T, stopAtPause bool) string {
+		h := newHarness(t)
+		e, d, s := h.connect(t)
+		pause(t, e, d, "1")
+		if !stopAtPause {
+			d.send("run -i 2")
+			e.send(response("run", tidOf(t, e.read()), ` status="stopping" reason="ok"`, ""))
+			d.read()
+		}
+		// Xdebug 3.3 answers stop with status="stopping" in both cases.
+		d.send("stop -i 3")
+		e.send(response("stop", tidOf(t, e.read()), ` status="stopping" reason="ok"`, ""))
+		d.read()
+		e.conn.Close()
+		waitFor(t, "close", s.Closed)
+		return s.Info().ClosedReason
+	}
+	if got := end(t, false); got != ReasonFinished {
+		t.Errorf("ran to the end: %q, want %q", got, ReasonFinished)
+	}
+	if got := end(t, true); got != ReasonStopped {
+		t.Errorf("stop at a pause: %q, want %q", got, ReasonStopped)
+	}
+}

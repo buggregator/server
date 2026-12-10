@@ -152,7 +152,8 @@ func TestStandalone_ModeNeverDialsIDE(t *testing.T) {
 }
 
 // At the end of the script Xdebug waits in "stopping" for the IDE's word.
-func TestStandalone_ScriptEndIsStopped(t *testing.T) {
+// A script that ran to its end is finished, not stopped (#9538).
+func TestStandalone_ScriptEndIsFinished(t *testing.T) {
 	a := newHereHarness(t, ModeAuto)
 	e, s, first := startHere(t, a.proxy)
 	e.send(response("run", tidOf(t, first), ` status="stopping" reason="ok"`, ""))
@@ -161,6 +162,28 @@ func TestStandalone_ScriptEndIsStopped(t *testing.T) {
 		t.Fatalf("engine got %q, want stop", stop)
 	}
 	e.send(response("stop", tidOf(t, stop), ` status="stopped" reason="ok"`, ""))
+	e.conn.Close()
+	waitFor(t, "close", s.Closed)
+	if in := s.Info(); in.State != "stopped" || in.ClosedReason != ReasonFinished {
+		t.Fatalf("tombstone: %+v", in)
+	}
+}
+
+// Stop pressed at a pause ends the script early: the reason stays stopped.
+func TestStandalone_StopAtBreakIsStopped(t *testing.T) {
+	a := newHereHarness(t, ModeAuto)
+	e, s, first := startHere(t, a.proxy)
+	breakAt(t, e, first, "run", 12)
+	waitFor(t, "break", s.Paused)
+	if err := s.Continue("stop", ByUI, ""); err != nil {
+		t.Fatal(err)
+	}
+	stop := e.read()
+	if !strings.HasPrefix(stop, "stop -i ") {
+		t.Fatalf("engine got %q, want stop", stop)
+	}
+	// Xdebug 3.3 answers a stop at a pause with status="stopping".
+	e.send(response("stop", tidOf(t, stop), ` status="stopping" reason="ok"`, ""))
 	e.conn.Close()
 	waitFor(t, "close", s.Closed)
 	if in := s.Info(); in.State != "stopped" || in.ClosedReason != ReasonStopped {

@@ -93,6 +93,8 @@ type Session struct {
 	lastContName string // the agent's name when lastContBy is "agent"
 	detaching    bool   // Buggregator sent detach: the script runs on without a debugger
 	idleReason   bool   // the detach came from the idle guard
+	reachedEnd   bool   // the engine reported "stopping": the script is at its end
+	stopAsked    bool   // stop sent before the end (UI, agent or IDE): the script did not finish
 
 	idleTimeout  time.Duration // standalone: release a paused session after this long without a command; 0 = never
 	idleDeadline time.Time     // zero unless paused here
@@ -113,7 +115,8 @@ const (
 	ReasonIDEUnreachable = "ide_unreachable"
 	ReasonIDEClosed      = "ide_closed"
 	ReasonEngineClosed   = "engine_closed"
-	ReasonStopped        = "stopped"
+	ReasonStopped        = "stopped"       // stopped before the end (Stop from the UI, an agent or the IDE)
+	ReasonFinished       = "finished"      // the script ran to its end
 	ReasonDetached       = "detached"      // released from the UI or by an agent: the script ran on
 	ReasonIdleDetached   = "idle_detached" // paused with no command for idle_timeout: released
 )
@@ -261,6 +264,9 @@ func (s *Session) forwardIDE(r *bufio.Reader) error {
 		}
 		tid := s.allocTID()
 		cont := continuations[name]
+		if name == "stop" && s.status != "stopping" {
+			s.stopAsked = true
+		}
 		s.pending[tid] = pending{ideTID: line[start:end], cont: cont}
 		var ev map[string]any
 		if cont {
@@ -324,6 +330,9 @@ func (s *Session) forwardEngine(r *bufio.Reader) error {
 		if rt.Status != "" && s.conts == 0 {
 			prev, prevFile, prevLine := s.status, s.file, s.line
 			s.status = rt.Status
+			if rt.Status == "stopping" {
+				s.reachedEnd = true
+			}
 			if rt.Status == "break" {
 				// Xdebug also puts status="break" on plain replies (even errors);
 				// only a reply that names a location moves the current line.
@@ -496,6 +505,8 @@ func (s *Session) close(reason string) {
 		reason = ReasonIdleDetached
 	case reason == ReasonEngineClosed && s.detaching:
 		reason = ReasonDetached
+	case reason == ReasonEngineClosed && s.reachedEnd && !s.stopAsked:
+		reason = ReasonFinished
 	case reason == ReasonEngineClosed && (s.status == "stopping" || s.status == "stopped"):
 		reason = ReasonStopped
 	}
