@@ -61,10 +61,10 @@ func TestMCPControl_StepContinueOnSessionDrivenHere(t *testing.T) {
 
 	// No more breaks: the script ends, the driver says stop, the tool reports it.
 	out, isErr = callTool(t, cs, "xdebug_continue", map[string]any{"session_id": s.ID})
-	if isErr || !strings.Contains(out, `"closed_reason": "stopped"`) {
+	if isErr || !strings.Contains(out, `"closed_reason": "finished"`) {
 		t.Fatalf("continue: %s", out)
 	}
-	if log := s.AgentLog(); len(log) < 2 || log[0].Tool != "xdebug_step" || log[1].Tool != "xdebug_continue" || log[1].Result != "ended: stopped" {
+	if log := s.AgentLog(); len(log) < 2 || log[0].Tool != "xdebug_step" || log[1].Tool != "xdebug_continue" || log[1].Result != "ended: finished" {
 		t.Fatalf("agent log: %+v", log)
 	}
 }
