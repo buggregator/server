@@ -482,10 +482,10 @@ func computeOffsetMS(baseTSStr, spanTSStr sql.NullString) int {
 	return int(spanTime.Sub(baseTime).Milliseconds())
 }
 
-// eventMessageSQL is the text of a message event (captureMessage) stored in
-// <alias>.payload: message as a string or its {formatted, message} form, else
-// logentry. NULL when there is none; lists show it where exception_type is
-// null.
+// eventMessageSQL is the event's message stored in <alias>.payload: message
+// as a string or its {formatted, message} form, else logentry. Exception
+// events carry one too when a log line came with the exception; lists title
+// by it only where exception_type is empty. NULL when there is none.
 func eventMessageSQL(alias string) string {
 	p := alias + ".payload"
 	return `COALESCE(

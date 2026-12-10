@@ -7368,7 +7368,7 @@ components:
           description: Message of the main (thrown) exception; empty when none.
         message:
           type: string
-          description: Text of a message event (captureMessage) that has no exception; empty otherwise.
+          description: "The event's message: captureMessage text, or the log message sent with an exception (Log::error with an exception, logger.exception); empty when none. Title by it only where exception_type is empty."
         level:
           type: string
         handled:
@@ -7408,7 +7408,7 @@ components:
           description: Message of the main (thrown) exception of the sample event; empty when none.
         message:
           type: string
-          description: Text of a message event (captureMessage) that has no exception; empty otherwise.
+          description: "The event's message: captureMessage text, or the log message sent with an exception (Log::error with an exception, logger.exception); empty when none. Title by it only where exception_type is empty."
         count:
           type: integer
           description: Events in the group.
@@ -7929,7 +7929,7 @@ components:
           description: Span the error was raised in, when the SDK sent one.
         message:
           type: string
-          description: Text of a message event (captureMessage) that has no exception; empty otherwise.
+          description: "The event's message: captureMessage text, or the log message sent with an exception (Log::error with an exception, logger.exception); empty when none. Title by it only where exception_type is empty."
         exception_type:
           type: string
         received_at:
