@@ -32,6 +32,13 @@ func TestMCP_SentryTraces(t *testing.T) {
 	}
 
 	all := list(map[string]any{})
+	// The neutral names answer the same.
+	if a, b := callTool(t, session, "sentry_traces_list", map[string]any{}), callTool(t, session, "traces_list", map[string]any{}); a != b {
+		t.Error("traces_list differs from sentry_traces_list")
+	}
+	if a, b := callTool(t, session, "sentry_trace_get", map[string]any{"trace_id": n1Trace}), callTool(t, session, "trace_get", map[string]any{"trace_id": n1Trace}); a != b {
+		t.Error("trace_get differs from sentry_trace_get")
+	}
 	if len(all) < 2 {
 		t.Fatalf("all traces = %+v, want the N+1 request and the queue traces", all)
 	}

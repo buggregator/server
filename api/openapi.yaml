@@ -51,6 +51,10 @@ tags:
 - name: Projects
 - name: Auth
 - name: Metrics
+- name: Traces
+  description: Traces from Sentry and OpenTelemetry under a neutral address
+- name: Logs
+  description: One log stream - Monolog, Sentry and OpenTelemetry
 - name: Sentry
 - name: SMTP
 - name: Attachments
@@ -2778,6 +2782,341 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '500':
+          $ref: '#/components/responses/Error'
+  /api/traces:
+    get:
+      tags:
+      - Traces
+      operationId: listTraces
+      summary: Same as `GET /api/sentry/traces`. List traces, newest first, one row per trace (its root transaction).
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key. Also narrows the preview spans. Without it every project is read.
+        schema:
+          type: string
+      - name: environment
+        in: query
+        description: Exact transaction environment.
+        schema:
+          type: string
+      - name: release
+        in: query
+        description: Exact transaction release.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only traces with a transaction or span from this source.
+        schema:
+          type: string
+          enum:
+          - sentry
+          - otel
+      - name: service
+        in: query
+        description: Only traces a service took part in — any transaction or span with this `service_name`, not only the
+          root.
+        schema:
+          type: string
+      - name: name
+        in: query
+        description: Only traces whose root transaction name contains this text, any case.
+        schema:
+          type: string
+      - name: min_duration
+        in: query
+        description: Only traces whose root transaction took at least this many milliseconds.
+        schema:
+          type: integer
+          minimum: 0
+      - name: has_errors
+        in: query
+        description: '`1`: only traces with errors — a failed span or transaction, an exception or an error/fatal log
+          with the trace id (`error_count` > 0).'
+        schema:
+          type: string
+          enum:
+          - '1'
+          - '0'
+      - name: sort
+        in: query
+        description: '`recent` (newest first) or `duration` (the root transaction''s duration, longest first).'
+        schema:
+          type: string
+          enum:
+          - recent
+          - duration
+          default: recent
+      - name: from
+        in: query
+        description: Lower bound on transaction start time. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper bound on transaction start time, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      - name: page
+        in: query
+        description: Page number, starting at 1.
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: limit
+        in: query
+        description: Page size, 1..500. Out-of-range values fall back to the default.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 50
+      responses:
+        '200':
+          description: A page of traces.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SentryTraceList'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/traces/known:
+    get:
+      tags:
+      - Traces
+      operationId: tracesKnown
+      summary: Same as `GET /api/sentry/traces/known`. Which of the given trace ids have a stored trace (a transaction), so a link to the trace page opens.
+      description: SDKs put a trace id on every error, also without tracing, and the transaction arrives after the
+        error. Ask when showing the link, not at ingest.
+      security:
+      - authToken: []
+      parameters:
+      - name: ids
+        in: query
+        required: true
+        description: Trace ids, comma separated (or the parameter repeated), at most 200.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The known ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - known
+                properties:
+                  known:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+  /api/traces/{traceId}:
+    get:
+      tags:
+      - Traces
+      operationId: getTrace
+      summary: Same as `GET /api/sentry/traces/{traceId}`. Get one trace with its first transaction, spans and related errors.
+      security:
+      - authToken: []
+      parameters:
+      - name: traceId
+        in: path
+        required: true
+        description: Sentry trace id.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Only this project's part of the trace (transaction, spans, errors, log count).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The trace.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SentryTraceDetail'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/traces/{traceId}/related:
+    get:
+      tags:
+      - Traces
+      operationId: getTraceRelated
+      summary: A trace's exceptions and its logs from every source (Monolog, Sentry, OpenTelemetry) in one call.
+      security:
+      - authToken: []
+      parameters:
+      - name: traceId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Related items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - trace_id
+                - exceptions
+                - logs
+                - logs_total
+                properties:
+                  trace_id:
+                    type: string
+                  exceptions:
+                    type: array
+                    description: Error events with this trace id, newest first.
+                    items:
+                      $ref: '#/components/schemas/SentryRelatedError'
+                  logs:
+                    type: array
+                    description: The trace's logs, newest first, at most 200.
+                    items:
+                      $ref: '#/components/schemas/LogStreamRecord'
+                  logs_total:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Error'
+  /api/logs:
+    get:
+      tags:
+      - Logs
+      operationId: listLogs
+      summary: One stream of every log, newest first — Monolog records, Sentry logs and OpenTelemetry logs.
+      description: >-
+        Levels use one vocabulary: trace, debug, info, warn, error, fatal (Monolog WARNING → warn, NOTICE → info,
+        CRITICAL/ALERT/EMERGENCY → fatal; its own name stays in level_name). Live updates: a new Monolog record
+        arrives on the WebSocket as `event.received` (type monolog), a new Sentry or OpenTelemetry log as
+        `sentry.stored` with kinds ["log"]; refetch then.
+      security:
+      - authToken: []
+      parameters:
+      - name: source
+        in: query
+        description: Comma list of monolog, sentry, otel. Other values give 400.
+        schema:
+          type: string
+      - name: level
+        in: query
+        description: Comma list of trace, debug, info, warn, error, fatal. Other values give 400.
+        schema:
+          type: string
+      - name: channel
+        in: query
+        description: Exact Monolog channel.
+        schema:
+          type: string
+      - name: service
+        in: query
+        description: Exact service name (Sentry/OpenTelemetry logs).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only logs of this trace (Monolog extra.trace_id, else context.trace_id).
+        schema:
+          type: string
+      - name: search
+        in: query
+        description: Message contains this text, any case.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      - name: from
+        in: query
+        description: Lower time bound. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper time bound, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: limit
+        in: query
+        description: Page size, 1..500.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      responses:
+        '200':
+          description: A page of logs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LogStreamRecord'
+                  meta:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+                      page:
+                        type: integer
+                      limit:
+                        type: integer
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
           $ref: '#/components/responses/Error'
   /api/sentry/traces:
     get:
@@ -7126,7 +7465,68 @@ components:
           description: Up to 3 longest spans.
           items:
             $ref: '#/components/schemas/SentryPreviewSpan'
-    SentryTraceSummary:
+    LogStreamRecord:
+      type: object
+      required:
+      - source
+      - id
+      - level
+      - timestamp
+      properties:
+        source:
+          type: string
+          enum:
+          - monolog
+          - sentry
+          - otel
+        id:
+          type: string
+          description: Event uuid (Monolog) or log id (Sentry/OpenTelemetry).
+        level:
+          type: string
+          enum:
+          - trace
+          - debug
+          - info
+          - warn
+          - error
+          - fatal
+        level_name:
+          type:
+          - string
+          - 'null'
+          description: The level as sent (Monolog ERROR, NOTICE, …).
+        body:
+          type:
+          - string
+          - 'null'
+        channel:
+          type:
+          - string
+          - 'null'
+          description: Monolog channel.
+        service_name:
+          type:
+          - string
+          - 'null'
+        trace_id:
+          type:
+          - string
+          - 'null'
+        span_id:
+          type:
+          - string
+          - 'null'
+        timestamp:
+          type: string
+          description: ISO, UTC, with milliseconds.
+        project:
+          type:
+          - string
+          - 'null'
+        attributes:
+          description: Sentry/OpenTelemetry attributes; Monolog {context, extra}.
+    SentryTraceCounts:
       type: object
       description: The trace's counts, as the traces list row shows them.
       required:
@@ -7168,7 +7568,7 @@ components:
         transaction:
           $ref: '#/components/schemas/SentryTransaction'
         summary:
-          $ref: '#/components/schemas/SentryTraceSummary'
+          $ref: '#/components/schemas/SentryTraceCounts'
         spans:
           type: array
           description: All spans of the trace, by start time.
