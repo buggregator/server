@@ -7935,6 +7935,9 @@ components:
         received_at:
           type: string
           description: Receive time, ISO UTC.
+        event_ts:
+          type: string
+          description: When the error happened, from the event's own timestamp, ISO UTC in milliseconds; received_at when the SDK sent none. Use it on the trace timeline.
     SentryFeedbackList:
       type: object
       required:
