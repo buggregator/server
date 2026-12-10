@@ -19,6 +19,12 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 	route("GET /api/sentry/traces", handleTracesList(db))
 	route("GET /api/sentry/traces/known", handleTracesKnown(db))
 	route("GET /api/sentry/traces/{traceId}", handleTraceDetail(db))
+	// Neutral addresses: traces and logs are not Sentry-only (OTel, Monolog).
+	route("GET /api/traces", handleTracesList(db))
+	route("GET /api/traces/known", handleTracesKnown(db))
+	route("GET /api/traces/{traceId}", handleTraceDetail(db))
+	route("GET /api/traces/{traceId}/related", handleTraceRelated(db))
+	route("GET /api/logs", handleLogStream(db))
 	route("GET /api/sentry/logs", handleLogsList(db))
 	route("GET /api/sentry/metrics", handleMetricsList(db))
 	route("GET /api/sentry/feedback", handleFeedbackList(db))

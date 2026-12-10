@@ -155,7 +155,12 @@ func handleTracesKnown(db *sql.DB) http.HandlerFunc {
 					known = append(known, id)
 				}
 			}
+			err = rows.Err()
 			rows.Close()
+			if err != nil {
+				apiError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 		apiJSON(w, map[string]any{"known": known})
 	}

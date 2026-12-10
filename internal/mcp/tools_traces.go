@@ -25,13 +25,24 @@ type sentryTraceGetInput struct {
 	MaxSpans int    `json:"max_spans,omitempty" jsonschema:"Spans to include, earliest first (default 300, max 2000); N+1 groups and counts always cover the whole trace"`
 }
 
+// Each trace tool also has a neutral name (traces_list, trace_get): the
+// traces are Sentry's and OpenTelemetry's. Both names run the same code.
 func registerTraceTools(server *sdkmcp.Server, db *sql.DB) {
+	for _, name := range []string{"sentry_traces_list", "traces_list"} {
+		registerTracesList(server, db, name)
+	}
+	for _, name := range []string{"sentry_trace_get", "trace_get"} {
+		registerTraceGet(server, db, name)
+	}
+}
+
+func registerTracesList(server *sdkmcp.Server, db *sql.DB, name string) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
-		Name: "sentry_traces_list",
-		Description: "Sentry performance traces (requests, commands, queue jobs sent with tracing on), newest first, one row per trace: " +
+		Name: name,
+		Description: "Performance traces from Sentry and OpenTelemetry (requests, commands, queue jobs sent with tracing on), newest first, one row per trace: " +
 			"root transaction name, op, status, whole-trace duration, span and error counts, services and the number of N+1 query groups. " +
 			"Filter by route/name, minimum duration or n_plus_one=true to find slow requests and repeated queries. " +
-			"Then call sentry_trace_get with a trace_id.",
+			"Then call trace_get (same as sentry_trace_get) with a trace_id.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in sentryTracesListInput) (*sdkmcp.CallToolResult, any, error) {
 		res, err := sentry.TracesForAgent(db, sentry.TracesQuery{
 			Project: in.Project, Name: in.Name, MinDurationMS: in.MinDurationMS,
@@ -42,10 +53,12 @@ func registerTraceTools(server *sdkmcp.Server, db *sql.DB) {
 		}
 		return jsonResult(res)
 	})
+}
 
+func registerTraceGet(server *sdkmcp.Server, db *sql.DB, name string) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
-		Name: "sentry_trace_get",
-		Description: "One Sentry trace: the root transaction, the request timeline as a span tree (op, description such as the SQL or URL, " +
+		Name: name,
+		Description: "One trace (Sentry or OpenTelemetry): the root transaction, the request timeline as a span tree (op, description such as the SQL or URL, " +
 			"start offset and duration in ms, errors, code place file:line when the SDK sent it), N+1 groups (normalized query, count, total ms, " +
 			"origin file:line), the errors raised in the trace and the queue job attempts that ran in it. " +
 			"Each error has its type, message and frame (file, line, function of the top in-app frame); " +
