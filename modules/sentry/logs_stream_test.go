@@ -65,6 +65,11 @@ func TestLogStream(t *testing.T) {
 		{"?span_id=a000000000000001", []string{"sentry:warn:Slow query"}},
 		{"?span_id=none", nil},
 		{"?search=ORDER", []string{"monolog:error:Order 5 failed"}},
+		// Every word, in the message or context/extra, any order.
+		{"?search=failed+5", []string{"monolog:error:Order 5 failed"}},
+		{"?search=cache+other", []string{"monolog:info:Cache warmed"}},
+		{"?search=%22failed+order%22", nil},
+		{"?search=%22order+5%22", []string{"monolog:error:Order 5 failed"}},
 		{"?project=shop", []string{"monolog:info:Cache warmed"}},
 		{"?from=1001&to=1003", []string{"otel:info:Worker started", "sentry:warn:Slow query", "monolog:info:Cache warmed"}},
 		{"?limit=2&page=2", []string{"sentry:warn:Slow query", "monolog:info:Cache warmed"}},
@@ -124,6 +129,11 @@ func TestTraceRelated(t *testing.T) {
 	}
 	if ex, _ := body["exceptions"].([]any); ex == nil {
 		t.Errorf("exceptions %v, want a list", body["exceptions"])
+	}
+
+	// The trace's log count covers every source, as the list above.
+	if _, detail := apiGet(t, db, "/api/traces/"+trace); detail["related_log_count"] != float64(2) {
+		t.Errorf("related_log_count %v, want 2 (Monolog + Sentry)", detail["related_log_count"])
 	}
 
 	// The neutral addresses answer as the Sentry ones.
@@ -253,5 +263,27 @@ func TestSentryLogsSpanFilter(t *testing.T) {
 	}
 	if rows := listData(t, body); len(rows) != 1 || rows[0]["body"] != "Slow query" {
 		t.Errorf("rows %v, want the one log of the span", rows)
+	}
+}
+
+func TestSearchTerms(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                 nil,
+		"  order  5 ":      {"order", "5"},
+		`"order 5" failed`: {"order 5", "failed"},
+		`disk "full`:       {"disk", "full"},
+		`a "" b`:           {"a", "b"},
+	} {
+		got := searchTerms(in)
+		if len(got) != len(want) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+			continue
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Errorf("%q: %q, want %q", in, got, want)
+				break
+			}
+		}
 	}
 }
