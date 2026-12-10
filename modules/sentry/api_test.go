@@ -334,6 +334,12 @@ func TestAPITraceDetail(t *testing.T) {
 	if len(relatedErrors) != 2 {
 		t.Errorf("related_errors = %d, want 2", len(relatedErrors))
 	}
+	for _, e := range relatedErrors {
+		e := e.(map[string]any)
+		if e["span_id"] != "span-"+e["id"].(string) {
+			t.Errorf("related error %v: span_id %v, want span-%v", e["id"], e["span_id"], e["id"])
+		}
+	}
 
 	// Verify related log count.
 	logCount := int(resp["related_log_count"].(float64))

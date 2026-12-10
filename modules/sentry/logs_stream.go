@@ -58,12 +58,12 @@ var (
 
 // logFilter is a request's filters over the stream: source (monolog,
 // sentry, otel; comma list), level (comma list, the shared vocabulary),
-// channel, service, trace_id, search (body contains, any case), project,
-// from/to/window.
+// channel, service, trace_id, span_id, search (body contains, any case),
+// project, from/to/window.
 type logFilter struct {
-	sources, levels                            []string
-	channel, service, traceID, search, project string
-	from, to                                   time.Time
+	sources, levels                                    []string
+	channel, service, traceID, spanID, search, project string
+	from, to                                           time.Time
 }
 
 func parseLogFilter(r *http.Request) (logFilter, error) {
@@ -92,6 +92,7 @@ func parseLogFilter(r *http.Request) (logFilter, error) {
 	f.channel = strings.TrimSpace(q.Get("channel"))
 	f.service = strings.TrimSpace(q.Get("service"))
 	f.traceID = strings.TrimSpace(q.Get("trace_id"))
+	f.spanID = strings.TrimSpace(q.Get("span_id"))
 	f.search = strings.TrimSpace(q.Get("search"))
 	f.project = strings.TrimSpace(q.Get("project"))
 	f.from, f.to = timeWindow(r)
@@ -121,7 +122,8 @@ func (f logFilter) relation(skip string) (string, []any) {
 
 	var branches []string
 	var args []any
-	if wants(sourceMonolog) {
+	// Monolog records carry no span, so a span filter skips their branch.
+	if wants(sourceMonolog) && f.spanID == "" {
 		b := monologBranchSQL
 		if f.project != "" {
 			b += " AND project = ?"
@@ -186,6 +188,7 @@ func (f logFilter) relation(skip string) (string, []any) {
 		eq("service_name", f.service)
 	}
 	eq("trace_id", f.traceID)
+	eq("span_id", f.spanID)
 	if f.search != "" {
 		conds = append(conds, "instr(lower(body), lower(?)) > 0")
 		args = append(args, f.search)
