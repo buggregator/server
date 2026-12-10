@@ -2817,6 +2817,35 @@ paths:
           root.
         schema:
           type: string
+      - name: name
+        in: query
+        description: Only traces whose root transaction name contains this text, any case.
+        schema:
+          type: string
+      - name: min_duration
+        in: query
+        description: Only traces whose root transaction took at least this many milliseconds.
+        schema:
+          type: integer
+          minimum: 0
+      - name: has_errors
+        in: query
+        description: '`1`: only traces with errors — a failed span or transaction, an exception or an error/fatal log
+          with the trace id (`error_count` > 0).'
+        schema:
+          type: string
+          enum:
+          - '1'
+          - '0'
+      - name: sort
+        in: query
+        description: '`recent` (newest first) or `duration` (the root transaction''s duration, longest first).'
+        schema:
+          type: string
+          enum:
+          - recent
+          - duration
+          default: recent
       - name: from
         in: query
         description: Lower bound on transaction start time. Unix seconds or ISO, UTC.
@@ -3030,6 +3059,46 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '500':
+          $ref: '#/components/responses/Error'
+  /api/sentry/traces/known:
+    get:
+      tags:
+      - Sentry
+      operationId: sentryTracesKnown
+      summary: Which of the given trace ids have a stored trace (a transaction), so a link to the trace page opens.
+      description: SDKs put a trace id on every error, also without tracing, and the transaction arrives after the
+        error. Ask when showing the link, not at ingest.
+      security:
+      - authToken: []
+      parameters:
+      - name: ids
+        in: query
+        required: true
+        description: Trace ids, comma separated (or the parameter repeated), at most 200.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The known ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - known
+                properties:
+                  known:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
           $ref: '#/components/responses/Error'
   /api/sentry/traces/{traceId}/sequence:
     get:
@@ -7023,16 +7092,32 @@ components:
           type: string
         status:
           type: string
+          description: '`error` when `error_count` > 0, else the root transaction''s status (`ok` without one).'
+        root_status:
+          type:
+          - string
+          - 'null'
+          description: The root transaction's own status.
         duration_ms:
           type:
           - integer
           - 'null'
         span_count:
           type: integer
-          description: Spans in the whole trace.
+          description: Every span of the trace across its services, the root included. Same number in the trace
+            detail `summary` and the MCP tools.
         error_count:
           type: integer
-          description: Error spans in the whole trace.
+          description: failed_spans + exceptions + error_logs.
+        failed_spans:
+          type: integer
+          description: Spans and transactions with an error status.
+        exceptions:
+          type: integer
+          description: Error events with this trace id.
+        error_logs:
+          type: integer
+          description: Logs with this trace id at level error or fatal.
         received_at:
           type: string
           description: Transaction start time (start_ts), ISO.
@@ -7041,6 +7126,32 @@ components:
           description: Up to 3 longest spans.
           items:
             $ref: '#/components/schemas/SentryPreviewSpan'
+    SentryTraceSummary:
+      type: object
+      description: The trace's counts, as the traces list row shows them.
+      required:
+      - span_count
+      - error_count
+      - failed_spans
+      - exceptions
+      - error_logs
+      - status
+      properties:
+        span_count:
+          type: integer
+          description: Every span of the trace across its services, the root included (the header plus `spans`).
+        error_count:
+          type: integer
+          description: failed_spans + exceptions + error_logs.
+        failed_spans:
+          type: integer
+        exceptions:
+          type: integer
+        error_logs:
+          type: integer
+        status:
+          type: string
+          description: '`error` when `error_count` > 0, else the root transaction''s status.'
     SentryTraceDetail:
       type: object
       required:
@@ -7050,11 +7161,14 @@ components:
       - related_errors
       - related_log_count
       - n_plus_one
+      - summary
       properties:
         trace_id:
           type: string
         transaction:
           $ref: '#/components/schemas/SentryTransaction'
+        summary:
+          $ref: '#/components/schemas/SentryTraceSummary'
         spans:
           type: array
           description: All spans of the trace, by start time.
@@ -7614,7 +7728,7 @@ components:
           description: Error events.
         traces:
           type: integer
-          description: Transactions.
+          description: Distinct traces.
         logs:
           type: integer
         metrics:
@@ -7622,6 +7736,27 @@ components:
         feedback:
           type: integer
           description: User feedback, counted by the time it arrived.
+        by_source:
+          type: object
+          description: Exceptions, traces and logs per source (`sentry`, `otel`). A trace with data from both counts
+            under each. Exceptions come from Sentry only.
+          properties:
+            exceptions:
+              $ref: '#/components/schemas/SentryCountsBySource'
+            traces:
+              $ref: '#/components/schemas/SentryCountsBySource'
+            logs:
+              $ref: '#/components/schemas/SentryCountsBySource'
+    SentryCountsBySource:
+      type: object
+      required:
+      - sentry
+      - otel
+      properties:
+        sentry:
+          type: integer
+        otel:
+          type: integer
     SentryStatus:
       type: object
       required:

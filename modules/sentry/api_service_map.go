@@ -50,12 +50,44 @@ func handleCounts(db *sql.DB) http.HandlerFunc {
 		db.QueryRow(`SELECT COUNT(*) FROM sentry_metrics`+whereOf(metricConds), metricArgs...).Scan(&metrics)
 		db.QueryRow(`SELECT COUNT(*) FROM sentry_feedback`+whereOf(fbConds), fbArgs...).Scan(&feedback)
 
+		// by_source: traces and logs per source, so a badge or the Home page
+		// can say what arrived from Sentry and what from OpenTelemetry. A
+		// trace with data from both counts under each; exceptions come from
+		// Sentry only.
+		bySource := func(query string, args []any) map[string]int {
+			out := map[string]int{sourceSentry: 0, sourceOTel: 0}
+			rows, err := db.Query(query, args...)
+			if err != nil {
+				return out
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var src string
+				var n int
+				if rows.Scan(&src, &n) == nil {
+					out[src] = n
+				}
+			}
+			return out
+		}
+		traceSources := bySource(`SELECT source, COUNT(DISTINCT trace_id) FROM (
+			SELECT source, trace_id FROM sentry_transactions`+whereOf(txnConds)+`
+			UNION ALL
+			SELECT source, trace_id FROM sentry_spans WHERE trace_id IN (SELECT trace_id FROM sentry_transactions`+whereOf(txnConds)+`))
+			GROUP BY source`, append(append([]any{}, txnArgs...), txnArgs...))
+		logSources := bySource(`SELECT source, COUNT(*) FROM sentry_logs`+whereOf(logConds)+` GROUP BY source`, logArgs)
+
 		apiJSON(w, map[string]any{
 			"exceptions": exceptions,
 			"traces":     traces,
 			"logs":       logs,
 			"metrics":    metrics,
 			"feedback":   feedback,
+			"by_source": map[string]any{
+				"exceptions": map[string]int{sourceSentry: exceptions, sourceOTel: 0},
+				"traces":     traceSources,
+				"logs":       logSources,
+			},
 		})
 	}
 }

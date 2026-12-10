@@ -100,7 +100,8 @@ func TestMCP_SentryTraces(t *testing.T) {
 		NPlusOne []any `json:"n_plus_one"`
 	}
 	json.Unmarshal([]byte(callTool(t, session, "sentry_trace_get", map[string]any{"trace_id": n1Trace, "max_spans": 5})), &cut)
-	if cut.Truncated.Shown != 5 || cut.Truncated.Total != cut.SpanCount || len(cut.NPlusOne) != 2 {
+	// span_count counts the root too; the tree lists the spans under it.
+	if cut.Truncated.Shown != 5 || cut.Truncated.Total != cut.SpanCount-1 || len(cut.NPlusOne) != 2 {
 		t.Errorf("max_spans 5: %+v", cut)
 	}
 
