@@ -64,13 +64,28 @@ func validateProxyTo(raw string) error {
 }
 
 // proxyTarget is the upstream URL: proxy_to's path, then the request path
-// after /mock, then the request's query.
-func proxyTarget(proxyTo, path, rawQuery string) string {
+// after /mock as the client escaped it, then the request's query. The
+// escapes stay: /mock/files/a%2Fb reaches the API as /files/a%2Fb, not
+// /files/a/b.
+func proxyTarget(proxyTo, escapedPath, rawQuery string) string {
 	u, _ := url.Parse(proxyTo)
-	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + strings.TrimPrefix(path, "/")
-	u.RawPath = ""
+	raw := strings.TrimSuffix(u.EscapedPath(), "/") + "/" + strings.TrimPrefix(escapedPath, "/")
+	if p, err := url.PathUnescape(raw); err == nil {
+		u.Path, u.RawPath = p, raw
+	} else {
+		u.Path, u.RawPath = raw, ""
+	}
 	u.RawQuery = rawQuery
 	return u.String()
+}
+
+// mockEscapedPath is the request path after /mock as the client sent it;
+// path (decoded) escaped again when the raw form does not start with /mock.
+func mockEscapedPath(r *http.Request, path string) string {
+	if p, ok := strings.CutPrefix(r.URL.EscapedPath(), MockPrefix); ok {
+		return p
+	}
+	return (&url.URL{Path: path}).EscapedPath()
 }
 
 // newMockProxyClient is the upstream client for a mode; nil when off. An
@@ -130,7 +145,7 @@ func forwardHeaders(r *http.Request) http.Header {
 // forward answers r through rule.ProxyTo and captures the exchange.
 func (m *mockServer) forward(w http.ResponseWriter, r *http.Request, path, project string, rule *MockRule) {
 	start := time.Now()
-	target := proxyTarget(rule.ProxyTo, path, r.URL.RawQuery)
+	target := proxyTarget(rule.ProxyTo, mockEscapedPath(r, path), r.URL.RawQuery)
 	fwd := map[string]any{"url": target}
 
 	fail := func(status int, msg string) {

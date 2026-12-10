@@ -59,13 +59,18 @@ func TestMockProxy_ForwardsUnmatched(t *testing.T) {
 		t.Errorf("upstream headers %v", got.header)
 	}
 
+	// An escaped slash reaches the API escaped (the rule matches the decoded path).
+	if w := env.do(t, "GET", "/mock/payments/files/a%2Fb", "", nil); w.Code != http.StatusCreated || got.uri != "/v1/payments/files/a%2Fb" {
+		t.Errorf("escaped path: %d, upstream got %s", w.Code, got.uri)
+	}
+
 	reqs := env.requests(t, "")
-	if len(reqs) != 2 {
-		t.Fatalf("captured %d requests, want 2", len(reqs))
+	if len(reqs) != 3 {
+		t.Fatalf("captured %d requests, want 3", len(reqs))
 	}
 	var fwd map[string]any
 	for _, ev := range reqs {
-		if f, ok := mockField(t, ev)["forwarded"].(map[string]any); ok {
+		if f, ok := mockField(t, ev)["forwarded"].(map[string]any); ok && strings.Contains(f["url"].(string), "refund") {
 			fwd = f
 			info := mockField(t, ev)
 			if info["matched"] != true || info["rule_name"] != "fallback" || info["status"] != float64(201) {
@@ -157,6 +162,10 @@ func TestProxyTarget(t *testing.T) {
 		{"https://api.example.com/", "/payments/1", "a=1&b=2", "https://api.example.com/payments/1?a=1&b=2"},
 		{"https://api.example.com/v1/", "/payments", "", "https://api.example.com/v1/payments"},
 		{"http://127.0.0.1:9000/base", "/", "", "http://127.0.0.1:9000/base/"},
+		// Escapes the client sent stay as sent.
+		{"https://api.example.com", "/files/a%2Fb", "", "https://api.example.com/files/a%2Fb"},
+		{"https://api.example.com/v1", "/files/a%2Fb/c%3Fd%23e%25f%20g", "x=%2F", "https://api.example.com/v1/files/a%2Fb/c%3Fd%23e%25f%20g?x=%2F"},
+		{"https://api.example.com/a%2Fb/", "/c", "", "https://api.example.com/a%2Fb/c"},
 	} {
 		if got := proxyTarget(tc.proxyTo, tc.path, tc.query); got != tc.want {
 			t.Errorf("proxyTarget(%q, %q, %q) = %q, want %q", tc.proxyTo, tc.path, tc.query, got, tc.want)
