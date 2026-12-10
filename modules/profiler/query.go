@@ -168,6 +168,8 @@ func GetEdgePercent(e *EdgeRow, metric string) float64 {
 		return e.Percents.Memory
 	case "pmu":
 		return e.Percents.PeakMem
+	case "ct":
+		return e.Percents.Calls
 	default:
 		return e.Percents.CPU
 	}
