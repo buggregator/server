@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -189,9 +191,17 @@ func (f logFilter) relation(skip string) (string, []any) {
 	}
 	eq("trace_id", f.traceID)
 	eq("span_id", f.spanID)
-	if f.search != "" {
-		conds = append(conds, "instr(lower(body), lower(?)) > 0")
-		args = append(args, f.search)
+	// Every word (or "quoted phrase") must occur in the message or in a
+	// value of the attributes (Monolog context/extra, Sentry/OTel
+	// attributes). Values are read unescaped through json_tree; keys and
+	// the "type" of a Sentry {value, type} pair are not searched.
+	for _, term := range searchTerms(f.search) {
+		conds = append(conds, `(instr(lower(COALESCE(body, '')), lower(?)) > 0 OR EXISTS (
+			SELECT 1 FROM json_tree(CASE WHEN json_valid(attributes) THEN attributes END) a
+			WHERE a.type IN ('text', 'integer', 'real')
+				AND NOT (a.key = 'type' AND json_type(attributes, a.path || '.value') IS NOT NULL)
+				AND instr(lower(a.atom), lower(?)) > 0))`)
+		args = append(args, term, term)
 	}
 	if !f.from.IsZero() {
 		conds = append(conds, "ts >= ?")
@@ -202,6 +212,31 @@ func (f logFilter) relation(skip string) (string, []any) {
 		args = append(args, unixSeconds(f.to))
 	}
 	return "FROM (" + strings.Join(branches, " UNION ALL ") + ") WHERE " + strings.Join(conds, " AND "), args
+}
+
+// searchTerms splits a search into words; text in double quotes stays one
+// phrase. An unclosed quote runs to the end.
+func searchTerms(search string) []string {
+	var terms []string
+	for i, part := range strings.Split(search, `"`) {
+		if i%2 == 1 {
+			if p := strings.TrimSpace(part); p != "" {
+				terms = append(terms, p)
+			}
+			continue
+		}
+		terms = append(terms, strings.Fields(part)...)
+	}
+	return terms
+}
+
+// traceLogCount counts a trace's logs from every source; project narrows
+// it when given.
+func traceLogCount(db *sql.DB, traceID, project string) int {
+	rel, args := logFilter{traceID: traceID, project: project}.relation("")
+	var n int
+	_ = db.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&n)
+	return n
 }
 
 func unixSeconds(t time.Time) float64 { return float64(t.UnixMicro()) / 1e6 }
@@ -303,4 +338,39 @@ func handleTraceRelated(db *sql.DB) http.HandlerFunc {
 			"logs_total": logs["meta"].(map[string]any)["total"],
 		})
 	}
+}
+
+// LogsQuery is the MCP logs_list input: the /api/logs filters.
+type LogsQuery struct {
+	Source, Level, Channel, Service, TraceID, SpanID, Search, Project, Window string
+	Limit                                                                     int
+}
+
+// LogsForAgent is the unified log stream (Monolog, Sentry, OTel) for the MCP
+// logs_list tool: newest first, at most Limit rows (default 50, max 200),
+// with the total that matched.
+func LogsForAgent(db *sql.DB, in LogsQuery) (map[string]any, error) {
+	q := url.Values{}
+	for k, v := range map[string]string{
+		"source": in.Source, "level": in.Level, "channel": in.Channel, "service": in.Service,
+		"trace_id": in.TraceID, "span_id": in.SpanID, "search": in.Search, "project": in.Project, "window": in.Window,
+	} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	q.Set("limit", strconv.Itoa(min(limit, 200)))
+	r, err := http.NewRequest(http.MethodGet, "/api/logs?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	res, _, err := logStream(db, r, 50)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"total": res["meta"].(map[string]any)["total"], "data": res["data"]}, nil
 }

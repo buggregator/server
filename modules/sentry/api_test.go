@@ -12,7 +12,7 @@ import (
 // seedTestData populates the test DB with sample data for API tests.
 func seedTestData(t *testing.T, mux *http.ServeMux) {
 	t.Helper()
-	db := setupTestDB(t)
+	db, _ := clearTestDB(t) // core tables too: the trace log count reads Monolog events
 	registerAPI(mux, db, noAuth)
 
 	// Insert error events.

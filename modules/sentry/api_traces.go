@@ -268,9 +268,9 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 	// Load related errors.
 	relatedErrors := loadRelatedErrors(db, traceID, pc, pa)
 
-	// Count related logs.
-	var relatedLogCount int
-	db.QueryRow(`SELECT COUNT(*) FROM sentry_logs WHERE trace_id = ?`+pc, targs...).Scan(&relatedLogCount)
+	// Count related logs from every source (Monolog, Sentry, OTel), as
+	// /api/traces/{id}/related lists them.
+	relatedLogCount := traceLogCount(db, traceID, strings.TrimSpace(r.URL.Query().Get("project")))
 
 	result := map[string]any{
 		"trace_id": traceID,
