@@ -25,6 +25,8 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 	route("GET /api/traces/{traceId}", handleTraceDetail(db))
 	route("GET /api/traces/{traceId}/related", handleTraceRelated(db))
 	route("GET /api/logs", handleLogStream(db))
+	route("GET /api/logs/facets", handleLogFacets(db))
+	route("GET /api/logs/histogram", handleLogHistogram(db))
 	route("GET /api/sentry/logs", handleLogsList(db))
 	route("GET /api/sentry/metrics", handleMetricsList(db))
 	route("GET /api/sentry/feedback", handleFeedbackList(db))
