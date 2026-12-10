@@ -182,7 +182,8 @@ func TestStandalone_StopAtBreakIsStopped(t *testing.T) {
 	if !strings.HasPrefix(stop, "stop -i ") {
 		t.Fatalf("engine got %q, want stop", stop)
 	}
-	e.send(response("stop", tidOf(t, stop), ` status="stopped" reason="ok"`, ""))
+	// Xdebug 3.3 answers a stop at a pause with status="stopping".
+	e.send(response("stop", tidOf(t, stop), ` status="stopping" reason="ok"`, ""))
 	e.conn.Close()
 	waitFor(t, "close", s.Closed)
 	if in := s.Info(); in.State != "stopped" || in.ClosedReason != ReasonStopped {

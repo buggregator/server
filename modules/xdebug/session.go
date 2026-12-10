@@ -93,7 +93,8 @@ type Session struct {
 	lastContName string // the agent's name when lastContBy is "agent"
 	detaching    bool   // Buggregator sent detach: the script runs on without a debugger
 	idleReason   bool   // the detach came from the idle guard
-	reachedEnd   bool   // the engine reported "stopping": the script ran to its end
+	reachedEnd   bool   // the engine reported "stopping": the script is at its end
+	stopAsked    bool   // stop sent before the end (UI, agent or IDE): the script did not finish
 
 	idleTimeout  time.Duration // standalone: release a paused session after this long without a command; 0 = never
 	idleDeadline time.Time     // zero unless paused here
@@ -263,6 +264,9 @@ func (s *Session) forwardIDE(r *bufio.Reader) error {
 		}
 		tid := s.allocTID()
 		cont := continuations[name]
+		if name == "stop" && s.status != "stopping" {
+			s.stopAsked = true
+		}
 		s.pending[tid] = pending{ideTID: line[start:end], cont: cont}
 		var ev map[string]any
 		if cont {
@@ -501,7 +505,7 @@ func (s *Session) close(reason string) {
 		reason = ReasonIdleDetached
 	case reason == ReasonEngineClosed && s.detaching:
 		reason = ReasonDetached
-	case reason == ReasonEngineClosed && s.reachedEnd:
+	case reason == ReasonEngineClosed && s.reachedEnd && !s.stopAsked:
 		reason = ReasonFinished
 	case reason == ReasonEngineClosed && (s.status == "stopping" || s.status == "stopped"):
 		reason = ReasonStopped
