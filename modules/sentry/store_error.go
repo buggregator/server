@@ -58,7 +58,7 @@ func storeErrorEventReplacing(db *sql.DB, ev *ErrorEvent, payload json.RawMessag
 
 	var handled *int
 	if ev.Exception != nil && len(ev.Exception.Values) > 0 {
-		if m := ev.Exception.Values[0].Mechanism; m != nil && m.Handled != nil {
+		if m := ev.Exception.main().Mechanism; m != nil && m.Handled != nil {
 			v := 0
 			if *m.Handled {
 				v = 1
@@ -116,7 +116,7 @@ func storeErrorEventReplacing(db *sql.DB, ev *ErrorEvent, payload json.RawMessag
 				`INSERT INTO sentry_exceptions
 					(id, error_event_id, position, exception_type, exception_value, mechanism_type, handled, stacktrace)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				excID, id, i,
+				excID, id, len(ev.Exception.Values)-1-i, // 0 = the main (thrown) exception, then its causes
 				nullIfEmpty(exc.Type),
 				nullIfEmpty(exc.Value),
 				mechanismType(exc.Mechanism),

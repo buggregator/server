@@ -501,7 +501,7 @@ func traceSourcesServices(db *sql.DB, traceID string, projectClause string, proj
 func loadRelatedErrors(db *sql.DB, traceID string, projectClause string, projectArgs []any) []map[string]any {
 	// Use a single query to avoid nested connection issues with SQLite.
 	rows, err := db.Query(
-		`SELECT e.event_id, e.span_id, se.exception_type, se.exception_value, se.stacktrace, `+tsUTC("e.received_at")+`
+		`SELECT e.event_id, e.span_id, se.exception_type, se.exception_value, se.stacktrace, `+tsUTC("e.received_at")+`, `+eventMessageSQL("e")+`
 		FROM sentry_error_events e
 		LEFT JOIN sentry_exceptions se ON se.error_event_id = e.id AND se.position = 0
 		WHERE e.trace_id = ?`+strings.Replace(projectClause, "project_id", "e.project_id", 1)+` ORDER BY e.received_at DESC`, append([]any{traceID}, projectArgs...)...,
@@ -517,8 +517,9 @@ func loadRelatedErrors(db *sql.DB, traceID string, projectClause string, project
 			id                                  string
 			spanID, excType, excValue, stackStr sql.NullString
 			receivedAt                          string
+			message                             sql.NullString
 		)
-		if err := rows.Scan(&id, &spanID, &excType, &excValue, &stackStr, &receivedAt); err != nil {
+		if err := rows.Scan(&id, &spanID, &excType, &excValue, &stackStr, &receivedAt, &message); err != nil {
 			continue
 		}
 		result = append(result, map[string]any{
@@ -528,6 +529,7 @@ func loadRelatedErrors(db *sql.DB, traceID string, projectClause string, project
 			"exception_value": scanNullString(excValue),
 			"frame":           topAppFrame(stackStr.String),
 			"received_at":     receivedAt,
+			"message":         scanNullString(message),
 		})
 	}
 
