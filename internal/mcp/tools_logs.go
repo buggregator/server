@@ -15,7 +15,7 @@ type logsListInput struct {
 	Service string `json:"service,omitempty" jsonschema:"Exact service name of a Sentry or OpenTelemetry log"`
 	TraceID string `json:"trace_id,omitempty" jsonschema:"Only logs of this trace"`
 	SpanID  string `json:"span_id,omitempty" jsonschema:"Only logs of this span (Sentry/OpenTelemetry logs)"`
-	Search  string `json:"search,omitempty" jsonschema:"Words that must all occur in the message or its context/extra/attributes, any case; \"quoted text\" is one phrase"`
+	Search  string `json:"search,omitempty" jsonschema:"Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; \"quoted text\" is one phrase"`
 	Project string `json:"project,omitempty" jsonschema:"Project key"`
 	Window  string `json:"window,omitempty" jsonschema:"Only logs within this period: 15m, 1h, 24h, 7d"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Logs to return, newest first (default 50, max 200)"`

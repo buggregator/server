@@ -2,7 +2,10 @@ package sentry
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -284,6 +287,58 @@ func TestSearchTerms(t *testing.T) {
 				t.Errorf("%q: %q, want %q", in, got, want)
 				break
 			}
+		}
+	}
+}
+
+// Search reads the message and attribute values, never the JSON around
+// them: keys, the wrappers of the stream and the "type" of a Sentry
+// {value, type} pair match nothing; escaped text is found as written.
+func TestLogStreamSearchValues(t *testing.T) {
+	db, _ := clearTestDB(t)
+	// As the monolog handler stores it: json.Marshal writes & as &.
+	payload, _ := json.Marshal(map[string]any{
+		"message": "Redirect", "channel": "http", "level_name": "INFO",
+		"context": map[string]any{"url": "/a?x=1&y=2", "attempt": 3}, "extra": map[string]any{},
+	})
+	storeMonolog(t, db, "mono-amp", "default", string(payload), 1000)
+	if err := storeLogs(db, []LogRecord{{
+		Level: "info", Body: "Booted", Timestamp: epochTS("1001"),
+		Attributes: map[string]any{
+			"sentry.environment": map[string]any{"value": "eu-west", "type": "string"},
+		},
+	}}, "default"); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		search string
+		want   []string
+	}{
+		{"x=1&y=2", []string{"Redirect"}},
+		{"u0026", nil},
+		{"3", []string{"Redirect"}},
+		{"EU-WEST", []string{"Booted"}},
+		{"redirect /a?x=1", []string{"Redirect"}},
+		{"context", nil},
+		{"extra", nil},
+		{"url", nil},
+		{"string", nil},
+		{"type", nil},
+		{"value", nil},
+		{"sentry", nil},
+	}
+	for _, tt := range tests {
+		code, body := apiGet(t, db, "/api/logs?search="+url.QueryEscape(tt.search))
+		if code != 200 {
+			t.Fatalf("%q: %d %v", tt.search, code, body)
+		}
+		var got []string
+		for _, r := range listData(t, body) {
+			got = append(got, r["body"].(string))
+		}
+		if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+			t.Errorf("search %q: %v, want %v", tt.search, got, tt.want)
 		}
 	}
 }

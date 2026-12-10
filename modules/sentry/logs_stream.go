@@ -191,11 +191,17 @@ func (f logFilter) relation(skip string) (string, []any) {
 	}
 	eq("trace_id", f.traceID)
 	eq("span_id", f.spanID)
-	// Every word (or "quoted phrase") must occur in the message or the
-	// attributes (Monolog context/extra, Sentry/OTel attributes), any case.
+	// Every word (or "quoted phrase") must occur in the message or in a
+	// value of the attributes (Monolog context/extra, Sentry/OTel
+	// attributes). Values are read unescaped through json_tree; keys and
+	// the "type" of a Sentry {value, type} pair are not searched.
 	for _, term := range searchTerms(f.search) {
-		conds = append(conds, "instr(lower(COALESCE(body, '') || ' ' || COALESCE(attributes, '')), lower(?)) > 0")
-		args = append(args, term)
+		conds = append(conds, `(instr(lower(COALESCE(body, '')), lower(?)) > 0 OR EXISTS (
+			SELECT 1 FROM json_tree(CASE WHEN json_valid(attributes) THEN attributes END) a
+			WHERE a.type IN ('text', 'integer', 'real')
+				AND NOT (a.key = 'type' AND json_type(attributes, a.path || '.value') IS NOT NULL)
+				AND instr(lower(a.atom), lower(?)) > 0))`)
+		args = append(args, term, term)
 	}
 	if !f.from.IsZero() {
 		conds = append(conds, "ts >= ?")

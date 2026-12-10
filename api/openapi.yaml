@@ -3063,7 +3063,7 @@ paths:
           type: string
       - name: search
         in: query
-        description: Words that must all occur in the message or its context/extra/attributes, any case; "quoted text" is one phrase.
+        description: Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; "quoted text" is one phrase.
         schema:
           type: string
       - name: project
@@ -3171,7 +3171,7 @@ paths:
           type: string
       - name: search
         in: query
-        description: Words that must all occur in the message or its context/extra/attributes, any case; "quoted text" is one phrase.
+        description: Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; "quoted text" is one phrase.
         schema:
           type: string
       - name: project
@@ -3276,7 +3276,7 @@ paths:
           type: string
       - name: search
         in: query
-        description: Words that must all occur in the message or its context/extra/attributes, any case; "quoted text" is one phrase.
+        description: Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; "quoted text" is one phrase.
         schema:
           type: string
       - name: project
