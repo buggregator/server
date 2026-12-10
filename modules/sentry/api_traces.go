@@ -86,6 +86,27 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 			OR EXISTS (SELECT 1 FROM sentry_spans s3 WHERE s3.trace_id = t.trace_id AND s3.service_name = ?))`)
 		args = append(args, service, service)
 	}
+	// ?has_errors=1: only traces with a failed span, an exception or an
+	// error log (the summary's error_count > 0).
+	switch v := r.URL.Query().Get("has_errors"); v {
+	case "", "0", "false":
+	case "1", "true":
+		cond, condArgs := hasErrorsCondition(strings.TrimSpace(r.URL.Query().Get("project")))
+		conditions = append(conditions, cond)
+		args = append(args, condArgs...)
+	default:
+		return nil, http.StatusBadRequest, errors.New("has_errors must be 1 or 0")
+	}
+	// ?sort: recent (newest first, default) or duration (the root
+	// transaction's, longest first — what min_duration filters on).
+	order := "t.start_ts DESC"
+	switch r.URL.Query().Get("sort") {
+	case "", "recent":
+	case "duration":
+		order = "t.duration_ms DESC, t.start_ts DESC"
+	default:
+		return nil, http.StatusBadRequest, errors.New("sort must be recent or duration")
+	}
 	where := " WHERE " + strings.Join(conditions, " AND ")
 
 	// total: distinct traces under the same filters, without the root
@@ -105,7 +126,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 		`SELECT t.trace_id, t.id, t.transaction_name, t.op, t.status, t.duration_ms, t.start_ts
 		FROM sentry_transactions t
 		JOIN sentry_traces tr ON tr.trace_id = t.trace_id`+where+`
-		ORDER BY t.start_ts DESC
+		ORDER BY `+order+`
 		LIMIT ? OFFSET ?`, queryArgs...,
 	)
 	if err != nil {
@@ -144,20 +165,23 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 		previewSpans := loadPreviewSpans(db, tr.traceID, base, 3, pc, pa)
 		sources, services := traceSourcesServices(db, tr.traceID, pc, pa)
 
-		data = append(data, map[string]any{
+		row := map[string]any{
 			"trace_id":         tr.traceID,
 			"transaction_id":   tr.txnID,
 			"transaction_name": tr.txnName,
 			"op":               scanNullString(tr.op),
-			"status":           scanNullString(tr.status),
+			"root_status":      scanNullString(tr.status),
 			"duration_ms":      scanNullInt(duration),
-			"span_count":       ext.spanCount,
-			"error_count":      ext.errorCount,
 			"received_at":      scanNullString(tr.startTS),
 			"preview_spans":    previewSpans,
 			"sources":          sources,
 			"services":         services,
-		})
+		}
+		// span_count, error_count and its parts, status: see trace_summary.go.
+		for k, v := range countTrace(db, tr.traceID, pc, pa).fields(tr.status.String) {
+			row[k] = v
+		}
+		data = append(data, row)
 	}
 
 	if data == nil {
@@ -167,12 +191,11 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	return listResponse(data, total, currentPage(offset, limit), limit), http.StatusOK, nil
 }
 
-// traceExtent is a trace's span in time and its counts, over the
-// transactions and spans of the selected project (all when none).
+// traceExtent is a trace's span in time, over the transactions and spans
+// of the selected project (all when none).
 type traceExtent struct {
-	start                 sql.NullString // the earliest start, RFC3339 with ms
-	durationMS            sql.NullInt64  // earliest start → latest end
-	spanCount, errorCount int
+	start      sql.NullString // the earliest start, RFC3339 with ms
+	durationMS sql.NullInt64  // earliest start → latest end
 }
 
 // loadTraceExtent reads a trace's earliest start and latest end over its
@@ -192,8 +215,6 @@ func loadTraceExtent(db *sql.DB, traceID, projectClause string, projectArgs []an
 	if ext.durationMS.Valid && ext.durationMS.Int64 < 0 {
 		ext.durationMS.Int64 = 0
 	}
-	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(is_error <> 0), 0) FROM sentry_spans WHERE trace_id = ?`+projectClause,
-		append([]any{traceID}, projectArgs...)...).Scan(&ext.spanCount, &ext.errorCount)
 	return ext
 }
 
@@ -267,6 +288,7 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 			"service_name":     scanNullString(txnService),
 			"profile_uuid":     nullIfEmpty(profileUUID.String),
 		},
+		"summary":           countTrace(db, traceID, pc, pa).fields(status.String),
 		"spans":             spans,
 		"related_errors":    relatedErrors,
 		"related_log_count": relatedLogCount,

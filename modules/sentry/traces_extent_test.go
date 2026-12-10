@@ -48,9 +48,9 @@ func TestTracesList_DurationCoversWholeTrace(t *testing.T) {
 		spans, errors     float64
 		firstPreviewStart float64 // the longest preview span's offset
 	}{
-		{"whole trace", "", "POST /orders", "1970-01-01T00:16:40Z", 530, 3, 1, 200},
-		{"shop only", "?project=shop", "POST /orders", "1970-01-01T00:16:40Z", 200, 2, 0, 10},
-		{"worker only", "?project=worker", "process-order", "1970-01-01T00:16:40.15Z", 380, 1, 1, 50},
+		{"whole trace", "", "POST /orders", "1970-01-01T00:16:40Z", 530, 5, 1, 200},
+		{"shop only", "?project=shop", "POST /orders", "1970-01-01T00:16:40Z", 200, 3, 0, 10},
+		{"worker only", "?project=worker", "process-order", "1970-01-01T00:16:40.15Z", 380, 2, 1, 50},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

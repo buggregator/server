@@ -23,6 +23,14 @@ func (p *previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, err
 		"server_name": data["server_name"],
 		"event_id":    data["event_id"],
 	}
+	// trace_id: the feed card links to the event's trace.
+	if ctx, ok := data["contexts"].(map[string]any); ok {
+		if tr, ok := ctx["trace"].(map[string]any); ok {
+			if id, ok := tr["trace_id"].(string); ok && id != "" {
+				preview["trace_id"] = id
+			}
+		}
+	}
 
 	b, _ := json.Marshal(preview)
 	return b, nil

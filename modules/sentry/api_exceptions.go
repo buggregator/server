@@ -403,9 +403,8 @@ func loadTraceSummary(db *sql.DB, traceID string) map[string]any {
 		return nil
 	}
 
-	// Get span count.
-	var spanCount int
-	db.QueryRow(`SELECT COUNT(*) FROM sentry_spans WHERE trace_id = ?`, traceID).Scan(&spanCount)
+	// Same span count as the traces list and the trace page.
+	spanCount := countTrace(db, traceID, "", nil).SpanCount
 
 	// Load top 3 spans by duration for preview.
 	previewSpans := loadPreviewSpans(db, traceID, startTS, 3, "", nil)

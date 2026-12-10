@@ -46,3 +46,25 @@ func TestPreview_LogentryMessage(t *testing.T) {
 		})
 	}
 }
+
+// The feed card links to the trace: trace_id from contexts.trace, absent
+// without one.
+func TestPreview_TraceID(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		want    any
+	}{
+		{`{"level":"error","contexts":{"trace":{"trace_id":"771a43a4192642f0b136d5159a501700","span_id":"a1"}}}`, "771a43a4192642f0b136d5159a501700"},
+		{`{"level":"error","contexts":{"trace":{"trace_id":""}}}`, nil},
+		{`{"level":"error"}`, nil},
+	} {
+		b, _ := (&previewMapper{}).ToPreview(json.RawMessage(tc.payload))
+		var got map[string]any
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["trace_id"] != tc.want {
+			t.Errorf("%s: trace_id %v, want %v", tc.payload, got["trace_id"], tc.want)
+		}
+	}
+}
