@@ -17,6 +17,7 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 	route("GET /api/sentry/exceptions", handleExceptionsList(db))
 	route("GET /api/sentry/exceptions/{id}", handleExceptionDetail(db))
 	route("GET /api/sentry/traces", handleTracesList(db))
+	route("GET /api/sentry/traces/known", handleTracesKnown(db))
 	route("GET /api/sentry/traces/{traceId}", handleTraceDetail(db))
 	route("GET /api/sentry/logs", handleLogsList(db))
 	route("GET /api/sentry/metrics", handleMetricsList(db))

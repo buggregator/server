@@ -23,7 +23,9 @@ func (p *previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, err
 		"server_name": data["server_name"],
 		"event_id":    data["event_id"],
 	}
-	// trace_id: the feed card links to the event's trace.
+	// trace_id: the propagation id, on almost every error even with tracing
+	// off, so no sign the trace was stored. The feed links to it only after
+	// GET /api/sentry/traces/known confirms it.
 	if ctx, ok := data["contexts"].(map[string]any); ok {
 		if tr, ok := ctx["trace"].(map[string]any); ok {
 			if id, ok := tr["trace_id"].(string); ok && id != "" {

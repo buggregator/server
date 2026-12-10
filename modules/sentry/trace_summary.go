@@ -2,6 +2,7 @@ package sentry
 
 import (
 	"database/sql"
+	"net/http"
 	"strings"
 )
 
@@ -108,4 +109,54 @@ func hasErrorsCondition(project string) (string, []any) {
 		OR EXISTS (SELECT 1 FROM sentry_transactions t5 WHERE t5.trace_id = t.trace_id AND t5.status IN ` + errorStatusSQL + pc("t5") + `)
 		OR EXISTS (SELECT 1 FROM sentry_error_events e5 WHERE e5.trace_id = t.trace_id` + pc("e5") + `)
 		OR EXISTS (SELECT 1 FROM sentry_logs l5 WHERE l5.trace_id = t.trace_id AND l5.level IN ` + errorLogLevelsSQL + pc("l5") + `))`, args
+}
+
+// tracesKnownMax caps the ids of one /api/sentry/traces/known call.
+const tracesKnownMax = 200
+
+// handleTracesKnown is GET /api/sentry/traces/known?ids=a,b,…: which of these
+// traces have a transaction stored, so a feed card links to a trace only
+// when its page exists. SDKs put a trace id on every error, also without
+// tracing, and the transaction arrives after the error: the answer is read
+// now, not at ingest. ?project narrows it.
+func handleTracesKnown(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var ids []string
+		seen := map[string]bool{}
+		for _, v := range r.URL.Query()["ids"] {
+			for _, id := range strings.Split(v, ",") {
+				if id = strings.TrimSpace(id); id != "" && !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+		if len(ids) > tracesKnownMax {
+			apiError(w, "at most 200 ids", http.StatusBadRequest)
+			return
+		}
+		known := []string{}
+		if len(ids) > 0 {
+			args := make([]any, 0, len(ids)+1)
+			for _, id := range ids {
+				args = append(args, id)
+			}
+			pc, pa := projectClause(r, "project_id")
+			args = append(args, pa...)
+			rows, err := db.Query(`SELECT DISTINCT trace_id FROM sentry_transactions
+				WHERE trace_id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`+pc, args...)
+			if err != nil {
+				apiError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					known = append(known, id)
+				}
+			}
+			rows.Close()
+		}
+		apiJSON(w, map[string]any{"known": known})
+	}
 }

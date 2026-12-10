@@ -233,3 +233,35 @@ func TestAPICounts_BySource(t *testing.T) {
 		t.Errorf("totals %v", body)
 	}
 }
+
+// /api/sentry/traces/known answers which trace ids have a stored trace.
+func TestTracesKnown(t *testing.T) {
+	db, _ := clearTestDB(t)
+	storeTestTxn(t, db, map[string]any{
+		"event_id": "txn-k", "type": "transaction", "transaction": "GET /",
+		"start_timestamp": 1000.0, "timestamp": 1000.1,
+		"contexts": map[string]any{"trace": map[string]any{"trace_id": "eeee0000000000000000000000000001", "span_id": "e000000000000001"}},
+	})
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"?ids=eeee0000000000000000000000000001,eeee0000000000000000000000000002", 1},
+		{"?ids=eeee0000000000000000000000000002", 0},
+		{"", 0},
+		{"?ids=eeee0000000000000000000000000001&project=other", 0},
+	} {
+		code, body := apiGet(t, db, "/api/sentry/traces/known"+tc.query)
+		known, _ := body["known"].([]any)
+		if code != 200 || len(known) != tc.want {
+			t.Errorf("%s: %d %v, want %d known", tc.query, code, body, tc.want)
+		}
+	}
+	many := make([]string, 201)
+	for i := range many {
+		many[i] = itoa(i)
+	}
+	if code, _ := apiGet(t, db, "/api/sentry/traces/known?ids="+strings.Join(many, ",")); code != http.StatusBadRequest {
+		t.Errorf("201 ids: %d, want 400", code)
+	}
+}

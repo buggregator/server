@@ -3060,6 +3060,46 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/sentry/traces/known:
+    get:
+      tags:
+      - Sentry
+      operationId: sentryTracesKnown
+      summary: Which of the given trace ids have a stored trace (a transaction), so a link to the trace page opens.
+      description: SDKs put a trace id on every error, also without tracing, and the transaction arrives after the
+        error. Ask when showing the link, not at ingest.
+      security:
+      - authToken: []
+      parameters:
+      - name: ids
+        in: query
+        required: true
+        description: Trace ids, comma separated (or the parameter repeated), at most 200.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The known ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - known
+                properties:
+                  known:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
   /api/sentry/traces/{traceId}/sequence:
     get:
       tags:
