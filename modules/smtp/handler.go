@@ -233,12 +233,14 @@ func (s *session) Data(r io.Reader) error {
 	cidMap := make(map[string]string) // cid -> preview URL
 	if s.backend.attachments != nil && len(attachments) > 0 {
 		for _, att := range attachments {
-			path := eventUUID + "/" + att.Filename
+			// The file is kept under the attachment's own uuid; the
+			// sender's name is only metadata.
+			attUUID := event.GenerateUUID()
+			path := eventUUID + "/" + attUUID
 			if err := s.backend.attachments.Store(path, att.content); err != nil {
 				slog.Error("smtp: failed to store attachment", "err", err)
 				continue
 			}
-			attUUID := event.GenerateUUID()
 			if s.backend.db != nil {
 				s.backend.db.Exec(
 					`INSERT INTO smtp_attachments (uuid, event_uuid, name, path, size, mime, content_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
