@@ -12,20 +12,8 @@ import (
 // This enables remote MCP access for AI assistants over the network.
 // If authToken is non-empty, requests must include "Authorization: Bearer <token>".
 func StartHTTP(ctx context.Context, addr, authToken string, server *sdkmcp.Server) error {
-	handler := sdkmcp.NewStreamableHTTPHandler(
-		func(r *http.Request) *sdkmcp.Server {
-			return server
-		},
-		nil,
-	)
-
-	var h http.Handler = handler
-	if authToken != "" {
-		h = authMiddleware(authToken, handler)
-	}
-
 	mux := http.NewServeMux()
-	mux.Handle("/", h)
+	mux.Handle("/", httpHandler(authToken, server))
 
 	srv := &http.Server{Addr: addr, Handler: mux}
 
@@ -40,6 +28,22 @@ func StartHTTP(ctx context.Context, addr, authToken string, server *sdkmcp.Serve
 		return err
 	}
 	return nil
+}
+
+// httpHandler serves MCP over Streamable HTTP. The SDK refuses cross-origin
+// browser requests (Origin check) and POSTs that are not application/json, so
+// a web page cannot call the local endpoint (GHSA-89xv-2j6f-qhc8).
+func httpHandler(authToken string, server *sdkmcp.Server) http.Handler {
+	var h http.Handler = sdkmcp.NewStreamableHTTPHandler(
+		func(r *http.Request) *sdkmcp.Server {
+			return server
+		},
+		nil,
+	)
+	if authToken != "" {
+		h = authMiddleware(authToken, h)
+	}
+	return h
 }
 
 func authMiddleware(token string, next http.Handler) http.Handler {
