@@ -343,6 +343,10 @@ type MetricsConfig struct {
 type ServerConfig struct {
 	Addr        string   `yaml:"addr"`
 	CORSOrigins []string `yaml:"cors_origins"` // Allowed CORS origins. Empty = all ("*"), so browser SDKs (Sentry JS) work from any page. "*" covers ingestion only; the UI/management API also takes listed origins (OriginGuard).
+	// AllowedHosts: host names (besides IPs, localhost, host.docker.internal
+	// and the hosts of cors_origins) a browser may use to reach the UI and
+	// API; it guards against DNS rebinding. "*" turns the check off.
+	AllowedHosts []string `yaml:"allowed_hosts"`
 }
 
 type StorageConfig struct {
@@ -676,6 +680,10 @@ func LoadConfig() Config {
 
 	// CORS origins.
 	cfg.Server.CORSOrigins = corsOrigins(fileCfg.Server.CORSOrigins, os.Getenv("CORS_ORIGINS"))
+	cfg.Server.AllowedHosts = fileCfg.Server.AllowedHosts
+	if env := os.Getenv("ALLOWED_HOSTS"); env != "" {
+		cfg.Server.AllowedHosts = strings.Split(env, ",")
+	}
 
 	// Modules: merge from file config, env override.
 	cfg.Modules = fileCfg.Modules

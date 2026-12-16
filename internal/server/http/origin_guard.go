@@ -23,24 +23,38 @@ import (
 //     only).
 //
 // Anything else — another site, Origin: null (sandboxed frames, file://) —
-// gets 403 with no CORS headers. A request without Origin (curl, SDKs, a
-// link) passes: browsers send Origin on every write and on every read a
-// page could see. When the server listens on loopback the Host must be a
-// loopback name or the host of a listed origin, so a DNS-rebound name cannot
-// pass as the UI.
+// gets 403 with no CORS headers. A request without Origin and fetch
+// metadata (curl, SDKs, other services) passes: browsers send Origin on
+// every write and on every read a page could see.
+//
+// DNS rebinding: a page of a name that later resolves to Buggregator is
+// same-origin with it, so a browser request must also name an allowed Host:
+// an IP address, localhost, host.docker.internal, an entry of hosts
+// (allowed_hosts; "*" turns the check off) or the host of a listed origin.
 //
 // It wraps the CORS middleware; mux is the router it guards, used to tell
 // ingestion routes from the rest.
-func OriginGuard(next http.Handler, mux *http.ServeMux, origins []string) http.Handler {
+func OriginGuard(next http.Handler, mux *http.ServeMux, origins, hosts []string) http.Handler {
 	allowed := make(map[string]bool, len(origins))
-	hosts := make(map[string]bool, len(origins))
+	allowedHosts := make(map[string]bool, len(origins)+len(hosts))
+	anyHost := false
 	for _, o := range origins {
 		if o == "" || o == "*" {
 			continue
 		}
+		o = NormalizeOrigin(o)
 		allowed[o] = true
-		if u, err := url.Parse(o); err == nil && u.Host != "" {
-			hosts[strings.ToLower(u.Host)] = true
+		if u, err := url.Parse(o); err == nil && u.Hostname() != "" {
+			allowedHosts[u.Hostname()] = true
+		}
+	}
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "*" {
+			anyHost = true
+		}
+		if h != "" {
+			allowedHosts[hostname(h)] = true
 		}
 	}
 
@@ -49,23 +63,63 @@ func OriginGuard(next http.Handler, mux *http.ServeMux, origins []string) http.H
 			next.ServeHTTP(w, r)
 			return
 		}
-		if onLoopback(r) && !sameorigin.Loopback(r.Host) && !hosts[strings.ToLower(r.Host)] {
-			refuse(w, "host_not_allowed", "this host name is not allowed; add its origin to cors_origins")
+		origin := r.Header.Get("Origin")
+		fromBrowser := origin != "" || r.Header.Get("Sec-Fetch-Site") != ""
+		if fromBrowser && !anyHost && !hostAllowed(r.Host, allowedHosts) {
+			refuse(w, "host_not_allowed", "host "+hostname(r.Host)+" is not allowed: add it to server.allowed_hosts (ALLOWED_HOSTS)")
 			return
 		}
-		origin := r.Header.Get("Origin")
 		switch {
 		case origin == "":
 		case origin == "null":
 			refuse(w, "origin_null", "not available to pages without an origin (sandboxed frames, file://)")
 			return
-		case r.Header.Get("Sec-Fetch-Site") == "same-origin", allowed[origin], sameOrLoopbackOrigin(origin, r.Host):
+		case r.Header.Get("Sec-Fetch-Site") == "same-origin", allowed[NormalizeOrigin(origin)], sameOrLoopbackOrigin(origin, r.Host):
 		default:
-			refuse(w, "cross_origin", "not available to pages of other sites; add the origin to cors_origins")
+			refuse(w, "cross_origin", "not available to pages of other sites: add the origin to server.cors_origins (CORS_ORIGINS)")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// NormalizeOrigin brings an origin to scheme://host[:port] in lower case,
+// without a path, a trailing slash or the scheme's default port, so
+// "https://App.example:443/" and "https://app.example" match.
+func NormalizeOrigin(o string) string {
+	u, err := url.Parse(strings.TrimSpace(o))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.TrimRight(strings.ToLower(strings.TrimSpace(o)), "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := u.Port(); p != "" && !(scheme == "http" && p == "80") && !(scheme == "https" && p == "443") {
+		host += ":" + p
+	}
+	return scheme + "://" + host
+}
+
+// hostAllowed: the Host header names an IP address (no DNS, nothing to
+// rebind), localhost, host.docker.internal or an allowed host.
+func hostAllowed(hostport string, allowed map[string]bool) bool {
+	h := hostname(hostport)
+	if h == "" || net.ParseIP(h) != nil || sameorigin.Loopback(h) || h == "host.docker.internal" {
+		return true
+	}
+	return allowed[h]
+}
+
+// hostname: the host of a Host header or host[:port], lower case, without
+// port and brackets.
+func hostname(hostport string) string {
+	h := hostport
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		h = host
+	}
+	return strings.ToLower(strings.Trim(h, "[]"))
 }
 
 func refuse(w http.ResponseWriter, code, msg string) {
@@ -85,12 +139,6 @@ func sameOrLoopbackOrigin(origin, host string) bool {
 		return true
 	}
 	return sameorigin.Loopback(u.Host) && sameorigin.Loopback(host)
-}
-
-// onLoopback: the connection came in on a loopback address.
-func onLoopback(r *http.Request) bool {
-	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-	return ok && addr != nil && sameorigin.Loopback(addr.String())
 }
 
 func guardedPath(p string) bool {

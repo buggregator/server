@@ -15,6 +15,10 @@ server:
   # on the same machine, list the public origin, e.g. "https://bugs.example.com".
   cors_origins:
     - "*"
+  # Host names a browser may use to open the UI (DNS rebinding guard). IP
+  # addresses, localhost, host.docker.internal and the hosts of cors_origins
+  # always work; add any other name you open Buggregator by. "*" = any.
+  allowed_hosts: []                       # e.g. ["buggregator.test"]; env ALLOWED_HOSTS
 
 # Database
 database:

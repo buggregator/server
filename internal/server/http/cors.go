@@ -23,13 +23,13 @@ func CORSMiddleware(next http.Handler, origins []string, passPreflight ...string
 		if o == "*" {
 			allowAll = true
 		}
-		allowed[o] = true
+		allowed[NormalizeOrigin(o)] = true
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 
-		if origin != "" && (allowAll || allowed[origin]) && !hasPrefix(r.URL.Path, sameOriginOnly) {
+		if origin != "" && (allowAll || allowed[NormalizeOrigin(origin)]) && !hasPrefix(r.URL.Path, sameOriginOnly) {
 			allow := origin
 			if allowAll {
 				allow = "*"

@@ -1,8 +1,6 @@
 package http_test
 
 import (
-	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,10 +20,10 @@ import (
 // WebSocket and ingestion, then CORS "*" and the origin guard, as app.Run
 // does with auth off and default cors_origins.
 func guardedHandler(t *testing.T) (http.Handler, event.Store) {
-	return guardedHandlerWith(t, []string{"*"})
+	return guardedHandlerWith(t, []string{"*"}, nil)
 }
 
-func guardedHandlerWith(t *testing.T, origins []string) (http.Handler, event.Store) {
+func guardedHandlerWith(t *testing.T, origins, hosts []string) (http.Handler, event.Store) {
 	t.Helper()
 	db, err := storage.Open(":memory:")
 	if err != nil {
@@ -50,7 +48,7 @@ func guardedHandlerWith(t *testing.T, origins []string) (http.Handler, event.Sto
 	mux.Handle("/", serverhttp.NewIngestionPipeline(registry.Handlers(), es, fstest.MapFS{"index.html": {Data: []byte("spa")}}))
 
 	h := serverhttp.CORSMiddleware(mux, origins, "/mock/")
-	return serverhttp.OriginGuard(h, mux, origins), store
+	return serverhttp.OriginGuard(h, mux, origins, hosts), store
 }
 
 func TestOriginGuard_NullOrigin(t *testing.T) {
@@ -180,38 +178,91 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 	}
 }
 
-// TestOriginGuard_ListedOriginAndHost: an origin listed in cors_origins may
-// call the API; on a loopback listener a foreign Host (DNS rebinding) is
-// refused unless it is a listed origin's host.
+// TestOriginGuard_ListedOriginAndHost: an origin listed in cors_origins
+// (written in any form) may call the API; a browser request naming a host
+// that is not allowed (DNS rebinding) is refused, other clients are not.
 func TestOriginGuard_ListedOriginAndHost(t *testing.T) {
-	h, _ := guardedHandlerWith(t, []string{"*", "https://app.example"})
-	loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8000}
+	h, _ := guardedHandlerWith(t, []string{"*", "HTTPS://App.example:443/"}, []string{"bugs.test"})
 
 	tests := []struct {
-		name, host, origin string
-		local              net.Addr
-		code               int
+		name, host, origin, fetchSite string
+		code                          int
+		acao                          string
 	}{
-		{"listed origin", "127.0.0.1:8000", "https://app.example", loopback, 200},
-		{"unlisted origin", "127.0.0.1:8000", "https://other.example", loopback, 403},
-		{"rebound host", "evil.example:8000", "http://evil.example:8000", loopback, 403},
-		{"rebound host, no origin", "evil.example:8000", "", loopback, 403},
-		{"listed host on loopback", "app.example", "", loopback, 200},
-		{"localhost host", "localhost:8000", "http://localhost:8000", loopback, 200},
-		{"any host off loopback", "bugs.internal:8000", "http://bugs.internal:8000", &net.TCPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 8000}, 200},
+		{"listed origin", "127.0.0.1:8000", "https://app.example", "cross-site", 200, "*"},
+		{"unlisted origin", "127.0.0.1:8000", "https://other.example", "cross-site", 403, ""},
+		{"rebound host, same-origin fetch", "evil.example:8000", "http://evil.example:8000", "same-origin", 403, ""},
+		{"rebound host, same-origin GET without Origin", "evil.example:8000", "", "same-origin", 403, ""},
+		{"rebound host, old browser", "evil.example:8000", "http://evil.example:8000", "", 403, ""},
+		{"service by name, no browser", "buggregator:8000", "", "", 200, ""},
+		{"ui by LAN ip", "192.168.1.10:8000", "http://192.168.1.10:8000", "same-origin", 200, "*"},
+		{"ui by ipv6", "[fd00::1]:8000", "http://[fd00::1]:8000", "same-origin", 200, "*"},
+		{"ui by localhost", "localhost:8000", "http://localhost:8000", "same-origin", 200, "*"},
+		{"ui by host.docker.internal", "host.docker.internal:8000", "http://host.docker.internal:8000", "same-origin", 200, "*"},
+		{"ui by allowed host", "bugs.test:8000", "http://bugs.test:8000", "same-origin", 200, "*"},
+		{"ui by listed origin's host", "app.example", "https://app.example", "same-origin", 200, "*"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "http://"+tt.host+"/api/events", nil)
-			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, tt.local))
 			if tt.origin != "" {
 				r.Header.Set("Origin", tt.origin)
+			}
+			if tt.fetchSite != "" {
+				r.Header.Set("Sec-Fetch-Site", tt.fetchSite)
 			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			if w.Code != tt.code {
 				t.Errorf("code %d, want %d (%s)", w.Code, tt.code, w.Body.String())
 			}
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != tt.acao {
+				t.Errorf("Access-Control-Allow-Origin %q, want %q", got, tt.acao)
+			}
 		})
+	}
+
+	// A rebound host on an ingestion route still sends events.
+	r := httptest.NewRequest("POST", "http://evil.example:8000/anything", strings.NewReader("hi"))
+	r.Header.Set("Origin", "http://evil.example:8000")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Errorf("ingestion on a rebound host: code %d", w.Code)
+	}
+}
+
+// TestOriginGuard_AnyHost: allowed_hosts "*" turns the host check off.
+func TestOriginGuard_AnyHost(t *testing.T) {
+	h, _ := guardedHandlerWith(t, []string{"*"}, []string{"*"})
+	r := httptest.NewRequest("GET", "http://bugs.example:8000/api/events", nil)
+	r.Header.Set("Origin", "http://bugs.example:8000")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Errorf("code %d, want 200 (%s)", w.Code, w.Body.String())
+	}
+}
+
+// TestCORS_ListedOriginNormalized: a listed origin written with a trailing
+// slash, upper case or the default port gets CORS headers.
+func TestCORS_ListedOriginNormalized(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	h := serverhttp.CORSMiddleware(next, []string{"HTTPS://App.example:443/", "http://localhost:3000/"})
+	for origin, want := range map[string]string{
+		"https://app.example":      "https://app.example",
+		"http://localhost:3000":    "http://localhost:3000",
+		"https://app.example:8443": "",
+		"http://app.example":       "",
+	} {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:8000/api/events", nil)
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != want {
+			t.Errorf("%s: ACAO %q, want %q", origin, got, want)
+		}
 	}
 }

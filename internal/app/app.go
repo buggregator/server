@@ -340,7 +340,7 @@ func (a *App) Run() {
 	}
 	// Pages of other sites and pages with Origin: null (sandboxed frames,
 	// file://) reach ingestion only, never the UI API or the WebSocket.
-	handler = httpserver.OriginGuard(handler, mux, a.cfg.Server.CORSOrigins)
+	handler = httpserver.OriginGuard(handler, mux, a.cfg.Server.CORSOrigins, a.cfg.Server.AllowedHosts)
 	if a.metrics != nil {
 		handler = metrics.HTTPMiddleware(handler, a.metrics)
 	}
