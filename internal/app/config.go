@@ -342,7 +342,7 @@ type MetricsConfig struct {
 
 type ServerConfig struct {
 	Addr        string   `yaml:"addr"`
-	CORSOrigins []string `yaml:"cors_origins"` // Allowed CORS origins. Empty = all ("*"), so browser SDKs (Sentry JS) work from any page.
+	CORSOrigins []string `yaml:"cors_origins"` // Allowed CORS origins. Empty = all ("*"), so browser SDKs (Sentry JS) work from any page. "*" covers ingestion only; the UI/management API also takes listed origins (OriginGuard).
 }
 
 type StorageConfig struct {

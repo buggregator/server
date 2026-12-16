@@ -338,9 +338,9 @@ func (a *App) Run() {
 		// "/mock/" is httpdumps.MockPrefix: mock OPTIONS rules answer preflights.
 		handler = httpserver.CORSMiddleware(handler, a.cfg.Server.CORSOrigins, "/mock/")
 	}
-	// Pages with Origin: null (the html event's sandboxed frame, file://)
-	// reach ingestion only, never the UI API or the WebSocket.
-	handler = httpserver.NullOriginGuard(handler, mux)
+	// Pages of other sites and pages with Origin: null (sandboxed frames,
+	// file://) reach ingestion only, never the UI API or the WebSocket.
+	handler = httpserver.OriginGuard(handler, mux, a.cfg.Server.CORSOrigins)
 	if a.metrics != nil {
 		handler = metrics.HTTPMiddleware(handler, a.metrics)
 	}

@@ -8,8 +8,13 @@
 # HTTP server
 server:
   addr: ${HTTP_ADDR::8000}
-  cors_origins:                           # Allowed CORS origins. Default: ["*"] (all origins).
-    - "*"                                 # Use specific origins to restrict: ["http://localhost:3000"]
+  # Origins that may call Buggregator from a browser. Default: ["*"].
+  # "*" covers event ingestion only (browser SDKs such as Sentry JS on any page).
+  # The UI and management API (/api/..., WebSocket) answer only the UI itself,
+  # pages on localhost, and origins listed here by name. Behind a reverse proxy
+  # on the same machine, list the public origin, e.g. "https://bugs.example.com".
+  cors_origins:
+    - "*"
 
 # Database
 database:
