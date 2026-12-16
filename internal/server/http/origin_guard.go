@@ -29,7 +29,8 @@ import (
 //
 // DNS rebinding: a page of a name that later resolves to Buggregator is
 // same-origin with it, so a browser request must also name an allowed Host:
-// an IP address, localhost, host.docker.internal, an entry of hosts
+// an IP address, localhost, *.localhost, host.docker.internal, an entry of hosts
+// (a host name, or a URL whose host is taken)
 // (allowed_hosts; "*" turns the check off) or the host of a listed origin.
 //
 // It wraps the CORS middleware; mux is the router it guards, used to tell
@@ -106,7 +107,8 @@ func NormalizeOrigin(o string) string {
 // rebind), localhost, host.docker.internal or an allowed host.
 func hostAllowed(hostport string, allowed map[string]bool) bool {
 	h := hostname(hostport)
-	if h == "" || net.ParseIP(h) != nil || sameorigin.Loopback(h) || h == "host.docker.internal" {
+	// *.localhost names resolve to loopback in browsers and cannot be rebound.
+	if h == "" || net.ParseIP(h) != nil || sameorigin.Loopback(h) || strings.HasSuffix(h, ".localhost") || h == "host.docker.internal" {
 		return true
 	}
 	return allowed[h]
@@ -115,6 +117,11 @@ func hostAllowed(hostport string, allowed map[string]bool) bool {
 // hostname: the host of a Host header or host[:port], lower case, without
 // port and brackets.
 func hostname(hostport string) string {
+	if strings.Contains(hostport, "://") {
+		if u, err := url.Parse(hostport); err == nil {
+			return strings.ToLower(u.Hostname())
+		}
+	}
 	h := hostport
 	if host, _, err := net.SplitHostPort(hostport); err == nil {
 		h = host

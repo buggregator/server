@@ -182,7 +182,7 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 // (written in any form) may call the API; a browser request naming a host
 // that is not allowed (DNS rebinding) is refused, other clients are not.
 func TestOriginGuard_ListedOriginAndHost(t *testing.T) {
-	h, _ := guardedHandlerWith(t, []string{"*", "HTTPS://App.example:443/"}, []string{"bugs.test"})
+	h, _ := guardedHandlerWith(t, []string{"*", "HTTPS://App.example:443/"}, []string{"bugs.test", "https://Proxy.example/"})
 
 	tests := []struct {
 		name, host, origin, fetchSite string
@@ -200,6 +200,8 @@ func TestOriginGuard_ListedOriginAndHost(t *testing.T) {
 		{"ui by localhost", "localhost:8000", "http://localhost:8000", "same-origin", 200, "*"},
 		{"ui by host.docker.internal", "host.docker.internal:8000", "http://host.docker.internal:8000", "same-origin", 200, "*"},
 		{"ui by allowed host", "bugs.test:8000", "http://bugs.test:8000", "same-origin", 200, "*"},
+		{"ui by allowed host given as url", "proxy.example", "https://proxy.example", "same-origin", 200, "*"},
+		{"ui by *.localhost", "buggregator.app.localhost", "http://buggregator.app.localhost", "same-origin", 200, "*"},
 		{"ui by listed origin's host", "app.example", "https://app.example", "same-origin", 200, "*"},
 	}
 	for _, tt := range tests {
