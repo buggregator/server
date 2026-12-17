@@ -100,6 +100,15 @@ func (h *Hub) SetProjectProvider(p ProjectProvider) {
 	h.projectProvider = p
 }
 
+// ProjectKeys returns the project keys clients are subscribed to at connect;
+// "default" when no provider is set.
+func (h *Hub) ProjectKeys() []string {
+	if h.projectProvider == nil {
+		return []string{"default"}
+	}
+	return h.projectProvider()
+}
+
 // AddServerChannel subscribes every client to channel on connect
 // (server-side subscription), like the project channels.
 func (h *Hub) AddServerChannel(channel string) {

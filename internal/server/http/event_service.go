@@ -229,10 +229,19 @@ func (s *EventService) BroadcastDeleted(uuid, project string) {
 	s.hub.Broadcast("events.project."+project, "event.deleted", data)
 }
 
-// BroadcastCleared broadcasts events cleared.
+// BroadcastCleared broadcasts events cleared. A clear without a project
+// deletes every project's events, so it is announced on every project channel.
 func (s *EventService) BroadcastCleared(eventType, project string) {
-	if project == "" {
-		project = defaultProject
+	if project != "" {
+		s.hub.Broadcast("events.project."+project, "events.cleared", nil)
+		return
 	}
-	s.hub.Broadcast("events.project."+project, "events.cleared", nil)
+	seen := map[string]bool{}
+	for _, key := range append([]string{defaultProject}, s.hub.ProjectKeys()...) {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		s.hub.Broadcast("events.project."+key, "events.cleared", nil)
+	}
 }
