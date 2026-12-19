@@ -6,6 +6,8 @@
 <a href="https://discord.gg/vDsCD3EKUB"><img src="https://img.shields.io/badge/discord-chat-magenta.svg" alt="Discord"></a>
 [![Follow on X](https://img.shields.io/badge/follow-%40buggregator-black?logo=x)](https://x.com/buggregator)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-buggregator-server-932aa8ec/badge.svg)](https://www.tensorblock.co/mcp/servers/github-buggregator-server-932aa8ec)
+
 **One ~40 MB binary catches the errors, dumps, emails, logs, profiles and HTTP requests your app sends in development — through the SDKs and protocols you already use. No account, no cloud, no Buggregator package in your app.**
 
 - **Errors and traces** from your Sentry SDK — exceptions, transactions, logs, metrics
