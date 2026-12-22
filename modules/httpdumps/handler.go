@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -127,8 +128,10 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		bodyStr = string(body)
 
 		if strings.Contains(ct, "application/x-www-form-urlencoded") {
-			r.ParseForm()
-			for k, v := range r.PostForm {
+			// The body is already read, so r.ParseForm would see nothing.
+			// On a broken pair ParseQuery still returns the valid ones.
+			values, _ := url.ParseQuery(bodyStr)
+			for k, v := range values {
 				if len(v) == 1 {
 					post[k] = v[0]
 				} else {
