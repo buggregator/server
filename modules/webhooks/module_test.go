@@ -1,7 +1,9 @@
 package webhooks
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -273,6 +275,45 @@ func TestModule_OnEventStored_NoRetryWhenDisabled(t *testing.T) {
 
 	if v := count.Load(); v != 1 {
 		t.Errorf("expected 1 attempt (no retry), got %d", v)
+	}
+}
+
+func TestModule_VerifySSLIsPerWebhook(t *testing.T) {
+	var strictHits, insecureHits atomic.Int32
+
+	// The test server's certificate is self-signed, so verification must fail.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/strict":
+			strictHits.Add(1)
+		case "/insecure":
+			insecureHits.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	strict := WebhookConfig{Event: "*", URL: srv.URL + "/strict", VerifySSL: true}
+	insecure := WebhookConfig{Event: "*", URL: srv.URL + "/insecure", VerifySSL: false}
+	mod := New([]WebhookConfig{strict, insecure}, nil)
+
+	// The insecure webhook goes first: its open connection must not be reused
+	// by the strict one.
+	if err := mod.doRequest(insecure, []byte(`{}`)); err != nil {
+		t.Errorf("verify_ssl: false: unexpected error: %v", err)
+	}
+
+	err := mod.doRequest(strict, []byte(`{}`))
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		t.Errorf("verify_ssl: true: expected a certificate error, got %v", err)
+	}
+
+	if v := insecureHits.Load(); v != 1 {
+		t.Errorf("insecure webhook: expected 1 delivery, got %d", v)
+	}
+	if v := strictHits.Load(); v != 0 {
+		t.Errorf("strict webhook: expected 0 deliveries, got %d", v)
 	}
 }
 
