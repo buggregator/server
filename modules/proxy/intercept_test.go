@@ -304,3 +304,47 @@ func tcpPair(t *testing.T) (server, client net.Conn) {
 	t.Cleanup(func() { server.Close() })
 	return server, client
 }
+
+// A client that gives up during the delay: the real API is not called.
+func TestProxyRules_DelayEndsWhenTheClientLeaves(t *testing.T) {
+	client, upstream, calls, spy := startProxy(t, interceptFunc(func(*http.Request, []byte) *Decision {
+		return &Decision{Action: ActionPass, Delay: 700 * time.Millisecond}
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "POST", upstream, strings.NewReader("x"))
+	if _, err := client.Do(req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	if p := spy.payload(t, 0); p["error"] == nil {
+		t.Fatalf("stored %v", p)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatal("the upstream was called for a client that left")
+	}
+}
+
+// The delay reads from the tunnel: the next requests and a long body must
+// come through it whole.
+func TestProxyRules_DelayKeepsTheTunnel(t *testing.T) {
+	client, upstream, calls, spy := startProxy(t, interceptFunc(func(*http.Request, []byte) *Decision {
+		return &Decision{Action: ActionPass, Delay: 60 * time.Millisecond}
+	}))
+	for i, size := range []int{1, maxBodySize + 100000, 1} {
+		start := time.Now()
+		resp, err := client.Post(upstream, "text/plain", strings.NewReader(strings.Repeat("x", size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != "real" || time.Since(start) < 60*time.Millisecond {
+			t.Fatalf("request %d: %q after %v", i, body, time.Since(start))
+		}
+		spy.payload(t, i)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("%d upstream calls", calls.Load())
+	}
+}

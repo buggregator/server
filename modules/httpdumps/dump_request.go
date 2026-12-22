@@ -186,6 +186,9 @@ func (d *dumpRequest) sendHeaders() http.Header {
 			h.Del(k)
 		}
 	}
+	if user, _, ok := (&http.Request{Header: h}).BasicAuth(); ok && (user == "mock" || user == "http-dump") {
+		h.Del("Authorization") // names the project, as in forwardHeaders
+	}
 	h.Del("Host")
 	h.Del("Content-Length")
 	h.Del("Content-Encoding")

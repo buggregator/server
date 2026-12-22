@@ -206,7 +206,15 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	if s.rules != nil {
 		if d := s.rules.Intercept(req, reqBody); d != nil {
 			captured.Rule = d.Info
-			if !sleep(ctx, d.Delay) {
+			wait := sleep
+			if c, ok := w.(*clientConn); ok {
+				wait = c.wait
+			}
+			if !wait(ctx, d.Delay) {
+				if ctx.Err() == nil {
+					s.storeEvent(ctx, captured, nil, float64(time.Since(start).Milliseconds()),
+						"the client left during a proxy rule's delay")
+				}
 				return false
 			}
 			switch d.Action {

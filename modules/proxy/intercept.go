@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -70,6 +71,32 @@ func (c *clientConn) hang(ctx context.Context, limit time.Duration) {
 		return
 	}
 	_, _ = c.reader.Peek(1)
+}
+
+// wait is sleep that also ends, with false, when the client leaves: a call
+// nobody waits for must not reach the API.
+func (c *clientConn) wait(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	end := time.Now().Add(d)
+	stop := context.AfterFunc(ctx, func() { _ = c.raw.SetReadDeadline(time.Now()) })
+	_ = c.raw.SetReadDeadline(end)
+	var err error
+	if ctx.Err() == nil {
+		_, err = c.reader.Peek(1)
+	}
+	stop()
+	if ctx.Err() != nil {
+		return false
+	}
+	_ = c.raw.SetReadDeadline(time.Time{})
+	var nerr net.Error
+	if err != nil && (!errors.As(err, &nerr) || !nerr.Timeout()) {
+		return false
+	}
+	// More was sent (the rest of a long body): the client is there.
+	return sleep(ctx, time.Until(end))
 }
 
 // sleep waits for d; false when ctx ended first.

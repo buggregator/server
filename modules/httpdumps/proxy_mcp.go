@@ -16,7 +16,7 @@ type proxyRuleFields struct {
 	Method      *string           `json:"method,omitempty" jsonschema:"GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS or ANY (default ANY)"`
 	Path        *string           `json:"path,omitempty" jsonschema:"Exact segments, {name} for one segment, a trailing * for the rest, e.g. /v1/charges/*. Default /*"`
 	Conditions  *[]MockCondition  `json:"conditions,omitempty" jsonschema:"Request conditions, all must hold: in (header or body), name (header name or JSON body path a.b, items.0.id), op (equals, not_equals, exists, not_exists), value. [] clears them"`
-	Action      *string           `json:"action,omitempty" jsonschema:"respond (default: answer with status, headers and body, the API is not called), pass (the real API answers, use it with delay_ms), reset (drop the connection) or timeout (never answer)"`
+	Action      *string           `json:"action,omitempty" jsonschema:"respond (default: answer with status, headers and body, the API is not called), pass (the real API answers, use it with delay_ms), reset (drop the connection) or timeout (never answer, the connection is closed after 5 minutes)"`
 	Status      *int              `json:"status,omitempty" jsonschema:"For respond: 200-599, default 200. E.g. 500, or 429 with a Retry-After header"`
 	Headers     map[string]string `json:"headers,omitempty" jsonschema:"For respond: response headers"`
 	Body        *string           `json:"body,omitempty" jsonschema:"For respond: response body, at most 1 MB"`

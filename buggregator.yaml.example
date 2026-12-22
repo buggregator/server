@@ -341,7 +341,7 @@ mocks_proxy_to: ${MOCKS_PROXY_TO:any}  # any (local + public) | public | off
 #     jitter: 1s                   # plus a random wait up to this
 #   - name: flaky payments
 #     host: payments.example.com
-#     action: reset                # reset = drop the connection, timeout = never answer
+#     action: reset                # reset = drop the connection, timeout = never answer (closed after 5 minutes)
 #     probability: 20              # percent of matching calls, default 100
 
 # The proxy's CA certificate, which clients must trust for HTTPS (get it with

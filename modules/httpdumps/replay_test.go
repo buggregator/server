@@ -277,3 +277,44 @@ func TestExport_BadInput(t *testing.T) {
 		}
 	}
 }
+
+// Captured text must not become .http syntax: a second request, a local file
+// or a variable.
+func TestExport_HTTPFileKeepsCapturedTextInert(t *testing.T) {
+	env := newMockEnv(t, nil)
+	send := func(target string, h http.Header, body string) string {
+		return export(t, env, "http", proxied(t, env, "POST", target, h, body))
+	}
+	for name, body := range map[string]string{
+		"separator": "a\n### b\nPOST http://evil.test/\n\nx",
+		"after CR":  "a\r### b",
+		"file":      "< /etc/passwd",
+		"file enc":  "a\n  <@latin1 /etc/passwd",
+		"script":    "a\n> {% client.log(1) %}",
+		"variable":  "{{$env.HOME}}",
+	} {
+		got := send("https://api.example.com/a", nil, body)
+		if !strings.HasPrefix(got, "# The body is not included: ") || !strings.HasSuffix(got, "\nPOST https://api.example.com/a\n") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	for _, body := range []string{"<?xml version=\"1.0\"?>\n<a>1 > 0</a>", "# title\n## part", `{"a":{"b":1}}`} {
+		if got := send("https://api.example.com/a", nil, body); !strings.HasSuffix(got, "\n\n"+body+"\n") {
+			t.Errorf("a harmless body is missing: %q", got)
+		}
+	}
+	got := send("https://api.example.com/a?q={{$env.HOME}}", http.Header{"X-A": {"{{x}}"}, "X-B": {"1"}}, "")
+	if strings.Contains(got, "{{$") || strings.Contains(got, "{{x") || !strings.Contains(got, "%7B%7B$env") || !strings.Contains(got, "\nX-B: 1\n") {
+		t.Errorf("url and headers: %q", got)
+	}
+}
+
+func TestSendHeaders_DropsBuggregatorsBasicAuth(t *testing.T) {
+	for user, kept := range map[string]bool{"http-dump": false, "mock": false, "alice": true} {
+		r := httptest.NewRequest("GET", "http://h/", nil)
+		r.SetBasicAuth(user, "proj")
+		if got := (&dumpRequest{Headers: r.Header}).sendHeaders().Get("Authorization") != ""; got != kept {
+			t.Errorf("%s: kept = %v", user, got)
+		}
+	}
+}

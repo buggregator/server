@@ -140,16 +140,30 @@ func curlCommand(d *dumpRequest) string {
 	return b.String()
 }
 
+// httpFileSyntax finds body text an .http file would act on: a request
+// separator (###), a local file (< path, <@ path, <> path), a response script
+// (> …) or a variable ({{…}}). The format has no escape for them.
+var httpFileSyntax = regexp.MustCompile(`(?:^|[\r\n])[ \t]*(?:###|<(?:[\s@>]|$)|>)|\{\{`)
+
 func httpFileRequest(d *dumpRequest) string {
 	var b strings.Builder
-	if d.BodyLost != "" {
-		fmt.Fprintf(&b, "# The body is not included: %s\n", oneLine(d.BodyLost))
+	lost := d.BodyLost
+	if lost == "" && httpFileSyntax.MatchString(d.Body) {
+		lost = "it has text that .http files read as commands or variables, export it as curl"
 	}
-	fmt.Fprintf(&b, "%s %s\n", d.Method, d.URL)
+	if lost != "" {
+		fmt.Fprintf(&b, "# The body is not included: %s\n", oneLine(lost))
+	}
+	var headers strings.Builder
 	for _, kv := range headerPairs(d.sendHeaders()) {
-		fmt.Fprintf(&b, "%s: %s\n", kv[0], kv[1])
+		if strings.Contains(kv[1], "{{") {
+			fmt.Fprintf(&b, "# The header %s is not included: .http files read {{ as a variable\n", oneLine(kv[0]))
+			continue
+		}
+		fmt.Fprintf(&headers, "%s: %s\n", kv[0], kv[1])
 	}
-	if d.Body != "" && d.BodyLost == "" {
+	fmt.Fprintf(&b, "%s %s\n%s", d.Method, strings.ReplaceAll(d.URL, "{{", "%7B%7B"), headers.String())
+	if d.Body != "" && lost == "" {
 		b.WriteString("\n" + strings.TrimSuffix(d.Body, "\n") + "\n")
 	}
 	return b.String()

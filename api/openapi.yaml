@@ -9192,7 +9192,7 @@ components:
         action:
           type: string
           description: respond answers from the rule, pass lets the real API answer, reset drops the connection, timeout never
-            answers.
+            answers (the connection is closed after 5 minutes).
           enum:
           - respond
           - pass
@@ -9275,7 +9275,7 @@ components:
         action:
           type: string
           description: respond answers from the rule, pass lets the real API answer, reset drops the connection, timeout never
-            answers.
+            answers (the connection is closed after 5 minutes).
           enum:
           - respond
           - pass
