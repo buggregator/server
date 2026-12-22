@@ -24,7 +24,7 @@ type httpListInput struct {
 	Host         string `json:"host,omitempty" jsonschema:"Host the request was sent to contains this text, any case"`
 	PathContains string `json:"path_contains,omitempty" jsonschema:"Path contains this text, any case"`
 	Status       int    `json:"status,omitempty" jsonschema:"Response status code (proxied and mocked requests have one)"`
-	MinStatus    int    `json:"min_status,omitempty" jsonschema:"Response status is at least this: 400 for every failed call"`
+	MinStatus    int    `json:"min_status,omitempty" jsonschema:"Response status is at least this: 400 for every error answer. Proxied calls that got no answer have no status and are left out: list them with is_proxy true and look for error"`
 	IsProxy      *bool  `json:"is_proxy,omitempty" jsonschema:"true: only calls through the HTTP proxy; false: everything else"`
 	Project      string `json:"project,omitempty" jsonschema:"Project key"`
 	Since        string `json:"since,omitempty" jsonschema:"Only requests received at or after this moment (RFC 3339 or unix seconds)"`
@@ -40,7 +40,7 @@ func registerHTTPTools(server *sdkmcp.Server, db *sql.DB) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "http_list",
 		Description: "HTTP requests Buggregator captured, newest first, without headers and bodies: dumps sent to it, calls your app made through its HTTP proxy (is_proxy, with status and duration_ms) and requests to the mock server. " +
-			"trace_id is set when the request carried a sentry-trace or traceparent header. Then call http_get with a uuid.",
+			"trace_id is set when the request carried a sentry-trace, traceparent or X-Trace-Id header. Then call http_get with a uuid.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in httpListInput) (*sdkmcp.CallToolResult, any, error) {
 		list, err := listHTTP(ctx, db, in)
 		if err != nil {

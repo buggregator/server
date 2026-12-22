@@ -25,7 +25,7 @@ type correlateInput struct {
 	RequestID string   `json:"request_id,omitempty" jsonschema:"Start from an id your app puts into its signals (an X-Request-Id header, a log context field, a Sentry tag); found as text in the newest events, transactions and logs. At least 6 characters"`
 	At        string   `json:"at,omitempty" jsonschema:"Start from this moment (RFC 3339 or unix seconds) when you have no id"`
 	WindowSec *float64 `json:"window_sec,omitempty" jsonschema:"Also take what happened this many seconds before and after (default 5, max 300); 0 = only what is tied by an id"`
-	Project   string   `json:"project,omitempty" jsonschema:"Only this project. Without it: every project the trace touches plus default, where signals without a project land"`
+	Project   string   `json:"project,omitempty" jsonschema:"Only this project. Without it: items tied by an id come from every project; items matched by time come from the projects of the tied ones plus default (where signals without a project land), or from every project when you start from at or all tied items are in default"`
 	Limit     int      `json:"limit,omitempty" jsonschema:"Timeline items to return (default 100, max 300)"`
 }
 
