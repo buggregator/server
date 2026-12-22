@@ -37,7 +37,7 @@ func setupSize(t *testing.T, dsn string, policy Policy, pruners ...Pruner) (*Cle
 		t.Fatal(err)
 	}
 	store := storage.NewSQLiteStore(db)
-	store.SetSearchFunc(func(_ string, p json.RawMessage) string { return string(p) })
+	store.SetSearchFunc(func(_ string, p json.RawMessage) string { return string(p[:min(len(p), 6000)]) })
 	c := New(db, store, policy, nil, pruners...)
 	c.now = func() time.Time { return now }
 	return c, store, db
@@ -119,12 +119,12 @@ func TestMaxSizeFile(t *testing.T) {
 }
 
 func TestMaxSizeMemory(t *testing.T) {
-	c, s, _ := setupSize(t, ":memory:", Policy{MaxBytes: 4 * mb})
+	c, s, _ := setupSize(t, ":memory:", Policy{MaxBytes: 2 * mb})
 	fill(t, s, 80)
 	if _, err := c.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if size, err := c.size(context.Background()); err != nil || size > 4*mb {
+	if size, err := c.size(context.Background()); err != nil || size > 2*mb {
 		t.Errorf("size = %d, %v", size, err)
 	}
 	if err := c.reclaim(context.Background()); err != nil {

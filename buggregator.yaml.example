@@ -42,7 +42,9 @@ storage:
 # Over it the oldest events, logs, metrics and traces are deleted down to 90%.
 # It is not the memory of the whole process: leave room for the server itself.
 # A database file then shrinks on disk too; one made without this option is
-# rebuilt once for that, which needs free disk space for a copy.
+# rebuilt once for that, which needs free disk space for a copy and pauses
+# ingestion while it runs. When pinned events alone are over the limit, every
+# other event is deleted within a minute: unpin some or raise it.
 retention:
   max_age: ${RETENTION_MAX_AGE:}          # e.g. "24h", "7d"; empty or 0 = keep
   max_events: ${RETENTION_MAX_EVENTS:0}   # keep at most this many events in total; 0 = no cap

@@ -48,6 +48,7 @@ type Cleaner struct {
 	pruners   []Pruner
 	now       func() time.Time
 	stuck     bool // over MaxBytes with nothing left to delete, already logged
+	rebuilt   bool // the one-time VACUUM was tried since the start
 }
 
 // New returns a cleaner. onDeleted (may be nil) is called for each deleted

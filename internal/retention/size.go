@@ -152,7 +152,7 @@ func (c *Cleaner) deleteUntil(ctx context.Context, cutoff float64) (int, error) 
 
 // reclaim gives the free pages of a database file back to the disk. A file
 // without incremental auto_vacuum is rebuilt once, and only when max_size_mb
-// asks for it and the file is over that. In memory there is nothing to do:
+// asks for it and the file is over that; a failure waits for the next start. In memory there is nothing to do:
 // SQLite reuses the free pages.
 func (c *Cleaner) reclaim(ctx context.Context) error {
 	var file string
@@ -180,7 +180,7 @@ func (c *Cleaner) reclaim(ctx context.Context) error {
 		if err := incrementalVacuum(ctx, conn); err != nil {
 			return err
 		}
-	case mode == 0 && c.policy.MaxBytes > 0 && used+free > c.policy.MaxBytes:
+	case mode == 0 && !c.rebuilt && c.policy.MaxBytes > 0 && used+free > c.policy.MaxBytes:
 		// VACUUM may renumber the rowids of events, and the backfills keep
 		// their place by rowid: wait for them.
 		var running bool
@@ -188,6 +188,7 @@ func (c *Cleaner) reclaim(ctx context.Context) error {
 			OR EXISTS (SELECT 1 FROM event_search_backfill WHERE cursor < cutoff)`).Scan(&running); err != nil || running {
 			return err
 		}
+		c.rebuilt = true // a failure (disk full) is not repeated every minute
 		slog.Info("retention: rebuilding the database file once, so it can shrink", "file_mb", (used+free)>>20, "used_mb", used>>20)
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA auto_vacuum = %d`, incremental)); err != nil {
 			return err
