@@ -393,7 +393,7 @@ func (s *ruleStore) reload() error {
 			return err
 		}
 		r.Enabled = enabled == 1
-		json.Unmarshal([]byte(conditions), &r.Conditions)
+		_ = json.Unmarshal([]byte(conditions), &r.Conditions)
 		if r.Conditions == nil {
 			r.Conditions = []RuleCondition{}
 		}
@@ -477,7 +477,9 @@ func (s *ruleStore) create(r Rule, source string) (Rule, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Rule{}, RuleError{"project": fmt.Sprintf("at most %d rules per project; delete unused ones first", MaxRulesPerProj)}
 	}
-	s.db.QueryRow(`SELECT position FROM smtp_rules WHERE id = ?`, r.ID).Scan(&r.Position)
+	if err := s.db.QueryRow(`SELECT position FROM smtp_rules WHERE id = ?`, r.ID).Scan(&r.Position); err != nil {
+		return Rule{}, err
+	}
 	s.refresh()
 	return r, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -15,13 +16,13 @@ func StartHTTP(ctx context.Context, addr, authToken string, server *sdkmcp.Serve
 	mux := http.NewServeMux()
 	mux.Handle("/", httpHandler(authToken, server))
 
-	srv := &http.Server{Addr: addr, Handler: mux}
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
 	slog.Info("MCP HTTP server started", "addr", addr, "auth", authToken != "")
 
 	go func() {
 		<-ctx.Done()
-		srv.Shutdown(context.Background())
+		_ = srv.Shutdown(context.Background())
 	}()
 
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {

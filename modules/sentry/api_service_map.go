@@ -41,14 +41,14 @@ func handleCounts(db *sql.DB) http.HandlerFunc {
 		fbConds, fbArgs = appendTimeConditions(fbConds, fbArgs, r, "received_at", false)
 		fbConds, fbArgs = appendProject(fbConds, fbArgs, r, "project_id")
 
-		db.QueryRow(`SELECT COUNT(*) FROM sentry_error_events`+whereOf(errConds), errArgs...).Scan(&exceptions)
+		scanCount(db.QueryRow(`SELECT COUNT(*) FROM sentry_error_events`+whereOf(errConds), errArgs...), &exceptions)
 		// Counted over sentry_transactions rather than sentry_traces: that is what
 		// the traces list shows (one row per trace), and it is the table carrying
 		// a timestamp to filter on.
-		db.QueryRow(`SELECT COUNT(DISTINCT trace_id) FROM sentry_transactions`+whereOf(txnConds), txnArgs...).Scan(&traces)
-		db.QueryRow(`SELECT COUNT(*) FROM sentry_logs`+whereOf(logConds), logArgs...).Scan(&logs)
-		db.QueryRow(`SELECT COUNT(*) FROM sentry_metrics`+whereOf(metricConds), metricArgs...).Scan(&metrics)
-		db.QueryRow(`SELECT COUNT(*) FROM sentry_feedback`+whereOf(fbConds), fbArgs...).Scan(&feedback)
+		scanCount(db.QueryRow(`SELECT COUNT(DISTINCT trace_id) FROM sentry_transactions`+whereOf(txnConds), txnArgs...), &traces)
+		scanCount(db.QueryRow(`SELECT COUNT(*) FROM sentry_logs`+whereOf(logConds), logArgs...), &logs)
+		scanCount(db.QueryRow(`SELECT COUNT(*) FROM sentry_metrics`+whereOf(metricConds), metricArgs...), &metrics)
+		scanCount(db.QueryRow(`SELECT COUNT(*) FROM sentry_feedback`+whereOf(fbConds), fbArgs...), &feedback)
 
 		// by_source: traces and logs per source, so a badge or the Home page
 		// can say what arrived from Sentry and what from OpenTelemetry. A

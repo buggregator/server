@@ -88,7 +88,7 @@ func sourceClient(privateOnly bool) *http.Client {
 			Proxy:       nil, // a proxy would hide the target address from the check
 			DialContext: dialer.DialContext,
 			// Local dev servers (Vite behind ddev/https) use self-signed certs.
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: see above
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {

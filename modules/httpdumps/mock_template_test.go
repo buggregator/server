@@ -243,7 +243,7 @@ func TestMockTemplate_WorkBudget(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%.60s…: %v, want a %s error", src, err, want)
 		}
-		if d := time.Since(start); d > 5*time.Second {
+		if d := time.Since(start); d > slowdown*5*time.Second {
 			t.Errorf("%.60s…: took %v", src, d)
 		}
 	}
@@ -268,7 +268,7 @@ func TestMockTemplate_Deadline(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "longer than") {
 		t.Errorf("err = %v", err)
 	}
-	if d := time.Since(start); d > 2*time.Second {
+	if d := time.Since(start); d > slowdown*2*time.Second {
 		t.Errorf("took %v", d)
 	}
 	// Nested loops stop too.

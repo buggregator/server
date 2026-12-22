@@ -204,23 +204,6 @@ func TestHTTPMiddleware_UUIDNormalization(t *testing.T) {
 	}
 }
 
-func setupTestDB(t *testing.T) *storage.SQLiteStore {
-	t.Helper()
-	db, err := storage.Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS events (
-		uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-		timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
-	)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return storage.NewSQLiteStore(db)
-}
-
 func TestInstrumentedStore_StoreAndGauge(t *testing.T) {
 	c, _ := newTestCollector(t)
 	db, _ := storage.Open(":memory:")

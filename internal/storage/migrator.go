@@ -84,7 +84,9 @@ func (m *Migrator) Run() error {
 	for _, mig := range m.migrations {
 		// Check if already applied.
 		var count int
-		m.db.QueryRow(`SELECT COUNT(*) FROM migrations WHERE name = ?`, mig.Module+"/"+mig.Name).Scan(&count)
+		if err := m.db.QueryRow(`SELECT COUNT(*) FROM migrations WHERE name = ?`, mig.Module+"/"+mig.Name).Scan(&count); err != nil {
+			return fmt.Errorf("check migration %s/%s: %w", mig.Module, mig.Name, err)
+		}
 		if count > 0 {
 			continue
 		}

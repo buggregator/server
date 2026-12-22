@@ -55,7 +55,10 @@ func listAttachments(db *sql.DB, table string) http.HandlerFunc {
 		for rows.Next() {
 			var uuid, name, path, mime string
 			var size int
-			rows.Scan(&uuid, &name, &path, &size, &mime)
+			if err := rows.Scan(&uuid, &name, &path, &size, &mime); err != nil {
+				writeError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			attachments = append(attachments, map[string]any{
 				"uuid": uuid, "name": name, "path": path, "size": size, "mime": mime,
 			})

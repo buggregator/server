@@ -9,7 +9,7 @@ make build          # Full build: downloads frontend, builds PHP parser, compile
 make run            # Build and run
 go build ./...      # Quick Go compilation check
 go test ./...       # Run all tests
-go vet ./...        # Lint (also used in CI)
+go vet ./...        # Quick lint; CI also runs golangci-lint (.golangci.yml), govulncheck and tests with -race
 ```
 
 Single test: `go test ./internal/server/http/ -run TestAPI_Version`

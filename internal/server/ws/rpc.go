@@ -58,7 +58,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 	// Parse RPC payload — extract token and build request body.
 	var payload map[string]any
 	if len(data) > 0 {
-		json.Unmarshal(data, &payload)
+		_ = json.Unmarshal(data, &payload)
 	}
 	if payload == nil {
 		payload = make(map[string]any)
@@ -107,7 +107,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 
 	// Wrap response with status code as the frontend expects.
 	var respData any
-	json.Unmarshal(respBody, &respData)
+	_ = json.Unmarshal(respBody, &respData)
 
 	result := map[string]any{
 		"code": resp.StatusCode,

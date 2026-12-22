@@ -149,9 +149,9 @@ const caughtRaw = "From: Shop <noreply@shop.test>\r\n" +
 // relayAPI is a mux with one caught message "m1" and a relay to f.
 func relayAPI(t *testing.T, cfg RelayConfig) *http.ServeMux {
 	t.Helper()
-	mux, store, mod := setupAPITest(t)
+	_, store, mod := setupAPITest(t)
 	mod.SetRelay(cfg)
-	mux = http.NewServeMux()
+	mux := http.NewServeMux()
 	mod.RegisterProtectedRoutes(mux, func(next http.Handler) http.Handler { return next })
 	storeSMTPEvent(t, store, "m1", ParsedEmail{
 		Subject: "Your order",
@@ -294,7 +294,7 @@ func TestRelease_Guards(t *testing.T) {
 			if tc.cfg != nil {
 				tc.cfg(&cfg)
 			}
-			mux, store, mod := setupAPITest(t)
+			_, store, mod := setupAPITest(t)
 			mod.SetRelay(cfg)
 			if cfg.Host == "smtp.example.com" {
 				// Resolve the remote name to the fake relay.
@@ -302,7 +302,7 @@ func TestRelease_Guards(t *testing.T) {
 					return (&net.Dialer{}).DialContext(ctx, n, f.addr)
 				}
 			}
-			mux = http.NewServeMux()
+			mux := http.NewServeMux()
 			mod.RegisterProtectedRoutes(mux, func(next http.Handler) http.Handler { return next })
 			storeSMTPEvent(t, store, "m1", ParsedEmail{Raw: caughtRaw, From: []EmailAddress{{Email: "noreply@shop.test"}}}, 1, "default")
 
@@ -370,11 +370,11 @@ func manyAddrs(n int) string {
 
 func TestRelease_RateLimit(t *testing.T) {
 	f := startFakeRelay(t, "", "", false)
-	mux, store, mod := setupAPITest(t)
+	_, store, mod := setupAPITest(t)
 	mod.SetRelay(relayCfg(f, "none"))
 	now := time.Unix(1000, 0)
 	mod.relay.now = func() time.Time { return now }
-	mux = http.NewServeMux()
+	mux := http.NewServeMux()
 	mod.RegisterProtectedRoutes(mux, func(next http.Handler) http.Handler { return next })
 	storeSMTPEvent(t, store, "m1", ParsedEmail{Raw: caughtRaw}, 1, "default")
 

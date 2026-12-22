@@ -810,24 +810,6 @@ func TestPipeline_SentryTransactionNumericProject_NoOrphanProject(t *testing.T) 
 	}
 }
 
-// Helper to pretty-print spy state for debugging.
-func dumpSpies(t *testing.T, spies []*spyHandler) {
-	t.Helper()
-	for _, s := range spies {
-		hasPayload := s.returned != nil
-		var payloadSnippet string
-		if hasPayload {
-			b, _ := json.Marshal(s.returned.Payload)
-			if len(b) > 80 {
-				b = append(b[:80], '.', '.', '.')
-			}
-			payloadSnippet = string(b)
-		}
-		t.Logf("  [%s] priority=%d matched=%v handled=%v returned=%v payload=%s",
-			s.name, s.Priority(), s.matched, s.handled, hasPayload, payloadSnippet)
-	}
-}
-
 // The structured Sentry rows (errors, transactions, spans, logs, metrics) land
 // in the same project as the events row, whichever way the project was given.
 // They used to read the DSN path only: a header-given project put the event
