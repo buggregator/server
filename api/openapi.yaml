@@ -6282,7 +6282,7 @@ components:
       in: query
       description: Only events of these traces. Monolog `extra.trace_id` / `context.trace_id` (put there by a processor
         in the app); mails with an `X-Trace-Id`, `sentry-trace` or `traceparent` header; HTTP dumps with a `sentry-trace`
-        or `traceparent` header (Sentry and OTel SDKs add it to outgoing calls). Repeatable; `not.trace` excludes.
+        or `traceparent` header (Sentry and OTel SDKs add it to outgoing calls) or an `X-Trace-Id`. Repeatable; `not.trace` excludes.
       schema:
         type: array
         items:
