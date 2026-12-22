@@ -145,6 +145,7 @@ func (s *proxyServer) respond(ctx context.Context, w io.Writer, req *http.Reques
 		_, _ = io.Copy(io.Discard, req.Body)
 	}
 	resp := ruleResponse(req, d)
+	defer resp.Body.Close()
 	resp.Close = clientClose
 	if err := resp.Write(w); err != nil {
 		slog.Debug("proxy: writing a rule's response to the client failed", "err", err)
