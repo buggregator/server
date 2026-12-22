@@ -32,10 +32,33 @@ func NewAttachmentStore(mode, dir string) *AttachmentStore {
 	}
 }
 
-// Store saves attachment content. path format: "{eventUUID}/{filename}"
+// resolvePath maps a storage key to a file under the base directory. A key
+// that is absolute or that leads outside the base directory is refused, so a
+// sender-supplied name can never read or write files elsewhere.
+func (s *AttachmentStore) resolvePath(path string) (string, error) {
+	base, err := filepath.Abs(s.dir)
+	if err != nil {
+		return "", err
+	}
+	if path == "" || filepath.IsAbs(path) || filepath.VolumeName(path) != "" {
+		return "", fmt.Errorf("invalid attachment path: %q", path)
+	}
+	full := filepath.Join(base, path)
+	rel, err := filepath.Rel(base, full)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("attachment path outside storage: %q", path)
+	}
+	return full, nil
+}
+
+// Store saves attachment content. path format: "{eventUUID}/{attachmentUUID}"
+// (older events keep "{eventUUID}/{filename}").
 func (s *AttachmentStore) Store(path string, content []byte) error {
 	if s.mode == "filesystem" {
-		fullPath := filepath.Join(s.dir, path)
+		fullPath, err := s.resolvePath(path)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
 			return err
 		}
@@ -52,7 +75,11 @@ func (s *AttachmentStore) Store(path string, content []byte) error {
 // Get retrieves attachment content.
 func (s *AttachmentStore) Get(path string) ([]byte, error) {
 	if s.mode == "filesystem" {
-		return os.ReadFile(filepath.Join(s.dir, path))
+		fullPath, err := s.resolvePath(path)
+		if err != nil {
+			return nil, err
+		}
+		return os.ReadFile(fullPath)
 	}
 
 	s.mu.RLock()
@@ -67,7 +94,11 @@ func (s *AttachmentStore) Get(path string) ([]byte, error) {
 // GetReader returns a reader for the attachment.
 func (s *AttachmentStore) GetReader(path string) (io.ReadCloser, error) {
 	if s.mode == "filesystem" {
-		return os.Open(filepath.Join(s.dir, path))
+		fullPath, err := s.resolvePath(path)
+		if err != nil {
+			return nil, err
+		}
+		return os.Open(fullPath)
 	}
 
 	data, err := s.Get(path)

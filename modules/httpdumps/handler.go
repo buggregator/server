@@ -91,8 +91,10 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 						continue
 					}
 
+					// The file is kept under the attachment's own uuid; the
+					// sender's name is only metadata.
 					attUUID := event.GenerateUUID()
-					path := eventUUID + "/" + fh.Filename
+					path := eventUUID + "/" + attUUID
 					mime := fh.Header.Get("Content-Type")
 					if mime == "" {
 						mime = "application/octet-stream"
