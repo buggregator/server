@@ -3,6 +3,7 @@ package httpdumps
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,49 @@ func TestHandler_Handle_POST_JSON(t *testing.T) {
 	post, _ := req["post"].(map[string]any)
 	if post["key"] != "value" {
 		t.Errorf("post.key = %v", post["key"])
+	}
+}
+
+func TestHandler_Handle_FormURLEncoded(t *testing.T) {
+	tests := []struct {
+		name, method, contentType, body string
+		want                            map[string]any
+	}{
+		{"single and repeated fields", "POST", "application/x-www-form-urlencoded", "foo=bar&tag=a&tag=b",
+			map[string]any{"foo": "bar", "tag": []any{"a", "b"}}},
+		{"charset and escapes", "POST", "application/x-www-form-urlencoded; charset=UTF-8", "name=John+Doe&mail=a%40b.c",
+			map[string]any{"name": "John Doe", "mail": "a@b.c"}},
+		{"DELETE with a body", "DELETE", "application/x-www-form-urlencoded", "id=1",
+			map[string]any{"id": "1"}},
+		{"broken pair keeps the rest", "POST", "application/x-www-form-urlencoded", "foo=bar&bad=%zz",
+			map[string]any{"foo": "bar"}},
+		{"empty body", "POST", "application/x-www-form-urlencoded", "", map[string]any{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(tt.method, "/form?q=1", strings.NewReader(tt.body))
+			r.Header.Set("Content-Type", tt.contentType)
+
+			inc, err := (&handler{}).Handle(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload struct {
+				Request struct {
+					Body string         `json:"body"`
+					Post map[string]any `json:"post"`
+				} `json:"request"`
+			}
+			if err := json.Unmarshal(inc.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Request.Body != tt.body {
+				t.Errorf("body = %q, want %q", payload.Request.Body, tt.body)
+			}
+			if !reflect.DeepEqual(payload.Request.Post, tt.want) {
+				t.Errorf("post = %v, want %v", payload.Request.Post, tt.want)
+			}
+		})
 	}
 }
 
