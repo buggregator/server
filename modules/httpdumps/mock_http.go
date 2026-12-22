@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/module"
 )
 
 // EventStorer stores a captured request (the core EventService).
-type EventStorer interface {
-	HandleIncoming(ctx context.Context, inc *event.Incoming) error
-}
+type EventStorer = module.EventStorer
+
+var _ module.EventServiceAware = (*Module)(nil)
 
 // mockServer answers requests under MockPrefix and captures each one.
 type mockServer struct {

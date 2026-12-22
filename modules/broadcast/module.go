@@ -7,7 +7,6 @@
 package broadcast
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -29,9 +28,9 @@ type Config struct {
 }
 
 // EventStorer stores one event: a batch request makes several.
-type EventStorer interface {
-	HandleIncoming(ctx context.Context, inc *event.Incoming) error
-}
+type EventStorer = module.EventStorer
+
+var _ module.EventServiceAware = (*Module)(nil)
 
 // Module is the broadcast events catcher.
 type Module struct {

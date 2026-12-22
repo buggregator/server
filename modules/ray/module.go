@@ -1,7 +1,6 @@
 package ray
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -16,9 +15,9 @@ type Module struct {
 }
 
 // EventStorer stores and broadcasts events (the HTTP event service).
-type EventStorer interface {
-	HandleIncoming(ctx context.Context, inc *event.Incoming) error
-}
+type EventStorer = module.EventStorer
+
+var _ module.EventServiceAware = (*Module)(nil)
 
 func New() *Module { return &Module{locks: newLocks()} }
 

@@ -1,9 +1,6 @@
 package proxy
 
 import (
-	"context"
-
-	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/server/tcp"
 )
@@ -16,9 +13,9 @@ type Module struct {
 	eventService EventStorer
 }
 
-type EventStorer interface {
-	HandleIncoming(ctx context.Context, inc *event.Incoming) error
-}
+type EventStorer = module.EventStorer
+
+var _ module.EventServiceAware = (*Module)(nil)
 
 func New(addr string) *Module {
 	return &Module{addr: addr}
