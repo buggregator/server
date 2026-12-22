@@ -59,6 +59,12 @@ func main() {
 		return
 	}
 
+	// "buggregator proxy trust": save the running server's proxy CA and say
+	// how to trust it.
+	if len(os.Args) > 1 && os.Args[1] == "proxy" {
+		os.Exit(proxyCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	// After a self-update, Boot keeps the start-up log and Exit rolls back.
 	logOut := selfupdate.Boot(version)
 	slog.SetDefault(slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -125,6 +131,7 @@ func run() bool {
 	})
 	vardumperMod := vardumper.New(cfg.VarDumperAddr)
 	proxyMod := proxy.New(cfg.ProxyAddr)
+	proxyMod.SetCADir(cfg.ProxyCADir)
 
 	// Start VarDumper PHP parser (only if enabled).
 	//
@@ -270,6 +277,9 @@ func run() bool {
 		httpDumpMod.SetMockRules(append(mockRules(cfg.Mocks), openAPIMockRules(cfg.MocksOpenAPI)...))
 		httpDumpMod.SetMCPMockWrite(cfg.MCP.MockWriteOn())
 		httpDumpMod.SetOpenAPIFetch(cfg.MocksOpenAPIFetch)
+		httpDumpMod.SetReplayTo(cfg.HTTPReplay)
+		httpDumpMod.SetProxyRules(proxyRules(cfg.ProxyRules))
+		proxyMod.SetInterceptor(httpDumpMod.ProxyInterceptor())
 		registry.Register(httpDumpMod) // catch-all, must be last
 	}
 
@@ -358,6 +368,37 @@ func smtpMockRules(defs []app.SMTPMockDef) []smtpmod.Rule {
 			} else {
 				slog.Warn("smtp_mocks: delay is not a duration, ignored", "rule", d.Name, "delay", d.Delay)
 			}
+		}
+		rules = append(rules, r)
+	}
+	return rules
+}
+
+// proxyRules converts the proxy_rules section of buggregator.yaml.
+func proxyRules(defs []app.ProxyRuleDef) []httpdumps.ProxyRule {
+	ms := func(rule, field, v string) int {
+		if v == "" {
+			return 0
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			slog.Warn("proxy_rules: not a duration, ignored", "rule", rule, "field", field, "value", v)
+			return 0
+		}
+		return int(d / time.Millisecond)
+	}
+	rules := make([]httpdumps.ProxyRule, 0, len(defs))
+	for _, d := range defs {
+		r := httpdumps.ProxyRule{
+			Name: d.Name, Host: d.Host, Method: d.Method, Path: d.Path, Action: d.Action,
+			Status: d.Status, Headers: d.Headers, Body: d.Body, Template: d.Template, Seed: d.Seed,
+			DelayMs: ms(d.Name, "delay", d.Delay), JitterMs: ms(d.Name, "jitter", d.Jitter), Probability: 100,
+		}
+		if d.Probability != nil {
+			r.Probability = *d.Probability
+		}
+		for _, c := range d.Conditions {
+			r.Conditions = append(r.Conditions, httpdumps.MockCondition{In: c.In, Name: c.Name, Op: c.Op, Value: c.Value})
 		}
 		rules = append(rules, r)
 	}

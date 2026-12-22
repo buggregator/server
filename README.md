@@ -13,7 +13,7 @@
 - **Emails** from a fake SMTP server, with an API to wait for a message and pull links or codes in E2E tests
 - **Logs** from Monolog
 - **Profiles** from XHProf — call graph, flame chart, top functions
-- **HTTP**: catch any request, proxy outgoing calls, or answer with a **mock server** (rules or an OpenAPI spec)
+- **HTTP**: catch any request, proxy outgoing calls (with rules that fake answers, delays and broken connections, HTTPS included), send a captured request again, or answer with a **mock server** (rules or an OpenAPI spec)
 - **Xdebug in the browser**: pause, step, read variables — with or without an IDE
 - **AI agents** read all of it over MCP
 
@@ -145,7 +145,7 @@ And around it:
 
 ## For AI agents (MCP)
 
-Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, find the slow calls in an Xdebug trace, and create mock rules. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
+Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, find the slow calls in an Xdebug trace, create mock and proxy rules, and send a captured HTTP request again. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
 
 ```bash
 MCP_ENABLED=true buggregator

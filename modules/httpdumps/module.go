@@ -9,6 +9,7 @@ import (
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
+	"github.com/buggregator/server/v2/modules/proxy"
 )
 
 type Module struct {
@@ -19,10 +20,14 @@ type Module struct {
 	events      EventStorer
 	// mcpMockWrite exposes the MCP write tools (mcp.mock_write, default on).
 	mcpMockWrite bool
+	proxyRules   *proxyRuleStore
+	// replayClient sends replayed requests (http_replay); nil when off.
+	replayClient *http.Client
 }
 
 func New(attachments *storage.AttachmentStore, db *sql.DB) *Module {
-	return &Module{attachments: attachments, db: db, mocks: newMockStore(db), mcpMockWrite: true}
+	return &Module{attachments: attachments, db: db, mocks: newMockStore(db), mcpMockWrite: true,
+		proxyRules: newProxyRuleStore(db), replayClient: newMockProxyClient(MockProxyAny)}
 }
 
 // SetOpenAPIFetch sets where OpenAPI specs may be downloaded from by URL:
@@ -56,6 +61,13 @@ func (m *Module) SetMockRules(rules []MockRule) {
 	m.mocks.setConfig(valid)
 }
 
+// SetProxyRules sets the read-only HTTP proxy rules from buggregator.yaml.
+// Invalid rules are logged and skipped.
+func (m *Module) SetProxyRules(rules []ProxyRule) { m.proxyRules.setConfig(rules) }
+
+// ProxyInterceptor is what the HTTP proxy asks before it sends a request on.
+func (m *Module) ProxyInterceptor() proxy.Interceptor { return m.proxyRules }
+
 // OnEventsDeleted removes the attachment rows of deleted events.
 func (m *Module) OnEventsDeleted(uuids []string) {
 	if m.db == nil {
@@ -71,7 +83,10 @@ func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
 }
 
 func (m *Module) OnInit(db *sql.DB) error {
-	return m.mocks.reload()
+	if err := m.mocks.reload(); err != nil {
+		return err
+	}
+	return m.proxyRules.reload()
 }
 
 // RegisterRoutes mounts the mock server under /mock/. It is public: the mocked
@@ -91,9 +106,11 @@ func (m *Module) HandleIncoming(ctx context.Context, inc *event.Incoming) error 
 	return m.events.HandleIncoming(ctx, inc)
 }
 
-// RegisterProtectedRoutes adds the mock rule API behind the API auth.
+// RegisterProtectedRoutes adds the mock and proxy rule APIs, replay and export behind the API auth.
 func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 	registerMockAPI(mux, m.mocks, m.db, protect)
+	registerProxyRuleAPI(mux, m.proxyRules, protect)
+	m.registerReplayAPI(mux, protect)
 }
 
 func (m *Module) Name() string { return "HTTP Dumps" }

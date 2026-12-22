@@ -38,7 +38,7 @@ func TestBusyPortLeavesNoTempFiles(t *testing.T) {
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(),
 				"BUGGREGATOR_TEST_MAIN=1", "TMPDIR="+tmp, "TMP="+tmp,
-				"CLIENT_SUPPORTED_EVENTS=smtp,xdebug-trace", "UPDATE_CHECK_ENABLED=false",
+				"CLIENT_SUPPORTED_EVENTS=smtp,xdebug-trace", "UPDATE_CHECK_ENABLED=false", "PROXY_CA_DIR=memory",
 				"HTTP_ADDR="+tt.http, "SMTP_ADDR="+tt.smtp, "PROXY_ADDR="+free)
 			out, err := cmd.CombinedOutput()
 			if code := cmd.ProcessState.ExitCode(); code != 1 {
