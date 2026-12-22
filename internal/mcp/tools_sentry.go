@@ -19,9 +19,9 @@ func registerSentryTools(server *sdkmcp.Server, store event.Store) {
 		Name:        "sentry_event",
 		Description: "Get structured details of a Sentry error event: error message, severity level, exception chain with stack traces (the thrown exception first, then the exceptions that caused it), environment, and platform. Returns clean, AI-friendly data stripped of UI-specific fields.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, input sentryEventInput) (*sdkmcp.CallToolResult, any, error) {
-		ev, err := store.FindByUUID(ctx, input.UUID)
+		ev, err := findEvent(ctx, store, input.UUID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("event not found: %s", input.UUID)
+			return nil, nil, err
 		}
 
 		if ev.Type != "sentry" {
