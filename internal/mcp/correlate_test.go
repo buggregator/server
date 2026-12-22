@@ -39,8 +39,9 @@ type correlated struct {
 		OffsetMS  int64  `json:"offset_ms"`
 		IsError   bool   `json:"is_error"`
 	} `json:"timeline"`
-	Omitted     int `json:"omitted"`
-	OtherTraces int `json:"other_traces"`
+	Omitted     int  `json:"omitted"`
+	OtherTraces int  `json:"other_traces"`
+	Truncated   bool `json:"truncated"`
 	Cause       struct {
 		Kind, ID  string
 		MatchedBy string `json:"matched_by"`

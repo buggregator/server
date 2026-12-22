@@ -56,12 +56,12 @@ func Line(s string, n int) string {
 }
 
 var (
-	reHidden = regexp.MustCompile(`(?is)<style\b.*?</style\s*>|<script\b.*?</script\s*>|<!--.*?-->`)
+	reHidden = regexp.MustCompile(`(?is)<style\b.*?</style\s*>|<script\b.*?</script\s*>|<!--.*?-->|<![^>]*>|<\?xml\b[^>]*>`)
 	reTag    = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
 )
 
-// PlainText is the text of an HTML fragment: styles, scripts and comments
-// dropped, each tag replaced by sep, entities decoded.
+// PlainText is the text of an HTML fragment: styles, scripts, comments and
+// declarations (DOCTYPE, <![if]>, <?xml?>) dropped, each tag replaced by sep, entities decoded.
 func PlainText(s, sep string) string {
 	return html.UnescapeString(reTag.ReplaceAllString(reHidden.ReplaceAllString(s, ""), sep))
 }

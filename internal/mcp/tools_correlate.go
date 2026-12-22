@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -71,6 +72,7 @@ func registerCorrelateTools(server *sdkmcp.Server, db *sql.DB) {
 		Description: "What else happened around one failure, in one call: a timeline of exceptions, failed spans, requests (transactions), logs, HTTP calls, mail, SMS, var-dumps, Ray dumps and profiles. " +
 			"Give one of uuid (any event), trace_id, request_id or at. " +
 			"matched_by says how sure each item is: trace and request_id items belong to the same request; time items only happened close to it and may be unrelated. Items of another trace are left out (other_traces counts them). " +
+			"truncated=true: too much happened, only the failures and what was nearest to the start were read and counts are too low; narrow window_sec or project. " +
 			"likely_cause is the earliest failure, a starting point and not a verdict. " +
 			"Read an item in full by its kind: exception → sentry_event, transaction and span → trace_get with its trace_id, log → logs_list, http → http_get, mail → smtp_get, dump → vardump_get, profile → profiler_top, the rest → event_get.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in correlateInput) (*sdkmcp.CallToolResult, any, error) {
@@ -89,6 +91,10 @@ type correlation struct {
 	project string
 	items   map[string]*correlateItem
 	traces  []string
+	// center is where a capped read keeps its rows, by the server's clock;
+	// 0 = not known. truncated: some read hit its cap.
+	center    float64
+	truncated bool
 }
 
 func (c *correlation) add(it correlateItem, matched string) {
@@ -149,14 +155,23 @@ func correlate(ctx context.Context, db *sql.DB, in correlateInput) (map[string]a
 	}
 	if to-from > correlateSpan || len(c.items) == 0 {
 		// Other signals are timed by the server's clock, so is the period.
+		// A long trace usually fails near its end: go around the failure.
 		from = anchor
-		if it := c.items[in.UUID]; it != nil {
-			from = it.received
+		if c.center > 0 {
+			from = c.center
+		} else if it := c.failure(); it != nil {
+			from = cmp.Or(it.received, it.end)
 		}
 		to = from
 	}
 	otherTraces := 0
 	if window > 0 {
+		if c.center == 0 {
+			c.center = from
+			if it := c.failure(); it != nil {
+				c.center = cmp.Or(it.received, it.end)
+			}
+		}
 		if otherTraces, err = c.addWindow(ctx, from-window, to+window); err != nil {
 			return nil, err
 		}
@@ -212,6 +227,9 @@ func correlate(ctx context.Context, db *sql.DB, in correlateInput) (map[string]a
 	if window > 0 {
 		res["window"] = map[string]any{"from": mcptool.Time(from - window), "to": mcptool.Time(to + window)}
 	}
+	if c.truncated {
+		res["truncated"] = true
+	}
 	if omitted > 0 {
 		res["omitted"] = omitted
 	}
@@ -245,6 +263,7 @@ func (c *correlation) anchor(ctx context.Context, in correlateInput) (float64, e
 			}
 		}
 		c.addTrace(it.TraceID)
+		c.center = it.received
 		c.add(it, byAnchor)
 		return it.start, nil
 
@@ -286,14 +305,16 @@ func (c *correlation) anchor(ctx context.Context, in correlateInput) (float64, e
 	if !ok {
 		return 0, fmt.Errorf("at: not a time: %q (use RFC 3339 or unix seconds)", in.At)
 	}
+	c.center = at
 	return at, nil
 }
 
 func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
-	signals, err := sentry.TraceSignals(ctx, c.db, traceID, c.project)
+	signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center)
 	if err != nil {
 		return fmt.Errorf("failed to read trace %s: %w", traceID, err)
 	}
+	c.truncated = c.truncated || truncated
 	var profiles []string
 	for _, s := range signals {
 		c.add(signalItem(s), byTrace)
@@ -336,10 +357,11 @@ func (c *correlation) addWindow(ctx context.Context, from, to float64) (others i
 	if err != nil {
 		return 0, err
 	}
-	signals, err := sentry.WindowSignals(ctx, c.db, unixTime(from), unixTime(to), projects)
+	signals, truncated, err := sentry.WindowSignals(ctx, c.db, unixTime(from), unixTime(to), projects, c.center)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read requests and logs: %w", err)
 	}
+	c.truncated = c.truncated || truncated
 	for _, s := range signals {
 		list = append(list, signalItem(s))
 	}
@@ -372,7 +394,18 @@ func (c *correlation) windowProjects() []string {
 	return out
 }
 
-// events reads feed events as items. A payload over 1 MB (a big profile)
+// failedEventSQL is describeEvent's error mark in SQL, so a capped read
+// keeps the failures.
+const failedEventSQL = `CASE WHEN NOT json_valid(e.payload) THEN 0
+	WHEN e.type = 'sentry' THEN COALESCE(NULLIF(json_extract(e.payload, '$.level'), ''), 'error') IN ('error', 'fatal')
+	WHEN e.type = 'monolog' THEN COALESCE(lower(json_extract(e.payload, '$.level_name')) IN ('error', 'critical', 'alert', 'emergency'), 0)
+	WHEN e.type = 'http-dump' THEN COALESCE(json_extract(e.payload, '$.error'), '') <> ''
+		OR COALESCE(NULLIF(json_extract(e.payload, '$.response.status_code'), 0), json_extract(e.payload, '$.mock.status'), 0) >= 500
+	WHEN e.type = 'smtp' THEN json_type(e.payload, '$.rejected') IS NOT NULL
+	ELSE 0 END`
+
+// events reads feed events as items, at most correlateRows: the failures
+// first, then those nearest c.center (see nearestFirst in modules/sentry). A payload over 1 MB (a big profile)
 // is not loaded: the item then has no title.
 func (c *correlation) events(ctx context.Context, cond string, args ...any) ([]correlateItem, error) {
 	query := `SELECT e.uuid, e.type, CASE WHEN length(e.payload) <= 1048576 THEN e.payload ELSE '' END,
@@ -383,13 +416,22 @@ func (c *correlation) events(ctx context.Context, cond string, args ...any) ([]c
 		query += " AND e.project = ?"
 		args = append(args, c.project)
 	}
-	rows, err := c.db.QueryContext(ctx, query+" ORDER BY e.timestamp LIMIT ?", append(args, correlateRows)...)
+	near := "abs(CAST(e.timestamp AS REAL) - ?)"
+	if c.center == 0 {
+		near = "e.timestamp * CASE WHEN " + failedEventSQL + " THEN 1 ELSE -1 END + ?"
+	}
+	rows, err := c.db.QueryContext(ctx, query+" ORDER BY ("+failedEventSQL+") DESC, "+near+" LIMIT ?",
+		append(args, c.center, correlateRows+1)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read events: %w", err)
 	}
 	defer rows.Close()
 	var out []correlateItem
 	for rows.Next() {
+		if len(out) == correlateRows {
+			c.truncated = true
+			break
+		}
 		var it correlateItem
 		var typ, payload string
 		if err := rows.Scan(&it.ID, &typ, &payload, &it.start, &it.Project, &it.TraceID); err != nil {
@@ -409,6 +451,12 @@ func signalItem(s sentry.Signal) correlateItem {
 		start: float64(s.Start.UnixMicro()) / 1e6, end: float64(s.End.UnixMicro()) / 1e6,
 		spanID: s.SpanID, parentSpanID: s.ParentSpanID,
 	}
+}
+
+// failure is the likely cause among the items found so far.
+func (c *correlation) failure() *correlateItem {
+	items := slices.SortedFunc(maps.Values(c.items), func(a, b *correlateItem) int { return cmp.Compare(a.ID, b.ID) })
+	return likelyCause(items)
 }
 
 func unixTime(ts float64) time.Time { return time.UnixMicro(int64(ts * 1e6)).UTC() }
