@@ -1,10 +1,13 @@
 package webhooks
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -13,7 +16,36 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
+
+// quiet is how long a test waits to see that nothing more is sent.
+const quiet = 50 * time.Millisecond
+
+// newTestModule creates a module with short retry pauses, stopped at the end
+// of the test.
+func newTestModule(t *testing.T, webhooks []WebhookConfig) *Module {
+	t.Helper()
+	mod := New(webhooks, nil)
+	mod.retryBaseDelay = 10 * time.Millisecond
+	t.Cleanup(mod.Stop)
+	return mod
+}
+
+// settle waits until cond holds, then a moment more for extra deliveries.
+func settle(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the webhook deliveries")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(quiet)
+}
 
 func TestMatchEvent(t *testing.T) {
 	tests := []struct {
@@ -65,9 +97,9 @@ func TestModule_OnEventStored_DeliveresToMatchingWebhook(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{Event: "sentry", URL: srv.URL, Retry: false},
-	}, nil)
+	})
 
 	ev := event.Event{
 		UUID:      "test-uuid",
@@ -79,8 +111,7 @@ func TestModule_OnEventStored_DeliveresToMatchingWebhook(t *testing.T) {
 
 	mod.OnEventStored(ev)
 
-	// Wait for async delivery.
-	time.Sleep(100 * time.Millisecond)
+	settle(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(received) >= 1 })
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -108,9 +139,9 @@ func TestModule_OnEventStored_WildcardMatchesAll(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{Event: "*", URL: srv.URL, Retry: false},
-	}, nil)
+	})
 
 	for _, evType := range []string{"sentry", "ray", "smtp", "monolog"} {
 		mod.OnEventStored(event.Event{
@@ -120,7 +151,7 @@ func TestModule_OnEventStored_WildcardMatchesAll(t *testing.T) {
 		})
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	settle(t, func() bool { return count.Load() >= 4 })
 
 	if v := count.Load(); v != 4 {
 		t.Errorf("expected 4 deliveries, got %d", v)
@@ -136,9 +167,9 @@ func TestModule_OnEventStored_SkipsNonMatchingEvents(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{Event: "sentry", URL: srv.URL, Retry: false},
-	}, nil)
+	})
 
 	// Send a ray event — should NOT trigger the sentry-only webhook.
 	mod.OnEventStored(event.Event{
@@ -147,7 +178,7 @@ func TestModule_OnEventStored_SkipsNonMatchingEvents(t *testing.T) {
 		Payload: json.RawMessage(`{}`),
 	})
 
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(quiet)
 
 	if v := count.Load(); v != 0 {
 		t.Errorf("expected 0 deliveries for non-matching event, got %d", v)
@@ -169,10 +200,10 @@ func TestModule_OnEventStored_MultipleWebhooks(t *testing.T) {
 	}))
 	defer srvB.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{Event: "sentry", URL: srvA.URL, Retry: false},
 		{Event: "*", URL: srvB.URL, Retry: false},
-	}, nil)
+	})
 
 	mod.OnEventStored(event.Event{
 		UUID:    "test-uuid",
@@ -180,7 +211,7 @@ func TestModule_OnEventStored_MultipleWebhooks(t *testing.T) {
 		Payload: json.RawMessage(`{}`),
 	})
 
-	time.Sleep(200 * time.Millisecond)
+	settle(t, func() bool { return countA.Load() >= 1 && countB.Load() >= 1 })
 
 	if v := countA.Load(); v != 1 {
 		t.Errorf("sentry webhook: expected 1, got %d", v)
@@ -191,22 +222,22 @@ func TestModule_OnEventStored_MultipleWebhooks(t *testing.T) {
 }
 
 func TestModule_OnEventStored_CustomHeaders(t *testing.T) {
-	var receivedAuth string
+	receivedAuth := make(chan string, 1)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		receivedAuth = r.Header.Get("Authorization")
+		receivedAuth <- r.Header.Get("Authorization")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{
 			Event:   "*",
 			URL:     srv.URL,
 			Headers: map[string]string{"Authorization": "Bearer secret-token"},
 			Retry:   false,
 		},
-	}, nil)
+	})
 
 	mod.OnEventStored(event.Event{
 		UUID:    "test-uuid",
@@ -214,10 +245,13 @@ func TestModule_OnEventStored_CustomHeaders(t *testing.T) {
 		Payload: json.RawMessage(`{}`),
 	})
 
-	time.Sleep(100 * time.Millisecond)
-
-	if receivedAuth != "Bearer secret-token" {
-		t.Errorf("Authorization header = %q, want %q", receivedAuth, "Bearer secret-token")
+	select {
+	case got := <-receivedAuth:
+		if got != "Bearer secret-token" {
+			t.Errorf("Authorization header = %q, want %q", got, "Bearer secret-token")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("webhook was not delivered")
 	}
 }
 
@@ -234,9 +268,9 @@ func TestModule_OnEventStored_RetriesOnServerError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{Event: "*", URL: srv.URL, Retry: true},
-	}, nil)
+	})
 
 	mod.OnEventStored(event.Event{
 		UUID:    "retry-uuid",
@@ -244,8 +278,7 @@ func TestModule_OnEventStored_RetriesOnServerError(t *testing.T) {
 		Payload: json.RawMessage(`{}`),
 	})
 
-	// Wait for retries (5s + 10s backoff, but test server is fast).
-	time.Sleep(20 * time.Second)
+	settle(t, func() bool { return count.Load() >= 3 })
 
 	if v := count.Load(); v != 3 {
 		t.Errorf("expected 3 attempts (2 failures + 1 success), got %d", v)
@@ -261,9 +294,9 @@ func TestModule_OnEventStored_NoRetryWhenDisabled(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mod := New([]WebhookConfig{
+	mod := newTestModule(t, []WebhookConfig{
 		{Event: "*", URL: srv.URL, Retry: false},
-	}, nil)
+	})
 
 	mod.OnEventStored(event.Event{
 		UUID:    "no-retry-uuid",
@@ -271,7 +304,7 @@ func TestModule_OnEventStored_NoRetryWhenDisabled(t *testing.T) {
 		Payload: json.RawMessage(`{}`),
 	})
 
-	time.Sleep(200 * time.Millisecond)
+	settle(t, func() bool { return count.Load() >= 1 })
 
 	if v := count.Load(); v != 1 {
 		t.Errorf("expected 1 attempt (no retry), got %d", v)
@@ -295,7 +328,7 @@ func TestModule_VerifySSLIsPerWebhook(t *testing.T) {
 
 	strict := WebhookConfig{Event: "*", URL: srv.URL + "/strict", VerifySSL: true}
 	insecure := WebhookConfig{Event: "*", URL: srv.URL + "/insecure", VerifySSL: false}
-	mod := New([]WebhookConfig{strict, insecure}, nil)
+	mod := newTestModule(t, []WebhookConfig{strict, insecure})
 
 	// The insecure webhook goes first: its open connection must not be reused
 	// by the strict one.
@@ -317,8 +350,209 @@ func TestModule_VerifySSLIsPerWebhook(t *testing.T) {
 	}
 }
 
+// blockingServer answers no request until release is called.
+func blockingServer(t *testing.T) (url string, active *atomic.Int32, release func()) {
+	t.Helper()
+	active = new(atomic.Int32)
+	gate := make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices a cancelled request only after its body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		active.Add(1)
+		defer active.Add(-1)
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(release)
+	return srv.URL, active, release
+}
+
+func TestModule_OnEventStored_FullQueueDropsWithoutBlocking(t *testing.T) {
+	url, active, _ := blockingServer(t)
+
+	var healthy atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		healthy.Add(1)
+	}))
+	defer other.Close()
+
+	dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "dropped"}, []string{"event", "url"})
+	sent := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sent"}, []string{"event", "url", "success"})
+	mod := New([]WebhookConfig{
+		{Event: "sentry", URL: url},
+		{Event: "ray", URL: other.URL},
+	}, &metrics.Collector{WebhooksDroppedTotal: dropped, WebhooksSentTotal: sent})
+	t.Cleanup(mod.Stop)
+
+	ev := event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)}
+
+	// Every worker is busy, then the queue is filled, then it overflows.
+	for range workersPerWebhook {
+		mod.OnEventStored(ev)
+	}
+	settle(t, func() bool { return active.Load() == workersPerWebhook })
+
+	const extra = 10
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range queueSize + extra {
+			mod.OnEventStored(ev)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnEventStored blocked on a full queue")
+	}
+
+	if v := active.Load(); v != workersPerWebhook {
+		t.Errorf("concurrent requests = %d, want %d", v, workersPerWebhook)
+	}
+	var got dto.Metric
+	if err := dropped.WithLabelValues("sentry", url).Write(&got); err != nil {
+		t.Fatal(err)
+	}
+	if v := got.GetCounter().GetValue(); v != extra {
+		t.Errorf("dropped = %v, want %d", v, extra)
+	}
+
+	// The stuck webhook does not hold back another one.
+	mod.OnEventStored(event.Event{UUID: "r", Type: "ray", Payload: json.RawMessage(`{}`)})
+	settle(t, func() bool { return healthy.Load() == 1 })
+}
+
+func TestModule_Stop(t *testing.T) {
+	stop := func(t *testing.T, mod *Module) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); mod.Stop() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Stop did not return")
+		}
+	}
+	ev := event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)}
+
+	t.Run("cancels a running request", func(t *testing.T) {
+		url, active, _ := blockingServer(t)
+		mod := newTestModule(t, []WebhookConfig{{Event: "*", URL: url, Retry: true}})
+		mod.OnEventStored(ev)
+		settle(t, func() bool { return active.Load() == 1 })
+		stop(t, mod)
+	})
+
+	t.Run("cancels the wait for a retry", func(t *testing.T) {
+		var count atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			count.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		mod := newTestModule(t, []WebhookConfig{{Event: "*", URL: srv.URL, Retry: true}})
+		mod.retryBaseDelay = time.Hour
+		mod.OnEventStored(ev)
+		settle(t, func() bool { return count.Load() == 1 })
+		stop(t, mod)
+
+		mod.OnEventStored(ev) // after Stop: ignored
+		time.Sleep(quiet)
+		if v := count.Load(); v != 1 {
+			t.Errorf("requests = %d, want 1", v)
+		}
+	})
+}
+
+func TestModule_ReusesConnections(t *testing.T) {
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, 4<<10))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	mod := newTestModule(t, nil)
+	for range 5 {
+		if err := mod.doRequest(WebhookConfig{URL: srv.URL}, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := conns.Load(); v != 1 {
+		t.Errorf("connections = %d, want 1", v)
+	}
+}
+
+func TestModule_ReusesConnectionsUnderLoad(t *testing.T) {
+	for _, verifySSL := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verify_ssl=%v", verifySSL), func(t *testing.T) {
+			var conns, count atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+			}))
+			srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+				if s == http.StateNew {
+					conns.Add(1)
+				}
+			}
+			srv.Start()
+			defer srv.Close()
+
+			const events = 800
+			mod := newTestModule(t, []WebhookConfig{{Event: "*", URL: srv.URL, VerifySSL: verifySSL}})
+			for range events {
+				mod.OnEventStored(event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)})
+			}
+			settle(t, func() bool { return count.Load() == events })
+
+			// A few spare: a request may open a connection and then get a freed one.
+			if v := conns.Load(); v > 2*workersPerWebhook {
+				t.Errorf("connections = %d, want about %d", v, workersPerWebhook)
+			}
+		})
+	}
+}
+
+func TestModule_OnEventStored_WarnsOncePerOverflow(t *testing.T) {
+	// No workers: the test itself takes events out of the queue.
+	q := &queue{webhook: WebhookConfig{Event: "*"}, events: make(chan event.Event, queueSize)}
+	mod := &Module{ctx: context.Background(), queues: []*queue{q}}
+	ev := event.Event{UUID: "u", Type: "sentry"}
+
+	for range queueSize + 1 {
+		mod.OnEventStored(ev)
+	}
+	if !q.dropping.Load() {
+		t.Fatal("an overflow is not marked")
+	}
+
+	<-q.events
+	mod.OnEventStored(ev)
+	if !q.dropping.Load() {
+		t.Error("one free slot ended the overflow: the next drop would warn again")
+	}
+
+	for len(q.events) >= queueSize/2 {
+		<-q.events
+	}
+	mod.OnEventStored(ev)
+	if q.dropping.Load() {
+		t.Error("the overflow did not end with the queue half empty")
+	}
+}
+
 func TestModule_NameAndType(t *testing.T) {
-	mod := New(nil, nil)
+	mod := newTestModule(t, nil)
 	if mod.Name() != "Webhooks" {
 		t.Errorf("Name() = %q, want %q", mod.Name(), "Webhooks")
 	}

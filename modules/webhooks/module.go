@@ -6,9 +6,12 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -25,11 +28,38 @@ type WebhookConfig struct {
 	Retry     bool              `yaml:"retry"`      // Retry on failure (default: true).
 }
 
+const (
+	// workersPerWebhook limits the concurrent requests to one webhook.
+	workersPerWebhook = 8
+	// queueSize is how many events wait for a free worker of one webhook;
+	// events above it are dropped.
+	queueSize = 1024
+	// defaultRetryBaseDelay is the pause before the first retry; it doubles
+	// with every next one.
+	defaultRetryBaseDelay = 5 * time.Second
+	// maxDrainBytes is how much of a response is read so that its connection
+	// can be reused.
+	maxDrainBytes = 8 << 10
+)
+
+// queue holds the deliveries of one webhook. Every webhook has its own, so an
+// endpoint that is down or slow does not hold back the others.
+type queue struct {
+	webhook  WebhookConfig
+	events   chan event.Event
+	dropping atomic.Bool // warned about this overflow; reset when half empty
+}
+
 // Module implements the webhooks module.
 type Module struct {
 	module.BaseModule
-	webhooks []WebhookConfig
-	metrics  *metrics.Collector
+	queues         []*queue
+	metrics        *metrics.Collector
+	retryBaseDelay time.Duration
+
+	ctx    context.Context // cancelled by Stop
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 
 	// One client per TLS setting, so a webhook without certificate
 	// verification does not turn it off for the others.
@@ -37,7 +67,8 @@ type Module struct {
 	insecureClient *http.Client
 }
 
-// New creates a new webhooks module with the given webhook configurations.
+// New creates a new webhooks module with the given webhook configurations and
+// starts its delivery workers; Stop ends them.
 func New(webhooks []WebhookConfig, m *metrics.Collector) *Module {
 	// Set defaults.
 	for i := range webhooks {
@@ -46,25 +77,74 @@ func New(webhooks []WebhookConfig, m *metrics.Collector) *Module {
 		}
 	}
 
-	return &Module{
-		webhooks:       webhooks,
+	ctx, cancel := context.WithCancel(context.Background())
+	mod := &Module{
 		metrics:        m,
+		retryBaseDelay: defaultRetryBaseDelay,
+		ctx:            ctx,
+		cancel:         cancel,
 		strictClient:   newHTTPClient(true),
 		insecureClient: newHTTPClient(false),
 	}
+
+	for _, wh := range webhooks {
+		q := &queue{webhook: wh, events: make(chan event.Event, queueSize)}
+		mod.queues = append(mod.queues, q)
+		for range workersPerWebhook {
+			mod.wg.Go(func() { mod.work(q) })
+		}
+	}
+
+	return mod
+}
+
+// Stop cancels the running deliveries, drops the queued ones and waits for the
+// workers to end. Events stored after it are not delivered.
+func (m *Module) Stop() {
+	m.cancel()
+	m.wg.Wait()
 }
 
 func (m *Module) Name() string { return "Webhooks" }
 func (m *Module) Type() string { return "webhooks" }
 
 // OnEventStored is called after any event is persisted.
-// It finds matching webhooks and delivers the event asynchronously.
+// It queues the event for the matching webhooks and never blocks: when a queue
+// is full, the event is dropped for that webhook.
 func (m *Module) OnEventStored(ev event.Event) {
-	for _, wh := range m.webhooks {
-		if !matchEvent(wh.Event, ev.Type) {
+	if m.ctx.Err() != nil {
+		return
+	}
+	for _, q := range m.queues {
+		if !matchEvent(q.webhook.Event, ev.Type) {
 			continue
 		}
-		go m.deliver(wh, ev)
+		select {
+		case q.events <- ev:
+			// Not at the first free slot: a slow endpoint frees them all the
+			// time, and every next drop would warn again.
+			if len(q.events) <= queueSize/2 {
+				q.dropping.Store(false)
+			}
+		default:
+			m.recordDrop(ev.Type, q.webhook.URL)
+			if q.dropping.CompareAndSwap(false, true) {
+				slog.Warn("webhook queue is full, dropping events",
+					"url", q.webhook.URL, "event", ev.Type, "queue_size", queueSize)
+			}
+		}
+	}
+}
+
+// work delivers the queued events of one webhook until Stop.
+func (m *Module) work(q *queue) {
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case ev := <-q.events:
+			m.deliver(q.webhook, ev)
+		}
 	}
 }
 
@@ -111,14 +191,20 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 	for attempt := range maxAttempts {
 		if attempt > 0 {
 			// Exponential backoff: 5s, 10s.
-			delay := time.Duration(5<<uint(attempt-1)) * time.Second
-			time.Sleep(delay)
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-time.After(m.retryBaseDelay << (attempt - 1)):
+			}
 		}
 
 		lastErr = m.doRequest(wh, body)
 		if lastErr == nil {
 			m.recordMetric(ev.Type, wh.URL, true)
 			return
+		}
+		if m.ctx.Err() != nil {
+			return // cancelled by Stop, not a failure of the webhook
 		}
 
 		slog.Warn("webhook delivery failed",
@@ -135,7 +221,7 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 
 // doRequest performs a single HTTP POST to the webhook URL.
 func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, wh.URL, bytes.NewReader(body))
@@ -159,6 +245,8 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 		return fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
+	// Without reading the body the connection is closed instead of reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
 
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("server error: status %d", resp.StatusCode)
@@ -178,18 +266,29 @@ func (m *Module) recordMetric(eventType, url string, success bool) {
 	m.metrics.WebhooksSentTotal.WithLabelValues(eventType, url, s).Inc()
 }
 
-// newHTTPClient creates an HTTP client that verifies TLS certificates or skips
-// the verification.
-func newHTTPClient(verifySSL bool) *http.Client {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
+func (m *Module) recordDrop(eventType, url string) {
+	if m.metrics == nil {
+		return
 	}
+	m.metrics.WebhooksDroppedTotal.WithLabelValues(eventType, url).Inc()
+}
 
-	if !verifySSL {
-		client.Transport = &http.Transport{
+// newHTTPClient creates an HTTP client that verifies TLS certificates or skips
+// the verification. It keeps an idle connection for every worker; the default
+// of 2 per host would close most of them under load.
+func newHTTPClient(verifySSL bool) *http.Client {
+	var transport *http.Transport
+	if verifySSL {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	} else {
+		transport = &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		}
 	}
+	transport.MaxIdleConnsPerHost = workersPerWebhook
 
-	return client
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+	}
 }
