@@ -292,6 +292,8 @@ func TestExplain_Conversation(t *testing.T) {
 		_, th := call(t, mux, "GET", "/api/explain/event/ev-1", "")
 		return len(th["messages"].([]any)) == 3 // context, question, answer
 	})
+	// The answer is stored first, then broadcast.
+	waitFor(t, "the broadcasts", func() bool { return len(rec.messages()) >= 2 })
 	b := rec.messages()
 	if len(b) != 2 || b[0].channel != "events.project.default" || b[0].name != EventName || b[0].payload["key"] != "ev-1" ||
 		b[1].name != LegacyEventName || b[1].payload["event_uuid"] != "ev-1" {
