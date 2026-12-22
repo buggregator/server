@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -255,7 +256,18 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 	return nil
 }
 
-func (m *Module) recordMetric(eventType, url string, success bool) {
+// metricURL is the value of the "url" metric label: scheme and host only.
+// Webhook URLs often hold a secret in the user info, path or query, and
+// /metrics may be open to anyone.
+func metricURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "invalid"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (m *Module) recordMetric(eventType, webhookURL string, success bool) {
 	if m.metrics == nil {
 		return
 	}
@@ -263,14 +275,14 @@ func (m *Module) recordMetric(eventType, url string, success bool) {
 	if success {
 		s = "true"
 	}
-	m.metrics.WebhooksSentTotal.WithLabelValues(eventType, url, s).Inc()
+	m.metrics.WebhooksSentTotal.WithLabelValues(eventType, metricURL(webhookURL), s).Inc()
 }
 
-func (m *Module) recordDrop(eventType, url string) {
+func (m *Module) recordDrop(eventType, webhookURL string) {
 	if m.metrics == nil {
 		return
 	}
-	m.metrics.WebhooksDroppedTotal.WithLabelValues(eventType, url).Inc()
+	m.metrics.WebhooksDroppedTotal.WithLabelValues(eventType, metricURL(webhookURL)).Inc()
 }
 
 // newHTTPClient creates an HTTP client that verifies TLS certificates or skips

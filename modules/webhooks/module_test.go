@@ -426,6 +426,52 @@ func TestModule_OnEventStored_FullQueueDropsWithoutBlocking(t *testing.T) {
 	settle(t, func() bool { return healthy.Load() == 1 })
 }
 
+// Webhook URLs hold secrets (Slack: in the path) and /metrics may be open.
+func TestModule_MetricsHideWebhookSecrets(t *testing.T) {
+	tests := map[string]string{
+		"https://hooks.example.com/services/T0/B0/SECRET":  "https://hooks.example.com",
+		"http://example.com:8080/hook?token=SECRET#SECRET": "http://example.com:8080",
+		"https://user:SECRET@example.com/hook":             "https://example.com",
+		"https://example.com":                              "https://example.com",
+		"example.com/SECRET":                               "invalid",
+		"https://example.com/%zz/SECRET":                   "invalid",
+		"":                                                 "invalid",
+	}
+	for raw, want := range tests {
+		t.Run(raw, func(t *testing.T) {
+			dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "dropped"}, []string{"event", "url"})
+			sent := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sent"}, []string{"event", "url", "success"})
+			mod := New(nil, &metrics.Collector{WebhooksDroppedTotal: dropped, WebhooksSentTotal: sent})
+			t.Cleanup(mod.Stop)
+
+			mod.recordMetric("sentry", raw, true)
+			mod.recordMetric("sentry", raw, false)
+			mod.recordDrop("sentry", raw)
+
+			reg := prometheus.NewRegistry()
+			reg.MustRegister(dropped, sent)
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			series := 0
+			for _, f := range families {
+				for _, m := range f.GetMetric() {
+					series++
+					for _, l := range m.GetLabel() {
+						if l.GetName() == "url" && l.GetValue() != want {
+							t.Errorf("%s: url label = %q, want %q", f.GetName(), l.GetValue(), want)
+						}
+					}
+				}
+			}
+			if series != 3 {
+				t.Errorf("series = %d, want 3", series)
+			}
+		})
+	}
+}
+
 func TestModule_Stop(t *testing.T) {
 	stop := func(t *testing.T, mod *Module) {
 		t.Helper()
