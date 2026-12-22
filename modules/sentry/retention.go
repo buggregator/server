@@ -56,12 +56,53 @@ func deleteErrorEvents(ctx context.Context, db *sql.DB, uuids []string) error {
 // logs and metrics by received_at, transactions and spans by start_ts (or,
 // without one, by their trace's last_seen), and
 // structured errors whose card is already gone. Errors of a kept (pinned)
-// card stay. It implements module.AgePruner for retention.max_age.
+// card stay. It implements module.AgePruner for retention.
 func (m *Module) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) {
 	if m.db == nil {
 		return 0, nil
 	}
 	return pruneBefore(ctx, m.db, cutoff)
+}
+
+// OldestShare returns the time of the last row of the oldest share (0..1) of
+// the rows PruneBefore deletes, table by table: the earliest of them, zero when
+// there are none. Rows a card may keep (errors, feedback) are left out, so
+// PruneBefore just after the returned time always deletes something.
+func (m *Module) OldestShare(ctx context.Context, share float64) (time.Time, error) {
+	var oldest time.Time
+	if m.db == nil {
+		return oldest, nil
+	}
+	for _, src := range []struct{ col, from string }{
+		{"received_at", "sentry_logs"},
+		{"received_at", "sentry_metrics"},
+		{"start_ts", "sentry_transactions WHERE start_ts IS NOT NULL"},
+		{"start_ts", "sentry_spans WHERE start_ts IS NOT NULL"},
+		{"started_at", "cron_checkins"},
+		{"last_seen", `sentry_traces WHERE trace_id IN (SELECT trace_id FROM sentry_spans WHERE start_ts IS NULL
+			UNION SELECT trace_id FROM sentry_transactions WHERE start_ts IS NULL)`},
+	} {
+		var n int
+		if err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+src.from).Scan(&n); err != nil {
+			return oldest, err
+		}
+		if n == 0 {
+			continue
+		}
+		var unix sql.NullInt64
+		err := m.db.QueryRowContext(ctx, `SELECT CAST(strftime('%s', `+src.col+`) AS INTEGER) FROM `+src.from+
+			` ORDER BY `+src.col+` LIMIT 1 OFFSET ?`, int(float64(n-1)*share)).Scan(&unix)
+		if err == sql.ErrNoRows || (err == nil && !unix.Valid) {
+			continue
+		}
+		if err != nil {
+			return oldest, err
+		}
+		if t := time.Unix(unix.Int64, 0); oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	return oldest, nil
 }
 
 func pruneBefore(ctx context.Context, db *sql.DB, cutoff time.Time) (int, error) {

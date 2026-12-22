@@ -318,10 +318,12 @@ func (b BroadcastConfig) Secrets() map[string]string {
 }
 
 // RetentionConfig is the optional auto-cleanup. Pinned events are never
-// deleted and do not count towards max_events.
+// deleted and do not count towards max_events; their size counts towards
+// max_size_mb.
 type RetentionConfig struct {
-	MaxAge    string `yaml:"max_age"`    // delete events older than this: "30m", "24h", "7d"; empty or 0 = keep
-	MaxEvents int    `yaml:"max_events"` // keep at most this many events in total, newest first; 0 = no cap
+	MaxAge    string `yaml:"max_age"`     // delete events older than this: "30m", "24h", "7d"; empty or 0 = keep
+	MaxEvents int    `yaml:"max_events"`  // keep at most this many events in total, newest first; 0 = no cap
+	MaxSizeMB int    `yaml:"max_size_mb"` // over this size (database and attachments) delete the oldest data; 0 = no limit
 
 	MaxAgeDur time.Duration `yaml:"-"` // parsed MaxAge, 0 = off
 }
@@ -538,9 +540,10 @@ func LoadConfig() Config {
 	var uiDefaultLimit, uiMaxLimit string
 	flag.StringVar(&uiDefaultLimit, "ui-default-limit", "", "Events per list without a limit param (0 = unlimited)")
 	flag.StringVar(&uiMaxLimit, "ui-max-limit", "", "Ceiling for an explicit list limit (0 = no ceiling)")
-	var retentionMaxEvents string
+	var retentionMaxEvents, retentionMaxSizeMB string
 	flag.StringVar(&cfg.Retention.MaxAge, "retention-max-age", "", "Delete events older than this (30m, 24h, 7d); empty = keep")
 	flag.StringVar(&retentionMaxEvents, "retention-max-events", "", "Keep at most this many events (0 = no cap)")
+	flag.StringVar(&retentionMaxSizeMB, "retention-max-size-mb", "", "Delete the oldest data when the database and attachments take more than this many MB (0 = no limit)")
 	flag.StringVar(&cfg.Update.SelfUpdate, "update-self", "", "Update from the UI: auto (default), on, off")
 	flag.StringVar(&cfg.Sentry.SourceFetch, "sentry-source-fetch", "", "Fetch JS frame sources from: private (default), any, off")
 	flag.StringVar(&cfg.MocksOpenAPIFetch, "mocks-openapi-fetch", "", "Import OpenAPI specs by URL from: any (default), public, off")
@@ -662,18 +665,8 @@ func LoadConfig() Config {
 
 	cfg.Retention.MaxAge = coalesce(cfg.Retention.MaxAge, os.Getenv("RETENTION_MAX_AGE"), fileCfg.Retention.MaxAge)
 	cfg.Retention.MaxAgeDur = parseRetentionAge(cfg.Retention.MaxAge)
-	cfg.Retention.MaxEvents = fileCfg.Retention.MaxEvents
-	if v := coalesce(retentionMaxEvents, os.Getenv("RETENTION_MAX_EVENTS")); v != "" {
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil || n < 0 {
-			slog.Warn("retention.max_events is not a whole number, no cap", "value", v)
-			n = 0
-		}
-		cfg.Retention.MaxEvents = n
-	}
-	if cfg.Retention.MaxEvents < 0 {
-		cfg.Retention.MaxEvents = 0
-	}
+	cfg.Retention.MaxEvents = retentionCap("max_events", coalesce(retentionMaxEvents, os.Getenv("RETENTION_MAX_EVENTS")), fileCfg.Retention.MaxEvents)
+	cfg.Retention.MaxSizeMB = retentionCap("max_size_mb", coalesce(retentionMaxSizeMB, os.Getenv("RETENTION_MAX_SIZE_MB")), fileCfg.Retention.MaxSizeMB)
 	cfg.SMTPRelay = smtpRelayConfig(fileCfg.SMTPRelay)
 	cfg.Broadcast = broadcastConfig(fileCfg.Broadcast)
 	cfg.Sentry.SourceFetch = sourceFetchMode(coalesce(cfg.Sentry.SourceFetch, os.Getenv("SENTRY_SOURCE_FETCH"), fileCfg.Sentry.SourceFetch, "private"))
@@ -713,6 +706,21 @@ func LoadConfig() Config {
 	cfg.ProxyAddr = cfg.TCP.Proxy.Addr
 
 	return cfg
+}
+
+// retentionCap reads retention.max_events and max_size_mb: v (flag or env)
+// over the config file's value. Zero, a negative or a bad value is no cap (a
+// bad one with a warning).
+func retentionCap(name, v string, file int) int {
+	if v == "" {
+		return max(file, 0)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		slog.Warn("retention."+name+" is not a whole number, no cap", "value", v)
+		return 0
+	}
+	return n
 }
 
 // parseRetentionAge reads retention.max_age: a Go duration or whole days

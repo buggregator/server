@@ -183,7 +183,7 @@ func (a *App) Run() {
 	}, a.cfg.Version)
 
 	// Optional auto-cleanup; off unless retention is configured.
-	policy := retention.Policy{MaxAge: a.cfg.Retention.MaxAgeDur, MaxEvents: a.cfg.Retention.MaxEvents}
+	policy := retention.Policy{MaxAge: a.cfg.Retention.MaxAgeDur, MaxEvents: a.cfg.Retention.MaxEvents, MaxBytes: int64(a.cfg.Retention.MaxSizeMB) << 20}
 	if policy.On() {
 		var pruners []retention.Pruner
 		for _, p := range a.registry.AgePruners() {

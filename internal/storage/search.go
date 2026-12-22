@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -90,4 +91,50 @@ func searchCondition(col, search string) (string, []any, bool) {
 
 func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// One step of CompactSearch merges at most this many pages and is followed by
+// a pause, so ingestion and the UI wait for the database only shortly. That
+// matters most in memory, where everything shares one connection.
+const (
+	searchMergePages = 500
+	searchMergePause = 5 * time.Millisecond
+)
+
+// CompactSearch drops what deleted events left in the full-text index: FTS5
+// only marks their entries as deleted, and the space comes back when the
+// index is merged. An index that is already merged costs nothing.
+func CompactSearch(ctx context.Context, db *sql.DB) error {
+	// A negative count starts merging the whole index into one segment, a
+	// positive one goes on.
+	for pages := -searchMergePages; ; pages = searchMergePages {
+		more, err := mergeSearch(ctx, db, pages)
+		if err != nil || !more {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(searchMergePause):
+		}
+	}
+}
+
+// mergeSearch runs one merge step and reports whether there is more to do:
+// fewer than two changes mean there is not. It gives its connection back.
+func mergeSearch(ctx context.Context, db *sql.DB, pages int) (more bool, err error) {
+	conn, err := db.Conn(ctx) // total_changes() counts per connection
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	var before, after int64
+	if err := conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
+		return false, err
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO event_search (event_search, rank) VALUES ('merge', ?)`, pages); err != nil {
+		return false, err
+	}
+	err = conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after)
+	return after-before >= 2, err
 }

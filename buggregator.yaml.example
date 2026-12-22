@@ -33,11 +33,22 @@ storage:
   path: ${STORAGE_PATH:./storage}       # Directory for filesystem mode
 
 # Retention: delete old events in the background (every minute). Unset keeps
-# everything. Pinned events are never deleted and do not count towards
-# max_events. Attachments are deleted with their events.
+# everything, also with the default in-memory database: its memory then grows
+# with every event until a restart, so set a limit on a server that runs for
+# long. Pinned events are never deleted and do not count towards max_events.
+# Attachments are deleted with their events.
+#
+# max_size_mb covers the database and the attachments, pinned events included.
+# Over it the oldest events, logs, metrics and traces are deleted down to 90%.
+# It is not the memory of the whole process: leave room for the server itself.
+# A database file then shrinks on disk too; one made without this option is
+# rebuilt once for that, which needs free disk space for a copy and pauses
+# ingestion while it runs. When pinned events alone are over the limit, every
+# other event is deleted within a minute: unpin some or raise it.
 retention:
   max_age: ${RETENTION_MAX_AGE:}          # e.g. "24h", "7d"; empty or 0 = keep
   max_events: ${RETENTION_MAX_EVENTS:0}   # keep at most this many events in total; 0 = no cap
+  max_size_mb: ${RETENTION_MAX_SIZE_MB:0} # e.g. 512; 0 = no limit
 
 # Sentry: JS stack frames carry only a URL; the server fetches that file to show
 # the code. Ingestion is open even with auth, so by default only loopback and

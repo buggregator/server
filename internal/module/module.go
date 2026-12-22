@@ -79,10 +79,13 @@ type EventReplaceListener interface {
 }
 
 // AgePruner is an optional Module add-on for modules that keep rows with no
-// event card (Sentry logs, metrics, traces). Retention with max_age calls it
-// to delete those rows older than cutoff; it returns how many it deleted.
+// event card (Sentry logs, metrics, traces). Retention with max_age or
+// max_size_mb calls PruneBefore to delete those rows older than cutoff; it
+// returns how many it deleted. OldestShare returns the time of the last row of
+// the oldest share (0..1) of those rows, zero when there are none.
 type AgePruner interface {
 	PruneBefore(ctx context.Context, cutoff time.Time) (int, error)
+	OldestShare(ctx context.Context, share float64) (time.Time, error)
 }
 
 // BaseModule provides no-op defaults for optional Module methods.
