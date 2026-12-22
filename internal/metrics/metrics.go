@@ -32,7 +32,8 @@ type Collector struct {
 	HTTPRequestDuration *prometheus.HistogramVec
 
 	// Webhooks.
-	WebhooksSentTotal *prometheus.CounterVec
+	WebhooksSentTotal    *prometheus.CounterVec
+	WebhooksDroppedTotal *prometheus.CounterVec
 }
 
 // NewCollector creates and registers all Prometheus metrics.
@@ -125,5 +126,11 @@ func NewCollector() *Collector {
 			Name:      "webhooks_sent_total",
 			Help:      "Total number of webhooks sent.",
 		}, []string{"event", "url", "success"}),
+
+		WebhooksDroppedTotal: promauto.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "webhooks_dropped_total",
+			Help:      "Total number of webhook deliveries dropped because the queue was full.",
+		}, []string{"event", "url"}),
 	}
 }

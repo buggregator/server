@@ -254,7 +254,9 @@ func run() {
 				Retry:     retry,
 			}
 		}
-		registry.Register(webhooks.New(whConfigs, collector))
+		webhooksMod := webhooks.New(whConfigs, collector)
+		defer webhooksMod.Stop()
+		registry.Register(webhooksMod)
 		slog.Info("webhooks registered", "count", len(whConfigs))
 	}
 
