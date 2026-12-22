@@ -63,7 +63,10 @@ func main() {
 	logOut := selfupdate.Boot(version)
 	slog.SetDefault(slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	run()
+	// Exit only here, after run's defers: os.Exit skips them.
+	if !run() {
+		selfupdate.Exit(1)
+	}
 
 	// A self-update swapped the binary: everything above is closed, run the
 	// new one in place of this process.
@@ -73,8 +76,9 @@ func main() {
 }
 
 // run starts the server and returns on shutdown; its defers close the
-// database and helpers before a self-update re-exec.
-func run() {
+// database and helpers before a self-update re-exec or an exit. False: the
+// server could not start, the reason is logged.
+func run() bool {
 
 	cfg := app.LoadConfig()
 	cfg.Version = version
@@ -86,7 +90,7 @@ func run() {
 	db, err := storage.OpenPooled(cfg.DatabaseDSN, cfg.Database.MaxOpenConns)
 	if err != nil {
 		slog.Error("failed to open database", "err", err)
-		selfupdate.Exit(1)
+		return false
 	}
 	defer db.Close()
 
@@ -135,7 +139,7 @@ func run() {
 		} else {
 			if err := vardumperMod.StartPHP(); err != nil {
 				slog.Error("failed to start VarDumper PHP parser", "err", err)
-				selfupdate.Exit(1)
+				return false
 			}
 			defer vardumperMod.StopPHP()
 		}
@@ -288,7 +292,7 @@ func run() {
 	})
 
 	application := app.New(cfg, db, registry, hub, store, attachments, collector)
-	application.Run()
+	return application.Run()
 }
 
 // openAPIMockRules reads the specs of the mocks_openapi section. A spec that
