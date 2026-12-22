@@ -1,15 +1,18 @@
 package webhooks
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -469,6 +472,43 @@ func TestModule_MetricsHideWebhookSecrets(t *testing.T) {
 				t.Errorf("series = %d, want 3", series)
 			}
 		})
+	}
+}
+
+func TestModule_LogsHideWebhookSecrets(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	ev := event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)}
+	mod := newTestModule(t, nil)
+	for _, base := range []string{failing.URL, closed.URL, "https://example.com/%zz"} {
+		logs.Reset()
+		mod.deliver(WebhookConfig{URL: base + "/SECRET?token=SECRET"}, ev)
+		for _, msg := range []string{"webhook delivery failed", "webhook delivery exhausted all retries"} {
+			if !strings.Contains(logs.String(), msg) {
+				t.Errorf("%s: no log line %q", base, msg)
+			}
+		}
+		if strings.Contains(logs.String(), "SECRET") {
+			t.Errorf("%s: secret in the log: %s", base, logs.String())
+		}
+	}
+
+	// A queue without workers or room: the event is dropped.
+	logs.Reset()
+	mod.queues = []*queue{{webhook: WebhookConfig{Event: "*", URL: failing.URL + "/SECRET"}, events: make(chan event.Event)}}
+	mod.OnEventStored(ev)
+	if got := logs.String(); !strings.Contains(got, "webhook queue is full") || strings.Contains(got, "SECRET") {
+		t.Errorf("queue overflow log: %s", got)
 	}
 }
 

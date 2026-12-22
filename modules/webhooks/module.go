@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -131,7 +132,7 @@ func (m *Module) OnEventStored(ev event.Event) {
 			m.recordDrop(ev.Type, q.webhook.URL)
 			if q.dropping.CompareAndSwap(false, true) {
 				slog.Warn("webhook queue is full, dropping events",
-					"url", q.webhook.URL, "event", ev.Type, "queue_size", queueSize)
+					"url", safeURL(q.webhook.URL), "event", ev.Type, "queue_size", queueSize)
 			}
 		}
 	}
@@ -209,14 +210,14 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 		}
 
 		slog.Warn("webhook delivery failed",
-			"url", wh.URL, "event", ev.Type, "attempt", attempt+1,
+			"url", safeURL(wh.URL), "event", ev.Type, "attempt", attempt+1,
 			"max_attempts", maxAttempts, "err", lastErr,
 		)
 	}
 
 	m.recordMetric(ev.Type, wh.URL, false)
 	slog.Error("webhook delivery exhausted all retries",
-		"url", wh.URL, "event", ev.Type, "err", lastErr,
+		"url", safeURL(wh.URL), "event", ev.Type, "err", lastErr,
 	)
 }
 
@@ -227,7 +228,8 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, wh.URL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		// Only a bad URL gets here, and the error quotes it.
+		return errors.New("create request: invalid webhook URL")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -243,6 +245,11 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		// url.Error puts the full URL in its text.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -256,10 +263,10 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 	return nil
 }
 
-// metricURL is the value of the "url" metric label: scheme and host only.
-// Webhook URLs often hold a secret in the user info, path or query, and
-// /metrics may be open to anyone.
-func metricURL(raw string) string {
+// safeURL is how a webhook URL appears in metrics and logs: scheme and host
+// only. Webhook URLs often hold a secret in the user info, path or query;
+// /metrics may be open to anyone, and logs get shipped and shared.
+func safeURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "invalid"
@@ -275,14 +282,14 @@ func (m *Module) recordMetric(eventType, webhookURL string, success bool) {
 	if success {
 		s = "true"
 	}
-	m.metrics.WebhooksSentTotal.WithLabelValues(eventType, metricURL(webhookURL), s).Inc()
+	m.metrics.WebhooksSentTotal.WithLabelValues(eventType, safeURL(webhookURL), s).Inc()
 }
 
 func (m *Module) recordDrop(eventType, webhookURL string) {
 	if m.metrics == nil {
 		return
 	}
-	m.metrics.WebhooksDroppedTotal.WithLabelValues(eventType, metricURL(webhookURL)).Inc()
+	m.metrics.WebhooksDroppedTotal.WithLabelValues(eventType, safeURL(webhookURL)).Inc()
 }
 
 // newHTTPClient creates an HTTP client that verifies TLS certificates or skips
