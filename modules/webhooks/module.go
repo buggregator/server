@@ -30,7 +30,11 @@ type Module struct {
 	module.BaseModule
 	webhooks []WebhookConfig
 	metrics  *metrics.Collector
-	client   *http.Client
+
+	// One client per TLS setting, so a webhook without certificate
+	// verification does not turn it off for the others.
+	strictClient   *http.Client
+	insecureClient *http.Client
 }
 
 // New creates a new webhooks module with the given webhook configurations.
@@ -43,9 +47,10 @@ func New(webhooks []WebhookConfig, m *metrics.Collector) *Module {
 	}
 
 	return &Module{
-		webhooks: webhooks,
-		metrics:  m,
-		client:   newHTTPClient(webhooks),
+		webhooks:       webhooks,
+		metrics:        m,
+		strictClient:   newHTTPClient(true),
+		insecureClient: newHTTPClient(false),
 	}
 }
 
@@ -144,7 +149,12 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 		req.Header.Set(k, v)
 	}
 
-	resp, err := m.client.Do(req)
+	client := m.insecureClient
+	if wh.VerifySSL {
+		client = m.strictClient
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("send request: %w", err)
 	}
@@ -168,22 +178,14 @@ func (m *Module) recordMetric(eventType, url string, success bool) {
 	m.metrics.WebhooksSentTotal.WithLabelValues(eventType, url, s).Inc()
 }
 
-// newHTTPClient creates an HTTP client. If any webhook disables SSL verification,
-// a custom transport is used.
-func newHTTPClient(webhooks []WebhookConfig) *http.Client {
-	skipVerify := false
-	for _, wh := range webhooks {
-		if !wh.VerifySSL {
-			skipVerify = true
-			break
-		}
-	}
-
+// newHTTPClient creates an HTTP client that verifies TLS certificates or skips
+// the verification.
+func newHTTPClient(verifySSL bool) *http.Client {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
 
-	if skipVerify {
+	if !verifySSL {
 		client.Transport = &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		}
