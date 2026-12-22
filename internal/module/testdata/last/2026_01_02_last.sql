@@ -1,0 +1,1 @@
+CREATE TABLE last (id INTEGER);

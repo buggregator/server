@@ -282,7 +282,7 @@ func newHTTPClient(verifySSL bool) *http.Client {
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 	} else {
 		transport = &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: the webhook sets verify_ssl: false
 		}
 	}
 	transport.MaxIdleConnsPerHost = workersPerWebhook

@@ -235,7 +235,7 @@ func (c *cronHTTP) ping(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Check-In-Id", id)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	io.WriteString(w, "OK\n")
+	_, _ = io.WriteString(w, "OK\n")
 }
 
 // record stores the check-in and answers the errors. lenient drops a config

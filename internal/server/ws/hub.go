@@ -242,7 +242,7 @@ func (h *Hub) handleClientMessage(c *client, data []byte) {
 		}
 		reply := h.processCommand(c, cmd)
 		replyBytes, _ := json.Marshal(reply)
-		c.conn.Write(c.ctx, websocket.MessageText, replyBytes)
+		_ = c.conn.Write(c.ctx, websocket.MessageText, replyBytes)
 	}
 }
 
@@ -275,7 +275,7 @@ func (h *Hub) connectClient(c *client, id uint32, token string) bool {
 	for ch := range reply.Connect.Subs {
 		c.subs[ch] = true
 	}
-	c.conn.Write(c.ctx, websocket.MessageText, replyBytes)
+	_ = c.conn.Write(c.ctx, websocket.MessageText, replyBytes)
 	c.connected = true
 	c.token = token
 	if !expires.IsZero() {
@@ -322,7 +322,7 @@ func (h *Hub) refuseConnect(c *client, id uint32) bool {
 		Error: &centrifugoError{Code: 109, Message: "unauthorized"},
 	})
 	c.mu.Lock()
-	c.conn.Write(c.ctx, websocket.MessageText, reply)
+	_ = c.conn.Write(c.ctx, websocket.MessageText, reply)
 	c.mu.Unlock()
 	c.conn.Close(websocket.StatusPolicyViolation, "unauthorized")
 	return false

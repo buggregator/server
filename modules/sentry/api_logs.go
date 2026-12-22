@@ -64,7 +64,7 @@ func handleLogsList(db *sql.DB) http.HandlerFunc {
 		countQuery += where
 
 		var total int
-		db.QueryRow(countQuery, args...).Scan(&total)
+		scanCount(db.QueryRow(countQuery, args...), &total)
 
 		queryArgs := append(args, limit, offset)
 		rows, err := db.Query(query, queryArgs...)
@@ -93,7 +93,7 @@ func handleLogsList(db *sql.DB) http.HandlerFunc {
 
 			var attrs any
 			if attrsStr.Valid {
-				json.Unmarshal([]byte(attrsStr.String), &attrs)
+				_ = json.Unmarshal([]byte(attrsStr.String), &attrs)
 			}
 
 			data = append(data, map[string]any{

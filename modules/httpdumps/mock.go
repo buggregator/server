@@ -289,11 +289,11 @@ func (s *mockStore) reload() error {
 		}
 		r.Enabled = enabled == 1
 		r.Template = tmpl == 1
-		json.Unmarshal([]byte(headers), &r.Headers)
+		_ = json.Unmarshal([]byte(headers), &r.Headers)
 		if r.Headers == nil {
 			r.Headers = map[string]string{}
 		}
-		json.Unmarshal([]byte(conditions), &r.Conditions)
+		_ = json.Unmarshal([]byte(conditions), &r.Conditions)
 		if r.Conditions == nil {
 			r.Conditions = []MockCondition{}
 		}
@@ -431,7 +431,9 @@ func (s *mockStore) create(r MockRule, source string) (MockRule, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return MockRule{}, ValidationError{"project": fmt.Sprintf("at most %d rules per project; delete unused ones first", MaxMockRulesPerProject)}
 	}
-	s.db.QueryRow(`SELECT position FROM mock_rules WHERE id = ?`, r.ID).Scan(&r.Position)
+	if err := s.db.QueryRow(`SELECT position FROM mock_rules WHERE id = ?`, r.ID).Scan(&r.Position); err != nil {
+		return MockRule{}, err
+	}
 	s.refresh()
 	return r, nil
 }

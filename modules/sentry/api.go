@@ -3,6 +3,7 @@ package sentry
 import (
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -351,4 +352,13 @@ func scanNullInt(ni sql.NullInt64) *int {
 		return &v
 	}
 	return nil
+}
+
+// scanCount reads the one row of a count or other aggregate into dest. A
+// failure is logged and leaves dest as it was: a missing total must not hide
+// the list it belongs to.
+func scanCount(row *sql.Row, dest ...any) {
+	if err := row.Scan(dest...); err != nil {
+		slog.Error("sentry: count failed", "err", err)
+	}
 }

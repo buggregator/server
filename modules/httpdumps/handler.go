@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,7 +69,9 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 
 	if strings.Contains(ct, "multipart/form-data") {
 		// Parse multipart — extract files and form fields.
-		r.ParseMultipartForm(10 << 20) // 10MB max
+		if err := r.ParseMultipartForm(10 << 20); err != nil { // 10MB max
+			slog.Debug("http-dump: multipart body not parsed", "err", err)
+		}
 		if r.MultipartForm != nil {
 			// Form values → post.
 			for k, v := range r.MultipartForm.Value {
@@ -102,13 +105,17 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 					}
 
 					if h.attachments != nil {
-						h.attachments.Store(path, content)
+						if err := h.attachments.Store(path, content); err != nil {
+							slog.Error("http-dump: failed to store attachment", "err", err)
+						}
 					}
 					if h.db != nil {
-						h.db.Exec(
+						if _, err := h.db.Exec(
 							`INSERT INTO http_dump_attachments (uuid, event_uuid, name, path, size, mime) VALUES (?, ?, ?, ?, ?, ?)`,
 							attUUID, eventUUID, fh.Filename, path, len(content), mime,
-						)
+						); err != nil {
+							slog.Error("http-dump: failed to store attachment row", "err", err)
+						}
 					}
 
 					files = append(files, map[string]any{

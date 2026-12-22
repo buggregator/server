@@ -82,6 +82,8 @@ func TestAssist_EventThread(t *testing.T) {
 	if last := th["messages"].([]any)[1].(map[string]any); last["text"] != "The payment gateway refused order 15." || last["from"] != "agent" {
 		t.Errorf("thread: %v", th)
 	}
+	// The answer is stored first, then broadcast.
+	waitFor(t, "the broadcasts", func() bool { return len(rec.messages()) >= 2 })
 	b := rec.messages()
 	if len(b) != 2 || b[0].channel != "events.project.shop" || b[0].name != EventName || b[0].payload["thread_id"] != float64(id) || b[0].payload["kind"] != "event" {
 		t.Fatalf("broadcasts: %+v", b)

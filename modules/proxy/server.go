@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -120,7 +119,9 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	hostname, _, _ := net.SplitHostPort(host)
 
 	// Respond 200 to establish the tunnel.
-	conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		return
+	}
 
 	// Get or create a TLS certificate for this host.
 	cert, err := s.certForHost(hostname)
@@ -306,13 +307,4 @@ func removeHopHeaders(h http.Header) {
 	for _, hdr := range hopHeaders {
 		h.Del(hdr)
 	}
-}
-
-// parseRequestURI extracts the path from an absolute proxy URI.
-func parseRequestURI(rawURI string) string {
-	u, err := url.Parse(rawURI)
-	if err != nil {
-		return rawURI
-	}
-	return u.Path
 }

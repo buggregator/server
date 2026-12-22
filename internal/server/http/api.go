@@ -303,7 +303,10 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 		var projects []map[string]any
 		for rows.Next() {
 			var key, name string
-			rows.Scan(&key, &name)
+			if err := rows.Scan(&key, &name); err != nil {
+				writeError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			projects = append(projects, map[string]any{
 				"key":        key,
 				"name":       name,

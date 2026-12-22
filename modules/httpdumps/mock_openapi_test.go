@@ -444,7 +444,7 @@ func TestOpenAPI_WideSchemaBounded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if d > 2*time.Second || after.TotalAlloc-before.TotalAlloc > 200<<20 {
+		if d > slowdown*2*time.Second || after.TotalAlloc-before.TotalAlloc > moreAlloc*200<<20 {
 			t.Errorf("%s: %v, %d MB allocated", name, d, (after.TotalAlloc-before.TotalAlloc)>>20)
 		}
 		if len(res.Rules) == 1 {
@@ -536,7 +536,7 @@ func TestOpenAPI_ImportBudget(t *testing.T) {
 			kept += len(r.Body)
 		}
 		t.Logf("%s: %v, %d MB allocated, %d rules, %d MB of bodies, %d skipped", name, d, alloc, len(res.Rules), kept>>20, len(res.Skipped))
-		if d > 3*time.Second || alloc > 512 || kept > maxImportBytes+MaxMockBody || len(res.Rules) > MaxMockRulesPerProject {
+		if d > slowdown*3*time.Second || alloc > moreAlloc*512 || kept > maxImportBytes+MaxMockBody || len(res.Rules) > MaxMockRulesPerProject {
 			t.Errorf("%s: not bounded", name)
 		}
 		if len(res.Rules)+len(res.Skipped) != 2000 {

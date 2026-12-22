@@ -228,7 +228,8 @@ func (a *App) Run() {
 			metricsMux.Handle("GET /metrics", promhttp.Handler())
 			go func() {
 				slog.Info("metrics server started", "addr", a.cfg.Metrics.Addr)
-				if err := http.ListenAndServe(a.cfg.Metrics.Addr, metricsMux); err != nil {
+				metricsSrv := &http.Server{Addr: a.cfg.Metrics.Addr, Handler: metricsMux, ReadHeaderTimeout: readHeaderTimeout}
+				if err := metricsSrv.ListenAndServe(); err != nil {
 					slog.Error("metrics server error", "err", err)
 				}
 			}()
@@ -338,7 +339,7 @@ func (a *App) Run() {
 		handler = metrics.HTTPMiddleware(handler, a.metrics)
 	}
 
-	srv := &http.Server{Addr: a.cfg.HTTPAddr, Handler: handler}
+	srv := &http.Server{Addr: a.cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	go func() {
 		slog.Info("HTTP server started", "addr", a.cfg.HTTPAddr)
 		if err := srv.Serve(httpLn); err != http.ErrServerClosed {
@@ -378,6 +379,10 @@ func (a *App) wireEventService() (event.Store, *httpserver.EventService) {
 	return store, es
 }
 
+// readHeaderTimeout bounds how long a client may take to send its request
+// headers, so slow ones cannot hold connections open.
+const readHeaderTimeout = 10 * time.Second
+
 // projectKeys are the project keys for the WebSocket channels.
 func (a *App) projectKeys() []string {
 	rows, err := a.db.Query(`SELECT key FROM projects`)
@@ -388,7 +393,10 @@ func (a *App) projectKeys() []string {
 	var keys []string
 	for rows.Next() {
 		var key string
-		rows.Scan(&key)
+		if err := rows.Scan(&key); err != nil {
+			slog.Error("failed to read a project key", "err", err)
+			continue
+		}
 		keys = append(keys, key)
 	}
 	if len(keys) == 0 {

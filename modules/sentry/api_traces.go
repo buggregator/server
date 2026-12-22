@@ -119,7 +119,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	if len(conditions) > 1 {
 		countWhere = " WHERE " + strings.Join(conditions[1:], " AND ")
 	}
-	db.QueryRow(`SELECT COUNT(DISTINCT t.trace_id) FROM sentry_transactions t`+countWhere, args[len(rootArgs):]...).Scan(&total)
+	scanCount(db.QueryRow(`SELECT COUNT(DISTINCT t.trace_id) FROM sentry_transactions t`+countWhere, args[len(rootArgs):]...), &total)
 
 	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := db.Query(
@@ -208,10 +208,10 @@ func loadTraceExtent(db *sql.DB, traceID, projectClause string, projectArgs []an
 	const bounds = `julianday(start_ts) AS s,
 		COALESCE(julianday(end_ts), julianday(start_ts) + COALESCE(duration_ms, 0) / 86400000.0) AS e`
 	args := append(append(append([]any{traceID}, projectArgs...), traceID), projectArgs...)
-	db.QueryRow(`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MIN(s)), CAST(ROUND((MAX(e) - MIN(s)) * 86400000) AS INTEGER)
+	scanCount(db.QueryRow(`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MIN(s)), CAST(ROUND((MAX(e) - MIN(s)) * 86400000) AS INTEGER)
 		FROM (SELECT `+bounds+` FROM sentry_transactions WHERE trace_id = ?`+projectClause+`
 			UNION ALL SELECT `+bounds+` FROM sentry_spans WHERE trace_id = ?`+projectClause+`)
-		WHERE s IS NOT NULL`, args...).Scan(&ext.start, &ext.durationMS)
+		WHERE s IS NOT NULL`, args...), &ext.start, &ext.durationMS)
 	if ext.durationMS.Valid && ext.durationMS.Int64 < 0 {
 		ext.durationMS.Int64 = 0
 	}
@@ -259,7 +259,7 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 	// The transaction's profile, only while its profiler event is there; a
 	// failed lookup leaves it out, never the trace.
 	var profileUUID sql.NullString
-	db.QueryRow(`SELECT e.uuid FROM sentry_transactions t JOIN events e ON e.uuid = t.profile_uuid WHERE t.id = ?`, txnID).Scan(&profileUUID)
+	_ = db.QueryRow(`SELECT e.uuid FROM sentry_transactions t JOIN events e ON e.uuid = t.profile_uuid WHERE t.id = ?`, txnID).Scan(&profileUUID)
 
 	// Load all spans.
 	spans, rootSpanID := loadAllSpans(db, traceID, txnID, startTS, pc, pa)

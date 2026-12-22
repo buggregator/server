@@ -78,14 +78,14 @@ func countTrace(db *sql.DB, traceID, projectClause string, projectArgs []any) tr
 
 	var s traceSummary
 	var spanRows, txns, failedRows, failedTxns int
-	db.QueryRow(`SELECT
+	scanCount(db.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM sentry_spans WHERE trace_id = ?`+projectClause+`),
 		(SELECT COUNT(*) `+txnOnly+`),
 		(SELECT COUNT(*) FROM sentry_spans WHERE trace_id = ?`+projectClause+` AND is_error <> 0),
 		(SELECT COUNT(*) `+txnOnly+` AND t.status IN `+errorStatusSQL+`),
 		(SELECT COUNT(*) FROM sentry_error_events WHERE trace_id = ?`+projectClause+`),
 		(SELECT COUNT(*) FROM sentry_logs WHERE trace_id = ?`+projectClause+` AND level IN `+errorLogLevelsSQL+`)`,
-		args...).Scan(&spanRows, &txns, &failedRows, &failedTxns, &s.Exceptions, &s.ErrorLogs)
+		args...), &spanRows, &txns, &failedRows, &failedTxns, &s.Exceptions, &s.ErrorLogs)
 	s.SpanCount = spanRows + txns
 	s.FailedSpans = failedRows + failedTxns
 	return s
