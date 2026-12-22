@@ -282,3 +282,50 @@ func TestMCP_SentryEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// TestMCP_UnknownEvent: the store answers (nil, nil) for an unknown uuid; the
+// tools must turn that into an error, not a panic or the text "null".
+func TestMCP_UnknownEvent(t *testing.T) {
+	db, store, _ := setupDB(t)
+	session := connectMCP(t, db, store)
+
+	const uuid = "00000000-0000-4000-8000-000000000000"
+	for _, tool := range []string{"event_get", "sentry_event", "vardump_get"} {
+		t.Run(tool, func(t *testing.T) {
+			result, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+				Name:      tool,
+				Arguments: map[string]any{"uuid": uuid},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := result.Content[0].(*sdkmcp.TextContent).Text
+			if want := "event not found: " + uuid; !result.IsError || text != want {
+				t.Errorf("IsError = %v, text = %q; want an error %q", result.IsError, text, want)
+			}
+		})
+	}
+}
+
+// TestMCP_StoreFailure: a store failure is reported as such, not as a missing event.
+func TestMCP_StoreFailure(t *testing.T) {
+	db, store, _ := setupDB(t)
+	session := connectMCP(t, db, store)
+	db.Close()
+
+	for _, tool := range []string{"event_get", "sentry_event", "vardump_get"} {
+		t.Run(tool, func(t *testing.T) {
+			result, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+				Name:      tool,
+				Arguments: map[string]any{"uuid": "some-uuid"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := result.Content[0].(*sdkmcp.TextContent).Text
+			if !result.IsError || !strings.HasPrefix(text, "failed to load event some-uuid: ") {
+				t.Errorf("IsError = %v, text = %q; want a load failure", result.IsError, text)
+			}
+		})
+	}
+}

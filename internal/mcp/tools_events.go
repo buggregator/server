@@ -159,9 +159,9 @@ func registerEventTools(server *sdkmcp.Server, store event.Store) {
 		Name:        "event_get",
 		Description: "Get a complete event by UUID, including the full payload. Use events_list first to find event UUIDs.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, input eventGetInput) (*sdkmcp.CallToolResult, any, error) {
-		ev, err := store.FindByUUID(ctx, input.UUID)
+		ev, err := findEvent(ctx, store, input.UUID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("event not found: %s", input.UUID)
+			return nil, nil, err
 		}
 
 		data, _ := json.MarshalIndent(ev, "", "  ")
@@ -181,4 +181,17 @@ func registerEventTools(server *sdkmcp.Server, store event.Store) {
 			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: fmt.Sprintf("Event %s deleted", input.UUID)}},
 		}, nil, nil
 	})
+}
+
+// findEvent loads an event by uuid. The store answers (nil, nil) for an unknown
+// uuid; here that is an error, so a tool never works with a nil event.
+func findEvent(ctx context.Context, store event.Store, uuid string) (*event.Event, error) {
+	ev, err := store.FindByUUID(ctx, uuid)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load event %s: %w", uuid, err)
+	}
+	if ev == nil {
+		return nil, fmt.Errorf("event not found: %s", uuid)
+	}
+	return ev, nil
 }

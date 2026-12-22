@@ -22,9 +22,9 @@ func registerVarDumpTools(server *sdkmcp.Server, store event.Store) {
 		Name:        "vardump_get",
 		Description: "Get a var-dump value with HTML stripped for clean AI consumption. Returns the variable type, label, and plain text representation of the dumped value.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, input vardumpGetInput) (*sdkmcp.CallToolResult, any, error) {
-		ev, err := store.FindByUUID(ctx, input.UUID)
+		ev, err := findEvent(ctx, store, input.UUID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("event not found: %s", input.UUID)
+			return nil, nil, err
 		}
 
 		if ev.Type != "var-dump" {
