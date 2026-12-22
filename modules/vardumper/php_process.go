@@ -297,7 +297,7 @@ func writeParser(w io.Writer, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(w, zr); err != nil {
+	if _, err := io.Copy(w, zr); err != nil { //nolint:gosec // G110: our own embedded file
 		return err
 	}
 	return zr.Close()

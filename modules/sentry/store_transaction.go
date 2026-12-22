@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 )
@@ -428,11 +427,4 @@ func computeDurationMS(start, end json.Number) *int {
 		ms = 0
 	}
 	return &ms
-}
-
-// formatTimestamp converts an epoch-seconds float to RFC3339.
-func formatTimestamp(epochSeconds float64) string {
-	sec := int64(epochSeconds)
-	nsec := int64((epochSeconds - float64(sec)) * 1e9)
-	return time.Unix(sec, nsec).UTC().Format(time.RFC3339Nano)
 }

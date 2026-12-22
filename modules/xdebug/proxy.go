@@ -216,7 +216,7 @@ func (p *Proxy) HandleConnection(engine net.Conn) {
 	case err := <-engineDone:
 		s.close(ReasonEngineClosed)
 		ide.Close()
-		<-ideDone
+		<-ideDone //nolint:errcheck // the engine ended the session, its error is logged below
 		slog.Info("xdebug: session ended", "session", id, "err", quietEOF(err))
 	case err := <-ideDone:
 		// The IDE went away first: let the script finish without a debugger,
@@ -225,7 +225,7 @@ func (p *Proxy) HandleConnection(engine net.Conn) {
 		slog.Info("xdebug: IDE disconnected, detaching", "session", id, "err", quietEOF(err))
 		s.detach()
 		_ = engine.SetReadDeadline(time.Now().Add(2 * time.Second))
-		<-engineDone
+		<-engineDone //nolint:errcheck // the IDE ended the session, its error is logged above
 	}
 
 	p.bury(s)

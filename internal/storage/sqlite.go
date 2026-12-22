@@ -353,7 +353,7 @@ func scanEvent(row scannable) (*event.Event, error) {
 	}
 
 	ev.Payload = json.RawMessage(payload)
-	fmt.Sscanf(ts, "%f", &ev.Timestamp)
+	_, _ = fmt.Sscanf(ts, "%f", &ev.Timestamp)
 	ev.IsPinned = pinned != 0
 	ev.ReplaceKey = replaceKey.String
 	return &ev, nil
@@ -371,7 +371,7 @@ func scanEventRows(rows *sql.Rows) (*event.Event, error) {
 	}
 
 	ev.Payload = json.RawMessage(payload)
-	fmt.Sscanf(ts, "%f", &ev.Timestamp)
+	_, _ = fmt.Sscanf(ts, "%f", &ev.Timestamp)
 	ev.IsPinned = pinned != 0
 	ev.ReplaceKey = replaceKey.String
 	return &ev, nil

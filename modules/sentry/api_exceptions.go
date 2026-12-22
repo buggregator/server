@@ -89,7 +89,7 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 
 	// Get total.
 	var total int
-	db.QueryRow(countQuery, args...).Scan(&total)
+	scanCount(db.QueryRow(countQuery, args...), &total)
 
 	queryArgs := append(args, limit, offset)
 	rows, err := db.Query(query, queryArgs...)
@@ -185,7 +185,7 @@ func handleExceptionsChronological(db *sql.DB, w http.ResponseWriter, r *http.Re
 	countQuery += where
 
 	var total int
-	db.QueryRow(countQuery, args...).Scan(&total)
+	scanCount(db.QueryRow(countQuery, args...), &total)
 
 	queryArgs := append(args, limit, offset)
 	rows, err := db.Query(query, queryArgs...)
@@ -330,7 +330,7 @@ func loadExceptions(db *sql.DB, errorEventID string) []map[string]any {
 
 		var stacktrace any
 		if stacktraceStr.Valid {
-			json.Unmarshal([]byte(stacktraceStr.String), &stacktrace)
+			_ = json.Unmarshal([]byte(stacktraceStr.String), &stacktrace)
 		}
 
 		result = append(result, map[string]any{
@@ -372,7 +372,7 @@ func loadBreadcrumbs(db *sql.DB, errorEventID string) []map[string]any {
 
 		var data any
 		if dataStr.Valid {
-			json.Unmarshal([]byte(dataStr.String), &data)
+			_ = json.Unmarshal([]byte(dataStr.String), &data)
 		}
 
 		result = append(result, map[string]any{

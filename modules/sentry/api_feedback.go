@@ -26,7 +26,7 @@ func handleFeedbackList(db *sql.DB) http.HandlerFunc {
 		where := whereOf(conditions)
 
 		var total int
-		db.QueryRow(`SELECT COUNT(*) FROM sentry_feedback`+where, args...).Scan(&total)
+		scanCount(db.QueryRow(`SELECT COUNT(*) FROM sentry_feedback`+where, args...), &total)
 
 		rows, err := db.Query(
 			`SELECT id, project_id, event_id, feedback_id, name, email, message, url, source, payload, `+tsUTC("received_at")+`

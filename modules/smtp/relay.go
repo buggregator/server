@@ -292,7 +292,7 @@ func rewriteTo(raw []byte, to []string) []byte {
 	nl := "\r\n"
 	i := bytes.Index(raw, sep)
 	if j := bytes.Index(raw, []byte("\n\n")); j >= 0 && (i < 0 || j < i) {
-		sep, nl, i = []byte("\n\n"), "\n", j
+		nl, i = "\n", j
 	}
 	head, body := raw, []byte(nil)
 	if i >= 0 {

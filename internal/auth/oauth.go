@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -73,12 +74,12 @@ func (c *OAuthClient) AuthCodeURL(state string) string {
 
 // Exchange trades an authorization code for tokens and fetches user info.
 func (c *OAuthClient) Exchange(code string) (*User, error) {
-	token, err := c.config.Exchange(oauth2.NoContext, code)
+	token, err := c.config.Exchange(context.Background(), code)
 	if err != nil {
 		return nil, fmt.Errorf("exchange code: %w", err)
 	}
 
-	client := c.config.Client(oauth2.NoContext, token)
+	client := c.config.Client(context.Background(), token)
 	u, err := c.fetchUser(client)
 	if err != nil {
 		return nil, err

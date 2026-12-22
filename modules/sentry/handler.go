@@ -347,14 +347,10 @@ func replaceKeyTag(payload []byte) string {
 	return ""
 }
 
-// handleEventItem processes an "event" envelope item (error/message event).
+// handleEventItemKey processes an "event" envelope item (error/message event).
 // envelopeEventID is the event_id from the envelope header — Sentry SDK v4+
 // omits event_id from the item payload, so we inject it when missing.
-func (h *handler) handleEventItem(item EnvelopeItem, envelopeEventID string, project string) (string, json.RawMessage) {
-	return h.handleEventItemKey(item, envelopeEventID, project, "")
-}
-
-// handleEventItemKey is handleEventItem with the request's replace key header.
+// headerKey is the request's replace key header.
 func (h *handler) handleEventItemKey(item EnvelopeItem, envelopeEventID, project, headerKey string) (string, json.RawMessage) {
 	var ev ErrorEvent
 	parsed := true

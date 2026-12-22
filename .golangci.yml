@@ -1,0 +1,50 @@
+version: "2"
+
+# Tests keep to the same bug-finding linters, minus errcheck, gosec and
+# bodyclose: there an ignored error or an open body ends with the test.
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - gosec
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        # A failed write of the response means the client is gone.
+        - (net/http.ResponseWriter).Write
+        - (*encoding/json.Encoder).Encode
+        - (*database/sql.Tx).Rollback
+    gosec:
+      # Only rules that point at real holes. The rest flags what this server
+      # does on purpose (SQL built from placeholders, files named by config).
+      includes:
+        - G108 # pprof exposed
+        - G110 # decompression bomb
+        - G112 # no ReadHeaderTimeout
+        - G114 # net/http serve function without timeouts
+        - G305 # zip slip
+        - G402 # TLS verification off
+        - G403 # weak RSA key
+    staticcheck:
+      # Bugs and simplifications; no style (ST) and no refactoring hints (QF).
+      checks: ["SA*", "S1*"]
+  exclusions:
+    generated: strict
+    warn-unused: true
+    presets:
+      - std-error-handling # Close, Flush, os.Remove, print functions
+    rules:
+      - path: _test\.go$
+        linters: [bodyclose, errcheck, gosec]
+      # TODO: move to github.com/coder/websocket, the maintained successor.
+      - linters: [staticcheck]
+        text: "SA1019: .*nhooyr.io/websocket"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

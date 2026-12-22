@@ -242,10 +242,12 @@ func (s *session) Data(r io.Reader) error {
 				continue
 			}
 			if s.backend.db != nil {
-				s.backend.db.Exec(
+				if _, err := s.backend.db.Exec(
 					`INSERT INTO smtp_attachments (uuid, event_uuid, name, path, size, mime, content_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 					attUUID, eventUUID, att.Filename, path, len(att.content), att.Type, att.ContentID,
-				)
+				); err != nil {
+					slog.Error("smtp: failed to store attachment row", "err", err)
+				}
 			}
 			if att.ContentID != "" {
 				cid := strings.Trim(att.ContentID, "<>")

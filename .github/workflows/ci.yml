@@ -42,4 +42,36 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test ./... -short -count=1
+        run: go test -race -short -count=1 ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Create embed placeholder
+        run: echo 'placeholder' > modules/vardumper/bin/vardumper-parser-linux-amd64
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Create embed placeholder
+        run: echo 'placeholder' > modules/vardumper/bin/vardumper-parser-linux-amd64
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
