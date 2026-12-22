@@ -10,7 +10,8 @@ import (
 
 // Facets: the host the request was sent to (Host header, port dropped) and
 // the trace id of the request that made the call, from the sentry-trace or
-// traceparent header Sentry and OTel SDKs add to outgoing HTTP calls.
+// traceparent header Sentry and OTel SDKs add to outgoing HTTP calls, or from
+// X-Trace-Id.
 func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	var data struct {
 		Host    string `json:"host"`
