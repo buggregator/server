@@ -15,6 +15,7 @@ import (
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/profiler"
 	"github.com/buggregator/server/v2/modules/sentry"
+	"github.com/buggregator/server/v2/modules/sms"
 	smtpmod "github.com/buggregator/server/v2/modules/smtp"
 )
 
@@ -34,6 +35,9 @@ func newRoutedMux(t *testing.T, authOn bool) (*http.ServeMux, *auth.TokenStore) 
 	registry.Register(sentry.New())
 	registry.Register(profiler.New())
 	registry.Register(smtpmod.New(":0", attachments, db))
+	registry.Register(sms.New())
+	es := serverhttp.NewEventService(store, ws.NewHub(), registry, nil, db)
+	registry.WireEventService(es)
 
 	mux := http.NewServeMux()
 	if err := registry.Init(db, mux, store); err != nil {
@@ -43,8 +47,8 @@ func newRoutedMux(t *testing.T, authOn bool) (*http.ServeMux, *auth.TokenStore) 
 	mw := auth.Middleware(tokens, authOn)
 	registry.RegisterProtectedRoutes(mux, mw)
 	serverhttp.RegisterAttachmentAPI(mux, db, attachments, mw)
+	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{Enabled: authOn}, mw, serverhttp.ListLimits{}, nil, nil)
 
-	es := serverhttp.NewEventService(store, ws.NewHub(), registry, nil, db)
 	mux.Handle("/", serverhttp.NewIngestionPipeline(registry.Handlers(), es, fstest.MapFS{}))
 	return mux, tokens
 }
@@ -65,6 +69,11 @@ var uiRoutes = []struct{ method, path string }{
 	{"GET", "/api/profiler/p1/call-graph"},
 	{"GET", "/api/profiler/p1/top"},
 	{"GET", "/api/profiler/p1/flame-chart"},
+	{"GET", "/api/events/cursor"},
+	{"GET", "/api/events/wait?type=sms&timeout=1ms"},
+	{"GET", "/api/assert/no-errors"},
+	{"GET", "/api/sms/messages/wait?timeout=1ms"},
+	{"GET", "/api/sms/message/m1/codes"},
 	{"GET", "/api/smtp/cursor"},
 	{"GET", "/api/smtp/stats"},
 	{"DELETE", "/api/smtp/messages"},

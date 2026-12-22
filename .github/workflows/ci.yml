@@ -44,6 +44,42 @@ jobs:
       - name: Test
         run: go test -race -short -count=1 ./...
 
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Create embed placeholder
+        run: echo 'placeholder' > modules/vardumper/bin/vardumper-parser-linux-amd64
+
+      - name: Start Buggregator
+        run: |
+          go build -o /tmp/buggregator ./cmd/buggregator
+          /tmp/buggregator > /tmp/buggregator.log 2>&1 &
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8000/api/version
+
+      - name: TypeScript client
+        working-directory: sdk/js
+        run: node --test
+
+      - name: PHP client
+        working-directory: sdk/php
+        run: |
+          composer install --no-interaction --no-progress
+          vendor/bin/phpunit tests
+
+      - name: Server log
+        if: failure()
+        run: cat /tmp/buggregator.log
+
   lint:
     runs-on: ubuntu-latest
     steps:

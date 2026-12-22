@@ -1,0 +1,141 @@
+package http
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/waitapi"
+)
+
+// maxViolations caps the violations listed by /api/assert/no-errors;
+// error_count counts them all.
+const maxViolations = 100
+
+// failureSources are the values of ?include= and the event type each one
+// checks; what a failure is, the type's module says (event.FailureDetector).
+var failureSources = map[string]string{
+	"sentry":        "sentry",
+	"monolog_error": "monolog",
+	"proxy_5xx":     "http-dump",
+}
+
+type violation struct {
+	Source    string  `json:"source"`
+	UUID      string  `json:"uuid"`
+	Type      string  `json:"type"`
+	Project   string  `json:"project"`
+	Timestamp float64 `json:"timestamp"`
+	Message   string  `json:"message"`
+}
+
+// registerTestingAPI adds the endpoints end-to-end tests use: take a cursor,
+// act, wait for the events, assert there were no errors.
+func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Store, previews *event.PreviewRegistry, es *EventService) {
+	protect("GET /api/events/cursor", func(w http.ResponseWriter, _ *http.Request) {
+		now := time.Now().UTC()
+		writeJSON(w, map[string]any{"cursor": now.Format(time.RFC3339Nano), "timestamp": waitapi.Unix(now)})
+	})
+
+	protect("GET /api/events/wait", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		opts := event.FindOptions{Type: q.Get("type"), Project: q.Get("project"), Filters: parseFacetFilters(q)}
+		switch opts.Type {
+		case "":
+			writeError(w, "type: required, an event type or * for any", http.StatusBadRequest)
+			return
+		case "*":
+			opts.Type = ""
+		}
+		var match func(event.Event) bool
+		if words := q.Get("q"); strings.TrimSpace(words) != "" {
+			match = func(ev event.Event) bool { return event.PayloadContains(ev.Payload, words) }
+		}
+		waitapi.Serve(w, r, es, opts, match)
+	})
+
+	protect("GET /api/assert/no-errors", noErrorsHandler(store, previews))
+}
+
+// noErrorsHandler answers whether the app stayed clean in a time window.
+// Every bad parameter is 400: a typo must not read as "no errors".
+func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		since, err := waitapi.ParseTime(q, "since")
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		until, err := waitapi.ParseTime(q, "until")
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		failStatus := http.StatusOK
+		if v := q.Get("fail_status"); v != "" {
+			if failStatus, err = strconv.Atoi(v); err != nil || failStatus < 400 || failStatus > 599 {
+				writeError(w, "fail_status: an HTTP status from 400 to 599", http.StatusBadRequest)
+				return
+			}
+		}
+		include := q.Get("include")
+		if include == "" {
+			include = "sentry"
+		}
+
+		count := 0
+		violations := []violation{}
+		seen := map[string]bool{}
+		for _, source := range strings.Split(include, ",") {
+			source = strings.TrimSpace(source)
+			eventType, ok := failureSources[source]
+			if !ok {
+				writeError(w, "include: "+strconv.Quote(source)+" is not one of sentry, monolog_error, proxy_5xx", http.StatusBadRequest)
+				return
+			}
+			if previews.Get(eventType) == nil {
+				// Its events are not stored, so "ok" would say nothing.
+				writeError(w, "include: "+source+" cannot be checked, the "+eventType+" module is off", http.StatusBadRequest)
+				return
+			}
+			if seen[source] {
+				continue
+			}
+			seen[source] = true
+
+			opts := event.FindOptions{Type: eventType, Project: q.Get("project"), From: since, To: until, Limit: waitPage}
+			for ; ; opts.Offset += waitPage {
+				page, err := store.FindAll(r.Context(), opts)
+				if err != nil {
+					writeError(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				for _, ev := range page {
+					msg, failed := previews.Failure(ev.Type, ev.Payload)
+					if !failed {
+						continue
+					}
+					count++
+					if len(violations) < maxViolations {
+						violations = append(violations, violation{
+							Source: source, UUID: ev.UUID, Type: ev.Type, Project: ev.Project,
+							Timestamp: ev.Timestamp, Message: event.TruncateText(msg, 500),
+						})
+					}
+				}
+				if len(page) < waitPage {
+					break
+				}
+			}
+		}
+
+		status := http.StatusOK
+		if count > 0 {
+			status = failStatus
+		}
+		waitapi.JSON(w, status, map[string]any{"ok": count == 0, "error_count": count, "violations": violations})
+	}
+}
