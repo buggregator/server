@@ -21,12 +21,17 @@ use Symfony\Component\VarDumper\Cloner\Data;
 use Symfony\Component\VarDumper\Cloner\Stub;
 use Symfony\Component\VarDumper\Dumper\HtmlDumper;
 
+// STDOUT carries only answers: a PHP warning there would be read as one.
+ini_set('display_errors', 'stderr');
+
 // Disable output buffering for real-time line-by-line communication.
 if (function_exists('ob_implicit_flush')) {
     ob_implicit_flush(true);
 }
 
-$dumpId = 0;
+// The UI finds a dump on the page by this id. The parser may be restarted, so
+// counting from 0 would repeat the ids of dumps already shown.
+$dumpId = random_int(1, 1 << 40);
 
 while (($line = fgets(STDIN)) !== false) {
     $line = trim($line);
@@ -36,7 +41,9 @@ while (($line = fgets(STDIN)) !== false) {
 
     $result = processLine($line, $dumpId);
     $dumpId++;
-    fwrite(STDOUT, json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
+    // A dump may hold binary strings; without the substitute flag json_encode
+    // returns false for them and the dump is lost.
+    fwrite(STDOUT, json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
 }
 
 function processLine(string $base64, int $dumpId): array
