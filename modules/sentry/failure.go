@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// Failure: an event of level error or fatal. No level means error, as Sentry
-// itself reads it. The line is the exception thrown last ("Type: message"),
+// Failure: any level but debug, info, log and warning. No level means error
+// and critical means fatal, as Sentry itself reads them; an unknown level
+// counts too, rather than pass as clean. The line is the exception thrown last ("Type: message"),
 // else the event's message.
 func (p *previewMapper) Failure(payload json.RawMessage) (string, bool) {
 	var data map[string]any
@@ -15,8 +16,7 @@ func (p *previewMapper) Failure(payload json.RawMessage) (string, bool) {
 	}
 	level, _ := data["level"].(string)
 	switch strings.ToLower(level) {
-	case "", "error", "fatal":
-	default:
+	case "debug", "info", "log", "warning":
 		return "", false
 	}
 	if exc, ok := data["exception"].(map[string]any); ok {

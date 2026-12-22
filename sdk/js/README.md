@@ -1,5 +1,7 @@
 # @buggregator/testing
 
+Not on npm yet: use it from this folder.
+
 Check in Playwright, Vitest or Jest what your app sent to Buggregator. No dependencies, Node 18+, Buggregator v2.23.0+.
 
 ```ts

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -94,7 +95,7 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		since, err := waitapi.ParseTime(q, "since")
+		since, err := waitapi.ParseSince(q)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
@@ -102,6 +103,10 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 		until, err := waitapi.ParseTime(q, "until")
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if until > 0 && until < since {
+			writeError(w, "until: earlier than since", http.StatusBadRequest)
 			return
 		}
 		failStatus := http.StatusOK
@@ -136,29 +141,41 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			}
 			seen[source] = true
 
-			opts := event.FindOptions{Type: eventType, Project: q.Get("project"), From: since, To: until, Limit: waitPage}
-			for ; ; opts.Offset += waitPage {
-				page, err := store.FindAll(r.Context(), opts)
-				if err != nil {
-					writeError(w, err.Error(), http.StatusInternalServerError)
-					return
-				}
-				for _, ev := range page {
-					msg, failed := previews.Failure(ev.Type, ev.Payload)
-					if !failed {
-						continue
+			check := func(project string, only func(event.Event) bool) error {
+				opts := event.FindOptions{Type: eventType, Project: project, From: since, To: until, Limit: waitPage}
+				for ; ; opts.Offset += waitPage {
+					page, err := store.FindAll(r.Context(), opts)
+					if err != nil {
+						return err
 					}
-					count++
-					if len(violations) < maxViolations {
-						violations = append(violations, violation{
-							Source: source, UUID: ev.UUID, Type: ev.Type, Project: ev.Project,
-							Timestamp: ev.Timestamp, Message: event.TruncateText(msg, 500),
-						})
+					for _, ev := range page {
+						msg, failed := previews.Failure(ev.Type, ev.Payload)
+						if !failed || (only != nil && !only(ev)) {
+							continue
+						}
+						count++
+						if len(violations) < maxViolations {
+							violations = append(violations, violation{
+								Source: source, UUID: ev.UUID, Type: ev.Type, Project: ev.Project,
+								Timestamp: ev.Timestamp, Message: event.TruncateText(msg, 500),
+							})
+						}
+					}
+					if len(page) < waitPage {
+						return nil
 					}
 				}
-				if len(page) < waitPage {
-					break
-				}
+			}
+			project := q.Get("project")
+			err := check(project, nil)
+			if err == nil && source == "proxy_5xx" && project != "" && project != defaultProject {
+				// The HTTP proxy knows no project: its calls are in the
+				// default one, whichever app made them.
+				err = check(defaultProject, isProxied)
+			}
+			if err != nil {
+				writeError(w, err.Error(), http.StatusInternalServerError)
+				return
 			}
 		}
 
@@ -168,4 +185,12 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 		}
 		waitapi.JSON(w, status, map[string]any{"ok": count == 0, "error_count": count, "violations": violations})
 	}
+}
+
+// isProxied reports whether an HTTP dump came through the HTTP proxy.
+func isProxied(ev event.Event) bool {
+	var p struct {
+		Proxy bool `json:"proxy"`
+	}
+	return json.Unmarshal(ev.Payload, &p) == nil && p.Proxy
 }

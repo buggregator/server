@@ -184,7 +184,8 @@ func (c *Client) Links(ev Event) []string {
 // Errors says what AssertNoErrors looks at.
 type Errors struct {
 	// Project: empty = any. A numeric project in a Sentry DSN
-	// (http://key@host:8000/1) is "default".
+	// (http://key@host:8000/1) is "default". The HTTP proxy knows no project:
+	// "proxy_5xx" checks all proxied calls whatever is set here.
 	Project string
 	// Include: "sentry" (the default), "monolog_error", "proxy_5xx".
 	Include []string

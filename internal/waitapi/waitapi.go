@@ -39,7 +39,7 @@ type Waiter interface {
 // it is 408.
 func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
 	q := r.URL.Query()
-	since, err := ParseTime(q, "since")
+	since, err := ParseSince(q)
 	if err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -111,6 +111,16 @@ func ParseTime(q url.Values, name string) (float64, error) {
 		return f, nil
 	}
 	return 0, fmt.Errorf("%s: not a time: %q (a cursor, RFC 3339 or unix seconds)", name, v)
+}
+
+// ParseSince reads ?since=. A moment later than the server's clock is an
+// error: no event can be that new, so nothing would ever be found.
+func ParseSince(q url.Values) (float64, error) {
+	since, err := ParseTime(q, "since")
+	if err == nil && since > Unix(time.Now()) {
+		err = fmt.Errorf("since: %q is later than the server's clock; take it from /api/events/cursor", q.Get("since"))
+	}
+	return since, err
 }
 
 // Unix is t as event timestamps are stored: seconds with microseconds.

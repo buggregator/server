@@ -76,11 +76,12 @@ paths:
       operationId: assertNoErrors
       summary: Whether the app reported errors in a time window
       description: >-
-        Failures are Sentry events of level error or fatal (no level counts as error), Monolog records of level ERROR
+        Failures are Sentry events of any level but debug, info, log and warning (no level counts as error), Monolog records of level ERROR
         and above, and calls through the HTTP proxy or forwarded by a mock rule that got a 5xx or no answer. A bad
         parameter, or a source whose module is off, is 400, never "ok". Check project against what the app sends: a
         purely numeric project in a Sentry DSN (`http://key@host:8000/1`) is stored as `default`, and a project without
-        events has no errors.
+        events has no errors. The HTTP proxy knows no project, so `proxy_5xx` with a project also checks every proxied
+        call in `default`. since in the future or later than until is 400.
       security:
       - authToken: []
       parameters:
@@ -120,6 +121,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/NoErrorsResult'
         4XX:
+          description: The result under the status asked for with fail_status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoErrorsResult'
+        5XX:
           description: The result under the status asked for with fail_status
           content:
             application/json:

@@ -3,21 +3,36 @@ package monolog
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/buggregator/server/v2/internal/event"
 )
 
-// Failure: a record of level ERROR or above.
+// levelError is Monolog's number for ERROR; the levels above are higher.
+const levelError = 400
+
+// Failure: a record of level ERROR or above, by level_name or by the number
+// in level. Fields are read one by one, so an odd one hides no error.
 func (p *previewMapper) Failure(payload json.RawMessage) (string, bool) {
-	var data struct {
-		Message   string `json:"message"`
-		Channel   string `json:"channel"`
-		LevelName string `json:"level_name"`
-	}
+	var data map[string]any
 	if json.Unmarshal(payload, &data) != nil {
 		return "", false
 	}
-	switch strings.ToUpper(data.LevelName) {
+	name, _ := data["level_name"].(string)
+	name = strings.ToUpper(name)
+	switch name {
 	case "ERROR", "CRITICAL", "ALERT", "EMERGENCY":
-		return data.Channel + "." + strings.ToUpper(data.LevelName) + ": " + data.Message, true
+	default:
+		if level, _ := data["level"].(float64); level < levelError {
+			return "", false
+		}
+		if name == "" {
+			name = "ERROR"
+		}
 	}
-	return "", false
+	message := event.ScalarString(data["message"])
+	if message == "" && data["message"] != nil {
+		b, _ := json.Marshal(data["message"])
+		message = string(b)
+	}
+	return event.ScalarString(data["channel"]) + "." + name + ": " + message, true
 }

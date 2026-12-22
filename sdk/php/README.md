@@ -1,5 +1,7 @@
 # buggregator/testing-php
 
+Not on Packagist yet: use it from this folder.
+
 Check in PHPUnit or Pest what your app sent to Buggregator. PHP 8.1+, no dependencies, Buggregator v2.23.0+.
 
 ```php

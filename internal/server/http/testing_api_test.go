@@ -303,6 +303,9 @@ func TestAssertNoErrors(t *testing.T) {
 	check("all", 200, 3, "GET api.test pay: HTTP 503", "include", all)
 	check("monolog", 200, 1, "app.CRITICAL: db down", "include", "monolog_error")
 	check("other project", 200, 0, "", "include", all, "project", "blog")
+	a.send("http-dump", "default", `{"host":"api.test","proxy":true,"request":{"method":"GET","uri":"ship"},"response":{"status_code":500}}`)
+	a.send("http-dump", "default", `{"host":"api.test","request":{"method":"GET","uri":"mocked"},"response":{"status_code":500}}`)
+	check("the proxy's calls have no project", 200, 1, "GET api.test ship: HTTP 500", "include", "proxy_5xx", "project", "blog")
 	check("until", 200, 0, "", "include", all, "until", cursor)
 
 	for range 250 {
