@@ -126,6 +126,10 @@ func TestPolicyOff(t *testing.T) {
 
 type fakePruner struct{ cutoff time.Time }
 
+func (f *fakePruner) OldestShare(context.Context, float64) (time.Time, error) {
+	return time.Time{}, nil
+}
+
 func (f *fakePruner) PruneBefore(_ context.Context, cutoff time.Time) (int, error) {
 	f.cutoff = cutoff
 	return 3, nil

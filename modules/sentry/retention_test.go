@@ -82,3 +82,40 @@ func TestPruneBefore(t *testing.T) {
 		t.Error("the pinned card's error was deleted")
 	}
 }
+
+// Each step of max_size_mb takes the oldest rows first and always deletes
+// something, until only what a pinned card keeps is left.
+func TestOldestShare(t *testing.T) {
+	db, _ := clearTestDB(t)
+	seedProject(t, db, "shop", "e-pinned", "trace-a") // transactions/spans start in 1970
+	if _, err := db.Exec(`INSERT INTO events (uuid, type, payload, timestamp, project, is_pinned)
+		VALUES ('e-pinned', 'sentry', '{}', '1.0', 'shop', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	m := &Module{db: db}
+	ctx := context.Background()
+
+	at, err := m.OldestShare(ctx, 0.01)
+	if err != nil || at.UTC().Year() != 1970 {
+		t.Fatalf("OldestShare = %v, %v; want 1970", at, err)
+	}
+	for range 20 {
+		at, err := m.OldestShare(ctx, 0.01)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at.IsZero() {
+			break
+		}
+		if n, err := m.PruneBefore(ctx, at.Add(time.Second)); err != nil || n == 0 {
+			t.Fatalf("PruneBefore after %v = %d, %v; want rows deleted", at, n, err)
+		}
+	}
+	for table, want := range map[string]int{
+		"sentry_transactions": 0, "sentry_spans": 0, "sentry_logs": 0, "sentry_metrics": 0, "sentry_error_events": 1,
+	} {
+		if got := countRows(t, db, table, ""); got != want {
+			t.Errorf("%s = %d, want %d", table, got, want)
+		}
+	}
+}

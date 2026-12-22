@@ -91,3 +91,41 @@ func searchCondition(col, search string) (string, []any, bool) {
 func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
+
+// searchMergePages bounds one step of CompactSearch, so ingestion waits for
+// the write lock only shortly.
+const searchMergePages = 500
+
+// CompactSearch drops what deleted events left in the full-text index: FTS5
+// only marks their entries as deleted, and the space comes back when the
+// index is merged. An index that is already merged costs nothing.
+func CompactSearch(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx) // total_changes() counts per connection
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	changes := func() (n int64, err error) {
+		err = conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&n)
+		return n, err
+	}
+	before, err := changes()
+	if err != nil {
+		return err
+	}
+	// A negative count starts merging the whole index into one segment, a
+	// positive one goes on; fewer than two changes mean nothing is left.
+	for pages := -searchMergePages; ; pages = searchMergePages {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO event_search (event_search, rank) VALUES ('merge', ?)`, pages); err != nil {
+			return err
+		}
+		after, err := changes()
+		if err != nil {
+			return err
+		}
+		if after-before < 2 {
+			return nil
+		}
+		before = after
+	}
+}

@@ -356,6 +356,19 @@ func TestParseRetentionAge(t *testing.T) {
 	}
 }
 
+func TestRetentionCap(t *testing.T) {
+	for _, tc := range []struct {
+		v          string
+		file, want int
+	}{
+		{"", 0, 0}, {"", 512, 512}, {"", -1, 0}, {"256", 512, 256}, {"0", 512, 0}, {"-5", 512, 0}, {"1GB", 512, 0},
+	} {
+		if got := retentionCap("max_size_mb", tc.v, tc.file); got != tc.want {
+			t.Errorf("retentionCap(%q, %d) = %d, want %d", tc.v, tc.file, got, tc.want)
+		}
+	}
+}
+
 func TestSourceFetchMode(t *testing.T) {
 	for in, want := range map[string]string{
 		"private": "private", "ANY": "any", " off ": "off", "": "private", "all": "private",

@@ -18,19 +18,24 @@ const Interval = time.Minute
 const batch = 500
 
 // Policy says what to delete. Zero values switch a rule off; pinned events
-// are never deleted and do not count towards MaxEvents.
+// are never deleted and do not count towards MaxEvents, but their size counts
+// towards MaxBytes.
 type Policy struct {
 	MaxAge    time.Duration // delete events older than this
 	MaxEvents int           // keep at most this many unpinned events, newest first
+	MaxBytes  int64         // over this size of all stored data, delete the oldest
 }
 
 // On reports whether any rule is set.
-func (p Policy) On() bool { return p.MaxAge > 0 || p.MaxEvents > 0 }
+func (p Policy) On() bool { return p.MaxAge > 0 || p.MaxEvents > 0 || p.MaxBytes > 0 }
 
 // Pruner deletes rows that have no event card older than cutoff (Sentry
 // logs, metrics, traces); module.AgePruner satisfies it.
 type Pruner interface {
 	PruneBefore(ctx context.Context, cutoff time.Time) (int, error)
+	// OldestShare returns the time of the last row of the oldest share
+	// (0..1) of the rows, zero when there are none.
+	OldestShare(ctx context.Context, share float64) (time.Time, error)
 }
 
 // Cleaner applies a Policy. Deletes go through the store, so attachments and
@@ -42,11 +47,12 @@ type Cleaner struct {
 	onDeleted func(uuid, project string)
 	pruners   []Pruner
 	now       func() time.Time
+	stuck     bool // over MaxBytes with nothing left to delete, already logged
 }
 
 // New returns a cleaner. onDeleted (may be nil) is called for each deleted
-// event, so open UIs drop it. pruners age out rows with no event card when
-// MaxAge is set.
+// event, so open UIs drop it. pruners delete rows with no event card when
+// MaxAge or MaxBytes is set.
 func New(db *sql.DB, store event.Store, policy Policy, onDeleted func(uuid, project string), pruners ...Pruner) *Cleaner {
 	return &Cleaner{db: db, store: store, policy: policy, onDeleted: onDeleted, pruners: pruners, now: time.Now}
 }
@@ -56,7 +62,7 @@ func (c *Cleaner) Run(ctx context.Context) {
 	if !c.policy.On() {
 		return
 	}
-	slog.Info("retention on", "max_age", c.policy.MaxAge.String(), "max_events", c.policy.MaxEvents)
+	slog.Info("retention on", "max_age", c.policy.MaxAge.String(), "max_events", c.policy.MaxEvents, "max_size_mb", c.policy.MaxBytes>>20)
 	t := time.NewTicker(Interval)
 	defer t.Stop()
 	for {
@@ -67,6 +73,9 @@ func (c *Cleaner) Run(ctx context.Context) {
 			slog.Error("retention: cleanup failed", "deleted", n, "err", err)
 		} else if n > 0 {
 			slog.Info("retention: deleted events", "count", n)
+		}
+		if err := c.reclaim(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("retention: could not shrink the database file", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -79,7 +88,7 @@ func (c *Cleaner) Run(ctx context.Context) {
 type victim struct{ uuid, project string }
 
 // RunOnce deletes what the policy allows to delete and returns how many rows
-// went: events, and with MaxAge the pruners' rows.
+// went: events, and with MaxAge or MaxBytes the pruners' rows.
 func (c *Cleaner) RunOnce(ctx context.Context) (int, error) {
 	total := 0
 	if c.policy.MaxAge > 0 {
@@ -90,17 +99,35 @@ func (c *Cleaner) RunOnce(ctx context.Context) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		for _, p := range c.pruners {
-			n, err := p.PruneBefore(ctx, c.now().Add(-c.policy.MaxAge))
-			total += n
-			if err != nil {
-				return total, err
-			}
+		n, err = c.prune(ctx, c.now().Add(-c.policy.MaxAge))
+		total += n
+		if err != nil {
+			return total, err
 		}
 	}
 	if c.policy.MaxEvents > 0 {
 		n, err := c.deleteWhile(ctx, `SELECT uuid, COALESCE(project, '') FROM events
 			WHERE is_pinned = 0 ORDER BY CAST(timestamp AS REAL) DESC LIMIT ? OFFSET ?`, batch, c.policy.MaxEvents)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	if c.policy.MaxBytes > 0 {
+		n, err := c.shrink(ctx)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// prune deletes the pruners' rows older than cutoff.
+func (c *Cleaner) prune(ctx context.Context, cutoff time.Time) (int, error) {
+	total := 0
+	for _, p := range c.pruners {
+		n, err := p.PruneBefore(ctx, cutoff)
 		total += n
 		if err != nil {
 			return total, err
