@@ -25,12 +25,11 @@ stores them in SQLite, and broadcasts to connected WebSocket clients in real tim
 
 ### Startup & Wiring
 
-Entry point is `cmd/buggregator/main.go`. It creates all modules, registers them with a `module.Registry`, builds an
-`EventService`, injects it into TCP modules via `SetEventService()`, then passes everything to `app.New()` which
-orchestrates startup in `app.Run()`.
+Entry point is `cmd/buggregator/main.go`. It creates all modules, registers them with a `module.Registry`, then passes
+everything to `app.New()` which orchestrates startup in `app.Run()`.
 
-Two `EventService` instances exist: one in `main.go` (for TCP modules) and one in `app.go` (for the HTTP ingestion
-pipeline). Both share the same store and hub.
+There is one `EventService`, built in `app.go` on the store with metrics. The HTTP ingestion pipeline uses it, and
+modules that store events themselves (TCP servers, the mock server) get it by implementing `module.EventServiceAware`.
 
 ### Module System
 

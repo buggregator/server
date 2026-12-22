@@ -35,9 +35,9 @@ type Module struct {
 	waiters []*waiter
 }
 
-type EventStorer interface {
-	HandleIncoming(ctx context.Context, inc *event.Incoming) error
-}
+type EventStorer = module.EventStorer
+
+var _ module.EventServiceAware = (*Module)(nil)
 
 func New(addr string, attachments *storage.AttachmentStore, db *sql.DB) *Module {
 	return &Module{addr: addr, attachments: attachments, db: db, rules: newRuleStore(db), mcpRuleWrite: true}

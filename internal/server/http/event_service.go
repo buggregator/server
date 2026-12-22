@@ -129,7 +129,7 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 	return nil
 }
 
-// mergeMu serializes merges: both EventService instances share one store.
+// mergeMu serializes merges and replaces; it also guards replacedUUIDs.
 var mergeMu sync.Mutex
 
 // replace updates the stored event of inc's project, type and replace key

@@ -14,7 +14,6 @@ import (
 	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/selfupdate"
-	httpserver "github.com/buggregator/server/v2/internal/server/http"
 	"github.com/buggregator/server/v2/internal/server/ws"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/broadcast"
@@ -143,7 +142,6 @@ func run() {
 	}
 
 	// Register enabled modules.
-	var rayMod *ray.Module
 	if enabled.IsEnabled("sentry") {
 		sentryMod := sentry.New()
 		sentryMod.SetSourceFetch(cfg.Sentry.SourceFetch)
@@ -151,8 +149,7 @@ func run() {
 		registry.Register(sentryMod)
 	}
 	if enabled.IsEnabled("ray") {
-		rayMod = ray.New()
-		registry.Register(rayMod)
+		registry.Register(ray.New())
 	}
 	if enabled.IsEnabled("inspector") {
 		registry.Register(inspector.New())
@@ -202,10 +199,8 @@ func run() {
 	if enabled.IsEnabled("html") {
 		registry.Register(html.New())
 	}
-	var broadcastMod *broadcast.Module
 	if enabled.IsEnabled("broadcast") {
-		broadcastMod = broadcast.New(broadcast.Config{Upstream: cfg.Broadcast.Upstream, Secrets: cfg.Broadcast.Secrets()})
-		registry.Register(broadcastMod)
+		registry.Register(broadcast.New(broadcast.Config{Upstream: cfg.Broadcast.Upstream, Secrets: cfg.Broadcast.Secrets()}))
 	}
 	// Xdebug proxy — off by default; forwards DBGp to the IDE, adds read-only
 	// MCP tools and the /api/xdebug routes + "xdebug" WebSocket channel for the UI.
@@ -263,9 +258,8 @@ func run() {
 		slog.Info("webhooks registered", "count", len(whConfigs))
 	}
 
-	var httpDumpMod *httpdumps.Module
 	if enabled.IsEnabled("http-dump") {
-		httpDumpMod = httpdumps.New(attachments, db)
+		httpDumpMod := httpdumps.New(attachments, db)
 		httpDumpMod.SetMockProxyTo(cfg.MocksProxyTo)
 		httpDumpMod.SetMockRules(append(mockRules(cfg.Mocks), openAPIMockRules(cfg.MocksOpenAPI)...))
 		httpDumpMod.SetMCPMockWrite(cfg.MCP.MockWriteOn())
@@ -290,28 +284,6 @@ func run() {
 		}
 		registry.NotifyEventsDeleted(uuids)
 	})
-
-	// Build event service and inject into TCP modules.
-	eventService := httpserver.NewEventService(store, hub, registry, collector, db)
-	if enabled.IsEnabled("monolog") {
-		monologMod.SetEventService(eventService)
-	}
-	if enabled.IsEnabled("smtp") {
-		smtpMod.SetEventService(eventService)
-	}
-	if enabled.IsEnabled("var-dump") {
-		vardumperMod.SetEventService(eventService)
-	}
-	proxyMod.SetEventService(eventService)
-	if rayMod != nil {
-		rayMod.SetEventService(eventService)
-	}
-	if broadcastMod != nil {
-		broadcastMod.SetEventService(eventService)
-	}
-	if httpDumpMod != nil {
-		httpDumpMod.SetEventService(eventService)
-	}
 
 	application := app.New(cfg, db, registry, hub, store, attachments, collector)
 	application.Run()

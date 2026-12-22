@@ -62,11 +62,7 @@ func (a *App) Run() {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
-	// Wrap store with metrics instrumentation.
-	var store event.Store = a.store
-	if a.metrics != nil {
-		store = metrics.NewInstrumentedStore(a.store, a.metrics, a.db)
-	}
+	store, eventService := a.wireEventService()
 
 	mux := http.NewServeMux()
 
@@ -104,9 +100,6 @@ func (a *App) Run() {
 	// Projects from the config file: after the migrations, which create the
 	// projects table (issue #432).
 	seedProjects(a.db, a.cfg.Projects)
-
-	// Build the event service that ties ingestion -> store -> broadcast.
-	eventService := httpserver.NewEventService(store, a.hub, a.registry, a.metrics, a.db)
 
 	// Set up authentication.
 	authSettings := httpserver.AuthSettings{Enabled: a.cfg.Auth.Enabled}
@@ -360,6 +353,20 @@ func (a *App) Run() {
 	slog.Info("shutting down...")
 	_ = srv.Shutdown(context.Background())
 	tcpManager.Wait()
+}
+
+// wireEventService builds the app's only event service (ingestion -> store ->
+// broadcast) and gives it to the modules that store events themselves. With
+// metrics on, the store is instrumented, so HTTP and TCP events count alike.
+// Call it before registry.Init, which collects the modules' TCP servers.
+func (a *App) wireEventService() (event.Store, *httpserver.EventService) {
+	store := a.store
+	if a.metrics != nil {
+		store = metrics.NewInstrumentedStore(a.store, a.metrics, a.db)
+	}
+	es := httpserver.NewEventService(store, a.hub, a.registry, a.metrics, a.db)
+	a.registry.WireEventService(es)
+	return store, es
 }
 
 // projectKeys are the project keys for the WebSocket channels.
