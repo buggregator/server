@@ -168,6 +168,17 @@ func TestOTLPGRPC_Errors(t *testing.T) {
 	}
 }
 
+// A failed store answers UNAVAILABLE, the status exporters retry on.
+func TestOTLPGRPC_StoreErrorIsRetryable(t *testing.T) {
+	db := setupProjectsDB(t, "billing")
+	url, client := startOTLPGRPC(t, &handler{db: db})
+	metrics, _ := proto.Marshal(otlpTestMetrics())
+	db.Close()
+	if _, status, text := callGRPC(t, client, url+grpcMetrics, grpcFrame(0, metrics), nil); status != "14" {
+		t.Errorf("status %s %q, want 14", status, text)
+	}
+}
+
 // OTLP/HTTP sent to the gRPC port gets told so; HTTP/1.1 stores nothing even
 // when it claims to be gRPC.
 func TestOTLPGRPC_HTTP1Refused(t *testing.T) {

@@ -144,10 +144,13 @@ func otlpNumberPoints(kind, temporality string, dps []*metricspb.NumberDataPoint
 	out := make([]otlpPoint, 0, len(dps))
 	for _, dp := range dps {
 		p := newOTLPPoint(kind, temporality, dp)
-		if v, ok := dp.GetValue().(*metricspb.NumberDataPoint_AsInt); ok {
+		switch v := dp.GetValue().(type) {
+		case *metricspb.NumberDataPoint_AsInt:
 			p.value = float64(v.AsInt)
-		} else {
-			p.value = dp.GetAsDouble()
+		case *metricspb.NumberDataPoint_AsDouble:
+			p.value = v.AsDouble
+		default:
+			p.value = math.NaN() // no value: rejected as not a number
 		}
 		out = append(out, p)
 	}
@@ -170,7 +173,9 @@ func newOTLPPoint(kind, temporality string, dp interface {
 }
 
 // summarize sets the value of a distribution to its average and keeps the
-// numbers it came from. Sum, min and max are optional in OTLP.
+// numbers it came from. Sum, min and max are optional in OTLP: SDKs leave the
+// sum out when values may be negative. Then the value is the middle of min and
+// max, or 0 when they are missing too; otel.value says so.
 func (p *otlpPoint) summarize(count uint64, sum, lowest, highest *float64) {
 	p.attrs["otel.count"] = count
 	for key, v := range map[string]*float64{"otel.sum": sum, "otel.min": lowest, "otel.max": highest} {
@@ -178,8 +183,15 @@ func (p *otlpPoint) summarize(count uint64, sum, lowest, highest *float64) {
 			p.attrs[key] = otlpDouble(*v)
 		}
 	}
-	if sum != nil && count > 0 {
+	switch {
+	case count == 0:
+	case sum != nil:
 		p.value = *sum / float64(count)
+	case lowest != nil && highest != nil:
+		p.value = (*lowest + *highest) / 2
+		p.attrs["otel.value"] = "middle of min and max, no sum was sent"
+	default:
+		p.attrs["otel.value"] = "unknown, no sum was sent"
 	}
 }
 

@@ -33,6 +33,7 @@ const (
 	grpcResourceExhausted = 8
 	grpcUnimplemented     = 12
 	grpcInternal          = 13
+	grpcUnavailable       = 14
 )
 
 type grpcError struct {
@@ -140,7 +141,8 @@ func (h *handler) exportOTLPGRPC(r *http.Request) ([]byte, error) {
 		if errors.As(err, &bad) {
 			return nil, &grpcError{grpcInvalidArgument, err.Error()}
 		}
-		return nil, err
+		// Not stored: exporters send again on UNAVAILABLE, not on INTERNAL.
+		return nil, &grpcError{grpcUnavailable, err.Error()}
 	}
 	return otlpResponseProto(signal, rejected), nil
 }

@@ -169,3 +169,26 @@ func TestOTLP_MetricsRejectNotFinite(t *testing.T) {
 		t.Errorf("%d stored, want 1", n)
 	}
 }
+
+func TestOTLPMetricRecords_MissingNumbers(t *testing.T) {
+	histogram := func(name string, dp *metricspb.HistogramDataPoint) *metricspb.Metric {
+		return &metricspb.Metric{Name: name, Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{DataPoints: []*metricspb.HistogramDataPoint{dp}}}}
+	}
+	got, rejected := otlpMetricRecords(&metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{{ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
+		{Name: "no value", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{{}}}}},
+		histogram("min and max", &metricspb.HistogramDataPoint{Count: 4, Min: proto.Float64(-9), Max: proto.Float64(-5)}),
+		histogram("count only", &metricspb.HistogramDataPoint{Count: 4}),
+		histogram("empty", &metricspb.HistogramDataPoint{Sum: proto.Float64(0)}),
+	}}}}}})
+	if rejected != 1 || len(got) != 3 {
+		t.Fatalf("%d rejected, %d rows, want 1 and 3", rejected, len(got))
+	}
+	for i, want := range []struct {
+		value float64
+		noted bool
+	}{{-7, true}, {0, true}, {0, false}} {
+		if _, noted := got[i].Attributes["otel.value"]; got[i].Value != want.value || noted != want.noted {
+			t.Errorf("%s: value %v, attributes %v", got[i].Name, got[i].Value, got[i].Attributes)
+		}
+	}
+}
