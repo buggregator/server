@@ -61,6 +61,9 @@ jobs:
         run: echo 'placeholder' > modules/vardumper/bin/vardumper-parser-linux-amd64
 
       - name: Start Buggregator
+        env:
+          # No var-dump: its parser is the placeholder above.
+          CLIENT_SUPPORTED_EVENTS: sentry,monolog,smtp,sms,http-dump
         run: |
           go build -o /tmp/buggregator ./cmd/buggregator
           /tmp/buggregator > /tmp/buggregator.log 2>&1 &
