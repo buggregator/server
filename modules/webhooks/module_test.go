@@ -1,9 +1,11 @@
 package webhooks
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -488,6 +490,64 @@ func TestModule_ReusesConnections(t *testing.T) {
 	}
 	if v := conns.Load(); v != 1 {
 		t.Errorf("connections = %d, want 1", v)
+	}
+}
+
+func TestModule_ReusesConnectionsUnderLoad(t *testing.T) {
+	for _, verifySSL := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verify_ssl=%v", verifySSL), func(t *testing.T) {
+			var conns, count atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+			}))
+			srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+				if s == http.StateNew {
+					conns.Add(1)
+				}
+			}
+			srv.Start()
+			defer srv.Close()
+
+			const events = 800
+			mod := newTestModule(t, []WebhookConfig{{Event: "*", URL: srv.URL, VerifySSL: verifySSL}})
+			for range events {
+				mod.OnEventStored(event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)})
+			}
+			settle(t, func() bool { return count.Load() == events })
+
+			// A few spare: a request may open a connection and then get a freed one.
+			if v := conns.Load(); v > 2*workersPerWebhook {
+				t.Errorf("connections = %d, want about %d", v, workersPerWebhook)
+			}
+		})
+	}
+}
+
+func TestModule_OnEventStored_WarnsOncePerOverflow(t *testing.T) {
+	// No workers: the test itself takes events out of the queue.
+	q := &queue{webhook: WebhookConfig{Event: "*"}, events: make(chan event.Event, queueSize)}
+	mod := &Module{ctx: context.Background(), queues: []*queue{q}}
+	ev := event.Event{UUID: "u", Type: "sentry"}
+
+	for range queueSize + 1 {
+		mod.OnEventStored(ev)
+	}
+	if !q.dropping.Load() {
+		t.Fatal("an overflow is not marked")
+	}
+
+	<-q.events
+	mod.OnEventStored(ev)
+	if !q.dropping.Load() {
+		t.Error("one free slot ended the overflow: the next drop would warn again")
+	}
+
+	for len(q.events) >= queueSize/2 {
+		<-q.events
+	}
+	mod.OnEventStored(ev)
+	if q.dropping.Load() {
+		t.Error("the overflow did not end with the queue half empty")
 	}
 }
 

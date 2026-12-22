@@ -47,7 +47,7 @@ const (
 type queue struct {
 	webhook  WebhookConfig
 	events   chan event.Event
-	dropping atomic.Bool // the last event was dropped: warn once per overflow
+	dropping atomic.Bool // warned about this overflow; reset when half empty
 }
 
 // Module implements the webhooks module.
@@ -121,7 +121,11 @@ func (m *Module) OnEventStored(ev event.Event) {
 		}
 		select {
 		case q.events <- ev:
-			q.dropping.Store(false)
+			// Not at the first free slot: a slow endpoint frees them all the
+			// time, and every next drop would warn again.
+			if len(q.events) <= queueSize/2 {
+				q.dropping.Store(false)
+			}
 		default:
 			m.recordDrop(ev.Type, q.webhook.URL)
 			if q.dropping.CompareAndSwap(false, true) {
@@ -270,17 +274,21 @@ func (m *Module) recordDrop(eventType, url string) {
 }
 
 // newHTTPClient creates an HTTP client that verifies TLS certificates or skips
-// the verification.
+// the verification. It keeps an idle connection for every worker; the default
+// of 2 per host would close most of them under load.
 func newHTTPClient(verifySSL bool) *http.Client {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
-
-	if !verifySSL {
-		client.Transport = &http.Transport{
+	var transport *http.Transport
+	if verifySSL {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	} else {
+		transport = &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		}
 	}
+	transport.MaxIdleConnsPerHost = workersPerWebhook
 
-	return client
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+	}
 }
