@@ -148,6 +148,9 @@ func TestManager_OptionalStarter(t *testing.T) {
 	if err := m.Start(context.Background()); err != nil {
 		t.Fatalf("optional server stopped the start: %v", err)
 	}
+	if !m.Off("a") || m.Off("b") {
+		t.Errorf("Off: a=%v b=%v, want only a", m.Off("a"), m.Off("b"))
+	}
 	waitStopped(t, m)
 	if failed.stopped || !next.started || !next.stopped {
 		t.Errorf("failed %+v, next %+v: want only next started and stopped", failed, next)

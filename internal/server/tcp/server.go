@@ -37,6 +37,7 @@ type ServerConfig struct {
 type Manager struct {
 	servers  []ServerConfig
 	starters []Starter
+	off      map[string]bool // optional servers that could not start, by name
 	wg       sync.WaitGroup
 	metrics  *metrics.Collector
 }
@@ -52,6 +53,10 @@ func (m *Manager) Start(ctx context.Context) error {
 			if err := sc.Starter.Start(ctx); err != nil {
 				if sc.Optional {
 					slog.Warn("optional server is off: it could not start", "name", sc.Name, "addr", sc.Address, "err", err)
+					if m.off == nil {
+						m.off = map[string]bool{}
+					}
+					m.off[sc.Name] = true
 					continue
 				}
 				return err
@@ -106,6 +111,9 @@ func (m *Manager) acceptLoop(ctx context.Context, ln net.Listener, sc ServerConf
 		}(conn)
 	}
 }
+
+// Off reports whether an optional server could not start. Call it after Start.
+func (m *Manager) Off(name string) bool { return m.off[name] }
 
 // Wait blocks until all accept loops exit and stops starters.
 func (m *Manager) Wait() {

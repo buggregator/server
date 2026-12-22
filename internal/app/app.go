@@ -192,8 +192,10 @@ func (a *App) Run() {
 		go retention.New(a.db, store, policy, eventService.BroadcastDeleted, pruners...).Run(ctx)
 	}
 
+	ports := a.cfg.ListenPorts()
+
 	// Register core API routes (settings endpoint is public, others go through auth middleware).
-	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.Modules.EnabledTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, a.cfg.ListenPorts())
+	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.Modules.EnabledTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports)
 
 	updater.Register(mux, authMiddleware)
 
@@ -339,6 +341,21 @@ func (a *App) Run() {
 		handler = metrics.HTTPMiddleware(handler, a.metrics)
 	}
 
+	// OTLP/HTTP on its standard port, for SDKs with a default endpoint.
+	var otlpSrv *http.Server
+	if a.cfg.OTLP.HTTPAddr != "" && a.cfg.Modules.IsEnabled("sentry") {
+		otlpSrv = serveOTLPHTTP(a.cfg.OTLP.HTTPAddr, handler)
+	}
+
+	// A taken port belongs to another program: the setup help must not offer
+	// it. Before the main server starts, nothing reads ports yet.
+	if tcpManager.Off("otlp-grpc") {
+		delete(ports, "otlp_grpc")
+	}
+	if otlpSrv == nil {
+		delete(ports, "otlp_http")
+	}
+
 	srv := &http.Server{Addr: a.cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	go func() {
 		slog.Info("HTTP server started", "addr", a.cfg.HTTPAddr)
@@ -346,12 +363,6 @@ func (a *App) Run() {
 			slog.Error("HTTP server error", "err", err)
 		}
 	}()
-
-	// OTLP/HTTP on its standard port, for SDKs with a default endpoint.
-	var otlpSrv *http.Server
-	if a.cfg.OTLP.HTTPAddr != "" && a.cfg.Modules.IsEnabled("sentry") {
-		otlpSrv = serveOTLPHTTP(a.cfg.OTLP.HTTPAddr, handler)
-	}
 
 	// A start after a self-update is good once everything serves.
 	selfupdate.Ready()

@@ -97,7 +97,7 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 		return nil
 	}
 	return []tcp.ServerConfig{{
-		Name:     "otlp-grpc",
+		Name:     "otlp-grpc", // app.Run looks it up by this name
 		Address:  m.grpcAddr,
 		Starter:  newOTLPGRPCServer(m.grpcAddr, m.newHandler()),
 		Optional: true,
