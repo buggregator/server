@@ -10,6 +10,8 @@ import (
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/httpdumps"
+	"github.com/buggregator/server/v2/modules/ray"
+	"github.com/buggregator/server/v2/modules/sms"
 	"github.com/buggregator/server/v2/modules/smtp"
 	"github.com/buggregator/server/v2/modules/xdebug"
 	"github.com/buggregator/server/v2/modules/xdebugtrace"
@@ -26,9 +28,10 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 	}
 	t.Cleanup(func() { db.Close() })
 	store := storage.NewSQLiteStore(db)
-	dumps := httpdumps.New(nil, db)
 	mods := []module.Module{
-		dumps,
+		httpdumps.New(nil, db),
+		ray.New(),
+		sms.New(),
 		smtp.New("127.0.0.1:0", nil, db),
 		xdebug.New(xdebug.Config{Addr: "127.0.0.1:0", AllowEval: true, AllowControl: true}),
 		xdebugtrace.New(t.TempDir(), xdebugtrace.Limits{}),

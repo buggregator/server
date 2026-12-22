@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -12,13 +13,20 @@ type ToolProvider interface {
 	RegisterMCPTools(server *sdkmcp.Server)
 }
 
-// NewServer creates an MCP server with all Buggregator tools registered,
-// plus the tools of the given providers.
+// NewServer creates an MCP server with all Buggregator tools and
+// resources registered, plus the tools of the given providers.
 func NewServer(db *sql.DB, store event.Store, providers ...ToolProvider) *sdkmcp.Server {
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{
 		Name:    "buggregator",
 		Version: "1.0.0",
-	}, nil)
+	}, &sdkmcp.ServerOptions{
+		// The logging capability is what a server without options declares.
+		Capabilities: &sdkmcp.ServerCapabilities{Logging: &sdkmcp.LoggingCapabilities{}},
+		SubscribeHandler: func(_ context.Context, req *sdkmcp.SubscribeRequest) error {
+			return checkSubscription(req.Params.URI)
+		},
+		UnsubscribeHandler: func(context.Context, *sdkmcp.UnsubscribeRequest) error { return nil },
+	})
 
 	registerEventTools(server, store)
 	registerProfilerTools(server, db)
@@ -27,6 +35,9 @@ func NewServer(db *sql.DB, store event.Store, providers ...ToolProvider) *sdkmcp
 	registerTraceTools(server, db)
 	registerLogTools(server, db)
 	registerVarDumpTools(server, store)
+	registerServiceMapTools(server, db)
+	registerCorrelateTools(server, db)
+	registerResources(server, db)
 	for _, p := range providers {
 		p.RegisterMCPTools(server)
 	}
