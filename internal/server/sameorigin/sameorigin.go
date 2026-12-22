@@ -42,11 +42,11 @@ func Local(r *http.Request) bool {
 			return false
 		}
 	}
-	return loopback(r.RemoteAddr) && loopback(r.Host)
+	return Loopback(r.RemoteAddr) && Loopback(r.Host)
 }
 
-// loopback: "127.0.0.1:8000", "[::1]:8000", "localhost" and the like.
-func loopback(hostport string) bool {
+// Loopback: "127.0.0.1:8000", "[::1]:8000", "localhost" and the like.
+func Loopback(hostport string) bool {
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
 		host = hostport
