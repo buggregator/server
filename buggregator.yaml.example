@@ -194,6 +194,15 @@ tcp:
   var-dumper:
     addr: ${VAR_DUMPER_ADDR::9912}
 
+# OpenTelemetry: traces, logs and metrics on the standard OTLP ports, so an SDK
+# needs only the host (OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317). The
+# HTTP server above takes OTLP/HTTP too. "off" turns a port off. A port taken by
+# another program (an OpenTelemetry Collector, Jaeger) is logged and left off;
+# the rest runs.
+otlp:
+  grpc_addr: ${OTLP_GRPC_ADDR::4317}
+  http_addr: ${OTLP_HTTP_ADDR::4318}
+
 # MCP server: lets AI agents (Claude Code, Codex, Cursor...) read events, Sentry
 # errors, dumps and profiles, and delete events. Off by default.
 # transport: socket — a Unix socket on this machine; the agent starts `buggregator mcp`

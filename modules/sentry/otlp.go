@@ -17,21 +17,24 @@ import (
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"github.com/buggregator/server/v2/internal/event"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
 )
 
-// OTLP/HTTP receiver (issue #459): OpenTelemetry traces and logs, protobuf or
-// JSON, stored in the Sentry span and log tables with source "otel", so the
-// Sentry Traces and Logs pages show them. Paths:
+// OTLP receiver (issue #459): OpenTelemetry traces, logs and metrics, stored
+// in the Sentry span, log and metric tables with source "otel", so the Sentry
+// pages show them. OTLP/HTTP takes protobuf or JSON on these paths:
 //
-//	/v1/traces, /v1/logs                                  (OTEL_EXPORTER_OTLP_ENDPOINT=http://host:8000)
-//	/api/{project}/integration/otlp/v1/traces|logs        (Sentry's per-project OTLP endpoint)
+//	/v1/traces, /v1/logs, /v1/metrics                     (OTEL_EXPORTER_OTLP_ENDPOINT=http://host:8000)
+//	/api/{project}/integration/otlp/v1/traces|logs|metrics (Sentry's per-project OTLP endpoint)
 //
-// Only the OTLP data messages are decoded (TracesData, LogsData: the same
-// wire shape as Export*ServiceRequest), never the collector service
+// OTLP/gRPC is in otlp_grpc.go.
+//
+// Only the OTLP data messages are decoded (TracesData, LogsData, MetricsData:
+// the same wire shape as Export*ServiceRequest), never the collector service
 // packages, which would pull gRPC into the binary.
 
 const (
@@ -45,6 +48,7 @@ const (
 	otlpNone otlpSignal = iota
 	otlpTraces
 	otlpLogs
+	otlpMetrics
 )
 
 // otlpSignalOf tells which OTLP signal a path is for, or otlpNone.
@@ -52,7 +56,7 @@ func otlpSignalOf(path string) otlpSignal {
 	p := strings.TrimRight(path, "/")
 	var rest string
 	switch {
-	case p == "/v1/traces" || p == "/v1/logs":
+	case p == "/v1/traces" || p == "/v1/logs" || p == "/v1/metrics":
 		rest = p
 	case strings.HasPrefix(p, "/api/"):
 		_, after, ok := strings.Cut(p[len("/api/"):], "/integration/otlp")
@@ -68,6 +72,8 @@ func otlpSignalOf(path string) otlpSignal {
 		return otlpTraces
 	case "/v1/logs":
 		return otlpLogs
+	case "/v1/metrics":
+		return otlpMetrics
 	}
 	return otlpNone
 }
@@ -114,43 +120,11 @@ func (h *handler) handleOTLP(r *http.Request) (*event.Incoming, error) {
 	body = decompress(body, r.Header.Get("Content-Encoding"))
 
 	asJSON := isOTLPJSON(r)
-	project := h.otlpProject(r)
-
-	var rejected int64
-	var kind string
-	switch otlpSignalOf(r.URL.Path) {
-	case otlpTraces:
-		var td tracepb.TracesData
-		if err := decodeOTLP(body, asJSON, &td); err != nil {
-			return nil, fmt.Errorf("otlp traces: %w", err)
-		}
-		spans, bad := otlpSpans(&td)
-		rejected = bad
-		if h.db != nil && len(spans) > 0 {
-			if err := storeSpansV2(h.db, spans, nil, project); err != nil {
-				return nil, fmt.Errorf("otlp traces: store: %w", err)
-			}
-			kind = "trace"
-		}
-	case otlpLogs:
-		var ld logspb.LogsData
-		if err := decodeOTLP(body, asJSON, &ld); err != nil {
-			return nil, fmt.Errorf("otlp logs: %w", err)
-		}
-		logs, bad := otlpLogRecords(&ld)
-		rejected = bad
-		if h.db != nil && len(logs) > 0 {
-			if err := storeLogs(h.db, logs, project); err != nil {
-				return nil, fmt.Errorf("otlp logs: store: %w", err)
-			}
-			kind = "log"
-		}
-	}
-	if kind != "" {
-		h.announce(project, storedKinds{kind})
-	}
-
 	signal := otlpSignalOf(r.URL.Path)
+	rejected, err := h.storeOTLP(signal, body, asJSON, h.otlpProject(r))
+	if err != nil {
+		return nil, err
+	}
 	return &event.Incoming{
 		Type:    "sentry",
 		NoEvent: true,
@@ -158,16 +132,75 @@ func (h *handler) handleOTLP(r *http.Request) (*event.Incoming, error) {
 	}, nil
 }
 
+// otlpDecodeError: the body is not the OTLP message it should be.
+type otlpDecodeError struct{ err error }
+
+func (e *otlpDecodeError) Error() string { return e.err.Error() }
+func (e *otlpDecodeError) Unwrap() error { return e.err }
+
+// storeOTLP decodes and stores one export request, over HTTP or gRPC, and
+// returns how many of its records were rejected.
+func (h *handler) storeOTLP(signal otlpSignal, body []byte, asJSON bool, project string) (rejected int64, err error) {
+	var kind string
+	switch signal {
+	case otlpTraces:
+		var td tracepb.TracesData
+		if err := decodeOTLP(body, asJSON, &td); err != nil {
+			return 0, fmt.Errorf("otlp traces: %w", err)
+		}
+		var spans []RawSpan
+		spans, rejected = otlpSpans(&td)
+		if h.db != nil && len(spans) > 0 {
+			if err := storeSpansV2(h.db, spans, nil, project); err != nil {
+				return 0, fmt.Errorf("otlp traces: store: %w", err)
+			}
+			kind = "trace"
+		}
+	case otlpLogs:
+		var ld logspb.LogsData
+		if err := decodeOTLP(body, asJSON, &ld); err != nil {
+			return 0, fmt.Errorf("otlp logs: %w", err)
+		}
+		var logs []LogRecord
+		logs, rejected = otlpLogRecords(&ld)
+		if h.db != nil && len(logs) > 0 {
+			if err := storeLogs(h.db, logs, project); err != nil {
+				return 0, fmt.Errorf("otlp logs: store: %w", err)
+			}
+			kind = "log"
+		}
+	case otlpMetrics:
+		var md metricspb.MetricsData
+		if err := decodeOTLP(body, asJSON, &md); err != nil {
+			return 0, fmt.Errorf("otlp metrics: %w", err)
+		}
+		var metrics []MetricRecord
+		metrics, rejected = otlpMetricRecords(&md)
+		if h.db != nil && len(metrics) > 0 {
+			if err := storeMetrics(h.db, metrics, project); err != nil {
+				return 0, fmt.Errorf("otlp metrics: store: %w", err)
+			}
+			kind = "metric"
+		}
+	}
+	if kind != "" {
+		h.announce(project, storedKinds{kind})
+	}
+	return rejected, nil
+}
+
 // decodeOTLP reads an OTLP message as protobuf or as OTLP/JSON.
 func decodeOTLP(body []byte, asJSON bool, msg proto.Message) error {
+	var err error
 	if !asJSON {
-		return proto.Unmarshal(body, msg)
+		err = proto.Unmarshal(body, msg)
+	} else if body, err = otlpJSONIDs(body); err == nil {
+		err = protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(body, msg)
 	}
-	fixed, err := otlpJSONIDs(body)
 	if err != nil {
-		return err
+		return &otlpDecodeError{err}
 	}
-	return protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(fixed, msg)
+	return nil
 }
 
 // otlpIDKeys are the OTLP/JSON fields that carry trace and span ids. OTLP/JSON
@@ -211,7 +244,6 @@ func otlpJSONIDs(body []byte) ([]byte, error) {
 // writeOTLPResponse answers with an Export*ServiceResponse: empty, or with
 // partial_success when some records were rejected.
 func writeOTLPResponse(w http.ResponseWriter, asJSON bool, signal otlpSignal, rejected int64) {
-	msg := "some records had an invalid trace or span id"
 	if asJSON {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -220,29 +252,44 @@ func writeOTLPResponse(w http.ResponseWriter, asJSON bool, signal otlpSignal, re
 			return
 		}
 		field := "rejectedSpans"
-		if signal == otlpLogs {
+		switch signal {
+		case otlpLogs:
 			field = "rejectedLogRecords"
+		case otlpMetrics:
+			field = "rejectedDataPoints"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"partialSuccess": map[string]any{field: fmt.Sprint(rejected), "errorMessage": msg},
+			"partialSuccess": map[string]any{field: fmt.Sprint(rejected), "errorMessage": otlpRejectReason(signal)},
 		})
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(otlpResponseProto(signal, rejected))
+}
+
+func otlpRejectReason(signal otlpSignal) string {
+	if signal == otlpMetrics {
+		return "some data points had no name or no finite value"
+	}
+	return "some records had an invalid trace or span id"
+}
+
+// otlpResponseProto is an Export*ServiceResponse as protobuf; the three
+// signals share one wire shape.
+func otlpResponseProto(signal otlpSignal, rejected int64) []byte {
 	if rejected == 0 {
-		return
+		return nil
 	}
 	// partial_success = 1 { rejected_* = 1 (int64); error_message = 2 }
 	var inner []byte
 	inner = protowire.AppendTag(inner, 1, protowire.VarintType)
 	inner = protowire.AppendVarint(inner, uint64(rejected))
 	inner = protowire.AppendTag(inner, 2, protowire.BytesType)
-	inner = protowire.AppendString(inner, msg)
+	inner = protowire.AppendString(inner, otlpRejectReason(signal))
 	var out []byte
 	out = protowire.AppendTag(out, 1, protowire.BytesType)
-	out = protowire.AppendBytes(out, inner)
-	_, _ = w.Write(out)
+	return protowire.AppendBytes(out, inner)
 }
 
 // Span flags (OTLP SpanFlags): the parent context is known to be remote.
@@ -589,7 +636,7 @@ func otlpValue(v *commonpb.AnyValue) any {
 	case *commonpb.AnyValue_IntValue:
 		return t.IntValue
 	case *commonpb.AnyValue_DoubleValue:
-		return t.DoubleValue
+		return otlpDouble(t.DoubleValue)
 	case *commonpb.AnyValue_BytesValue:
 		return base64.StdEncoding.EncodeToString(t.BytesValue)
 	case *commonpb.AnyValue_ArrayValue:

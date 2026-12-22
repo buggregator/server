@@ -346,12 +346,21 @@ func (a *App) Run() {
 		}
 	}()
 
+	// OTLP/HTTP on its standard port, for SDKs with a default endpoint.
+	var otlpSrv *http.Server
+	if a.cfg.OTLP.HTTPAddr != "" && a.cfg.Modules.IsEnabled("sentry") {
+		otlpSrv = serveOTLPHTTP(a.cfg.OTLP.HTTPAddr, handler)
+	}
+
 	// A start after a self-update is good once everything serves.
 	selfupdate.Ready()
 
 	<-ctx.Done()
 	slog.Info("shutting down...")
 	_ = srv.Shutdown(context.Background())
+	if otlpSrv != nil {
+		_ = otlpSrv.Shutdown(context.Background())
+	}
 	tcpManager.Wait()
 }
 
@@ -429,6 +438,37 @@ func listenHTTP(addr string) (net.Listener, error) {
 		return nil, fmt.Errorf("http: listen on %s: %w (change it with -http-addr or HTTP_ADDR)", addr, err)
 	}
 	return ln, nil
+}
+
+// serveOTLPHTTP serves next on addr for the three standard OTLP/HTTP paths
+// only: the UI and its API stay on the main port. It is optional: a taken port
+// (an OpenTelemetry Collector or Jaeger on this machine) is logged, nil comes
+// back and the rest runs.
+func serveOTLPHTTP(addr string, next http.Handler) *http.Server {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		slog.Warn("optional server is off: it could not start", "name", "otlp-http", "addr", addr, "err", err)
+		return nil
+	}
+	only := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// OPTIONS: the CORS preflight of browser SDKs.
+		if r.Method == http.MethodPost || r.Method == http.MethodOptions {
+			switch r.URL.Path {
+			case "/v1/traces", "/v1/logs", "/v1/metrics":
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	})
+	srv := &http.Server{Handler: only, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		slog.Info("server started", "name", "otlp-http", "addr", addr)
+		if err := srv.Serve(ln); err != http.ErrServerClosed {
+			slog.Error("OTLP HTTP server error", "err", err)
+		}
+	}()
+	return srv
 }
 
 // idleSeconds is xdebug idle_timeout_seconds as GET /api/xdebug shows it

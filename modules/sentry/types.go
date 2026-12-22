@@ -414,6 +414,9 @@ type MetricRecord struct {
 	Unit       string         `json:"unit"`
 	Timestamp  FlexibleTS     `json:"timestamp"` // epoch seconds, or RFC 3339 from sentry-go (time.Time)
 	Attributes map[string]any `json:"attributes"`
+
+	Source      string `json:"-"` // "otel" for OTLP metrics; empty = sentry
+	ServiceName string `json:"-"` // OTel resource service.name
 }
 
 // effectiveMessage returns the event message, checking logentry fallback.

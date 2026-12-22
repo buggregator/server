@@ -23,8 +23,8 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 
 	stmt, err := tx.Prepare(
 		`INSERT INTO sentry_metrics
-			(id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, project_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, project_id, source, service_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("prepare sentry_metrics: %w", err)
@@ -54,6 +54,8 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 			attrs,
 			parseLogTimestamp(m.Timestamp.Number()),
 			project,
+			spanSource(m.Source),
+			nullIfEmpty(firstNonEmpty(m.ServiceName, sentryLogService(m.Attributes))),
 		)
 		if err != nil {
 			return fmt.Errorf("insert sentry_metrics: %w", err)

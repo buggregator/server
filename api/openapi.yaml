@@ -2595,7 +2595,7 @@ paths:
       tags:
       - Sentry
       operationId: sentryListMetrics
-      summary: List Sentry trace metrics, newest first.
+      summary: List Sentry and OpenTelemetry metrics, newest first.
       security:
       - authToken: []
       parameters:
@@ -2612,6 +2612,17 @@ paths:
       - name: trace_id
         in: query
         description: Only metrics of this trace.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only metrics from a Sentry SDK (`sentry`) or OpenTelemetry (`otel`).
+        schema:
+          type: string
+          enum: [sentry, otel]
+      - name: service
+        in: query
+        description: Exact service name.
         schema:
           type: string
       - name: search
@@ -2661,6 +2672,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryMetricList'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
@@ -8070,6 +8083,8 @@ components:
       - span_id
       - metric_ts
       - attributes
+      - source
+      - service_name
       properties:
         id:
           type: string
@@ -8094,6 +8109,12 @@ components:
           description: Metric time, ISO; empty when unknown.
         attributes:
           description: Metric attributes JSON as stored; null when absent.
+        source:
+          type: string
+          enum: [sentry, otel]
+        service_name:
+          type: string
+          description: Service that sent the metric; empty when unknown.
     SentryServiceMap:
       type: object
       required:

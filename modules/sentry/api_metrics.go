@@ -8,14 +8,21 @@ import (
 )
 
 // handleMetricsList lists stored trace metrics, newest first.
-// Filters: name, type (counter, gauge, distribution), trace_id, from/to/window, and search -
+// Filters: name, type (counter, gauge, distribution), trace_id, source (sentry,
+// otel), service, from/to/window, and search -
 // a part of the name, case-insensitive for ASCII as LIKE is.
 func handleMetricsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		limit, offset := pagination(r, 100)
 		q := r.URL.Query()
 
-		query := `SELECT id, trace_id, span_id, name, type, value, unit, attributes, metric_ts
+		source, ok := sourceParam(r)
+		if !ok {
+			apiError(w, "source must be sentry or otel", http.StatusBadRequest)
+			return
+		}
+
+		query := `SELECT id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, source, service_name
 			FROM sentry_metrics`
 		countQuery := `SELECT COUNT(*) FROM sentry_metrics`
 
@@ -27,6 +34,14 @@ func handleMetricsList(db *sql.DB) http.HandlerFunc {
 				conditions = append(conditions, filter+" = ?")
 				args = append(args, v)
 			}
+		}
+		if source != "" {
+			conditions = append(conditions, "source = ?")
+			args = append(args, source)
+		}
+		if v := q.Get("service"); v != "" {
+			conditions = append(conditions, "service_name = ?")
+			args = append(args, v)
 		}
 		if v := q.Get("search"); v != "" {
 			conditions = append(conditions, `name LIKE ? ESCAPE '\'`)
@@ -65,8 +80,10 @@ func handleMetricsList(db *sql.DB) http.HandlerFunc {
 				unit                 sql.NullString
 				attrsStr             sql.NullString
 				metricTS             sql.NullString
+				metricSource         string
+				serviceName          sql.NullString
 			)
-			if err := rows.Scan(&id, &traceID, &spanID, &name, &metricType, &value, &unit, &attrsStr, &metricTS); err != nil {
+			if err := rows.Scan(&id, &traceID, &spanID, &name, &metricType, &value, &unit, &attrsStr, &metricTS, &metricSource, &serviceName); err != nil {
 				apiError(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -77,15 +94,17 @@ func handleMetricsList(db *sql.DB) http.HandlerFunc {
 			}
 
 			data = append(data, map[string]any{
-				"id":         id,
-				"name":       name,
-				"type":       metricType,
-				"value":      value,
-				"unit":       scanNullString(unit),
-				"trace_id":   scanNullString(traceID),
-				"span_id":    scanNullString(spanID),
-				"metric_ts":  scanNullString(metricTS),
-				"attributes": attrs,
+				"id":           id,
+				"name":         name,
+				"type":         metricType,
+				"value":        value,
+				"unit":         scanNullString(unit),
+				"trace_id":     scanNullString(traceID),
+				"span_id":      scanNullString(spanID),
+				"metric_ts":    scanNullString(metricTS),
+				"attributes":   attrs,
+				"source":       metricSource,
+				"service_name": scanNullString(serviceName),
 			})
 		}
 

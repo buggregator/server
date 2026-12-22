@@ -28,6 +28,9 @@ type ServerConfig struct {
 	Address string
 	Handler ConnectionHandler // For generic TCP accept loop.
 	Starter Starter           // For self-managed servers (SMTP, etc.).
+	// Optional: a Starter that cannot start (its port is taken) is logged and
+	// left off instead of stopping the whole server.
+	Optional bool
 }
 
 // Manager starts and stops TCP servers.
@@ -47,6 +50,10 @@ func (m *Manager) Start(ctx context.Context) error {
 	for _, sc := range m.servers {
 		if sc.Starter != nil {
 			if err := sc.Starter.Start(ctx); err != nil {
+				if sc.Optional {
+					slog.Warn("optional server is off: it could not start", "name", sc.Name, "addr", sc.Address, "err", err)
+					continue
+				}
 				return err
 			}
 			m.starters = append(m.starters, sc.Starter)

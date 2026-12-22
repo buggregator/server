@@ -6,6 +6,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/server/tcp"
 	"github.com/buggregator/server/v2/internal/storage"
 )
 
@@ -16,7 +17,11 @@ type Module struct {
 	fetchSource sourceFetcher
 	crons       *cronChecker
 	profiles    bool
+	grpcAddr    string
 }
+
+// SetOTLPGRPC sets the listen address of the OTLP/gRPC receiver; empty = off.
+func (m *Module) SetOTLPGRPC(addr string) { m.grpcAddr = addr }
 
 // SetSourceFetch sets where source code of JS frames may be fetched from:
 // SourceFetchPrivate (default), SourceFetchAny or SourceFetchOff.
@@ -82,7 +87,24 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	}
 }
 
-func (m *Module) HTTPHandler() module.HTTPIngestionHandler {
+func (m *Module) HTTPHandler() module.HTTPIngestionHandler { return m.newHandler() }
+
+// TCPServers is the OTLP/gRPC receiver. It is optional: 4317 is often taken by
+// an OpenTelemetry Collector or Jaeger on the same machine, and that must not
+// stop Buggregator.
+func (m *Module) TCPServers() []tcp.ServerConfig {
+	if m.grpcAddr == "" {
+		return nil
+	}
+	return []tcp.ServerConfig{{
+		Name:     "otlp-grpc",
+		Address:  m.grpcAddr,
+		Starter:  newOTLPGRPCServer(m.grpcAddr, m.newHandler()),
+		Optional: true,
+	}}
+}
+
+func (m *Module) newHandler() *handler {
 	return &handler{db: m.db, notifyStored: m.notifyStored, fetchSource: m.fetchSource, profiles: m.profiles}
 }
 
