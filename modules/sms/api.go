@@ -28,6 +28,10 @@ func (m *Module) handleWait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if err := waitapi.CheckParams(q, "to", "from", "message_contains", "gateway", "project", "since", "timeout", "count"); err != nil {
+		waitapi.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	waitapi.Serve(w, r, m.waiter, event.FindOptions{Type: "sms", Project: q.Get("project")}, func(ev event.Event) bool {
 		return matchMessage(ev.Payload, q)
 	})

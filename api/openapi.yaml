@@ -718,7 +718,7 @@ paths:
       description: >-
         Answers at once with the newest stored events that match, otherwise holds the request until enough arrive or
         the timeout passes (408). Covers what the feed shows; Sentry and OpenTelemetry traces, logs and metrics have
-        no feed event and are not seen here.
+        no feed event and are not seen here. An unknown or empty parameter is 400; an unknown type is not, it times out.
       security:
       - authToken: []
       parameters:

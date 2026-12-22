@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +73,23 @@ func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.Fin
 	default:
 		JSON(w, http.StatusOK, map[string]any{"data": events})
 	}
+}
+
+// CheckParams refuses a query parameter that is not in allowed, or is empty
+// (?since=$CURSOR with the variable unset): ignored, either would widen what
+// the test sees, and it could pass on the wrong event.
+func CheckParams(q url.Values, allowed ...string) error {
+	for name, values := range q {
+		if !slices.Contains(allowed, name) {
+			return fmt.Errorf("%s: unknown parameter", name)
+		}
+		for _, v := range values {
+			if strings.TrimSpace(v) == "" {
+				return fmt.Errorf("%s: empty, leave it out instead", name)
+			}
+		}
+	}
+	return nil
 }
 
 // ParseTime reads a moment from query parameter name: RFC 3339 (a cursor),

@@ -1,7 +1,10 @@
 package http
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +44,10 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 
 	protect("GET /api/events/wait", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if err := checkWaitParams(q); err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		opts := event.FindOptions{Type: q.Get("type"), Project: q.Get("project"), Filters: parseFacetFilters(q)}
 		switch opts.Type {
 		case "":
@@ -59,11 +66,34 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 	protect("GET /api/assert/no-errors", noErrorsHandler(store, previews))
 }
 
+// checkWaitParams also refuses a tag that is not name:value, which
+// parseFacetFilters skips.
+func checkWaitParams(q url.Values) error {
+	allowed := []string{"type", "project", "since", "q", "timeout", "count"}
+	for _, key := range append([]string{"tag"}, facetParams...) {
+		allowed = append(allowed, key, "not."+key)
+	}
+	if err := waitapi.CheckParams(q, allowed...); err != nil {
+		return err
+	}
+	for _, v := range slices.Concat(q["tag"], q["not.tag"]) {
+		name, value, _ := strings.Cut(v, ":")
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(value) == "" {
+			return fmt.Errorf("tag: %q is not name:value", v)
+		}
+	}
+	return nil
+}
+
 // noErrorsHandler answers whether the app stayed clean in a time window.
 // Every bad parameter is 400: a typo must not read as "no errors".
 func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if err := waitapi.CheckParams(q, "since", "until", "project", "include", "fail_status"); err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		since, err := waitapi.ParseTime(q, "since")
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
