@@ -247,9 +247,9 @@ func (m *metricData) interval() float64 {
 // A running total is compared with the point before. A total that went down
 // was restarted and counts from zero, and so does the first point of a stream
 // that is known to be new (fresh). Otherwise the first total has an unknown
-// past and adds nothing, so a chart does not open with a spike. add gets
-// restarted for a point that follows a restart.
-func (s *metricStream) increases(m metricID, seen firstSeen, add func(p metricPoint, d histogram, quantiles map[string]any, restarted bool)) {
+// past and adds nothing, so a chart does not open with a spike. For a point
+// that follows a restart add gets the time of the point before it.
+func (s *metricStream) increases(m metricID, seen firstSeen, add func(p metricPoint, d histogram, quantiles map[string]any, before time.Time)) {
 	read := func(p metricPoint) (histogram, map[string]any) {
 		if p.attrs != "" {
 			if h, quantiles, ok := readHistogram(p.attrs); ok {
@@ -264,7 +264,7 @@ func (s *metricStream) increases(m metricID, seen firstSeen, add func(p metricPo
 	if !s.runningTotal(m.source) {
 		for _, p := range s.points {
 			d, quantiles := read(p)
-			add(p, d, quantiles, false)
+			add(p, d, quantiles, time.Time{})
 		}
 		return
 	}
@@ -273,13 +273,17 @@ func (s *metricStream) increases(m metricID, seen firstSeen, add func(p metricPo
 		now, quantiles := read(p)
 		if i == 0 {
 			if seen.fresh(s) {
-				add(p, now, quantiles, false)
+				add(p, now, quantiles, time.Time{})
 			} else {
-				add(p, histogram{}, quantiles, false)
+				add(p, histogram{}, quantiles, time.Time{})
 			}
 		} else {
 			d, continues := now.since(prev)
-			add(p, d, quantiles, !continues)
+			var before time.Time
+			if !continues {
+				before = s.points[i-1].at
+			}
+			add(p, d, quantiles, before)
 		}
 		prev = now
 	}
@@ -307,6 +311,31 @@ func (f firstSeen) fresh(s *metricStream) bool {
 		return true
 	}
 	return at.Sub(f[s.sameProcess()+"\x00"+s.start]) >= time.Second
+}
+
+// restarts are the gaps the restarts of each process lie in, one per series.
+type restarts map[string][][2]time.Time
+
+func (r restarts) add(s *metricStream, before, at time.Time) {
+	r[s.sameProcess()] = append(r[s.sameProcess()], [2]time.Time{before, at})
+}
+
+// times gives one time per restart: a process restarts all its series at once,
+// but a rare one (status=error) shows it only with its next point.
+func (r restarts) times() []int64 {
+	out := []int64{}
+	for _, gaps := range r {
+		slices.SortFunc(gaps, func(a, b [2]time.Time) int { return a[1].Compare(b[1]) })
+		var last time.Time
+		for _, gap := range gaps {
+			if last.IsZero() || !gap[0].Before(last) {
+				last = gap[1]
+				out = append(out, last.Unix())
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // chartCell collects the points of one line in one step.
@@ -417,7 +446,7 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 	})
 
 	lines := map[string]*chartLine{}
-	resets := map[int64]bool{}
+	resets := restarts{}
 	lastSeen := map[string]time.Time{}
 	var bounds []float64
 	sharedBounds := true
@@ -439,19 +468,19 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 		// The same series under a later start: its process was restarted.
 		if before, ok := lastSeen[s.sameSeries()]; ok && s.start != "" && parseTS(s.start).After(before) {
 			if _, in := g.index(s.points[0].at); in {
-				resets[s.points[0].at.Unix()] = true
+				resets.add(s, before, s.points[0].at)
 			}
 		}
 		if last := s.points[len(s.points)-1].at; last.After(lastSeen[s.sameSeries()]) {
 			lastSeen[s.sameSeries()] = last
 		}
-		s.increases(m.id, seenFirst, func(p metricPoint, d histogram, quantiles map[string]any, restarted bool) {
+		s.increases(m.id, seenFirst, func(p metricPoint, d histogram, quantiles map[string]any, before time.Time) {
 			i, in := g.index(p.at)
 			if !in {
 				return
 			}
-			if restarted {
-				resets[p.at.Unix()] = true
+			if !before.IsZero() {
+				resets.add(s, before, p.at)
 			}
 			c := line.cells.at(i)
 			c.points++
@@ -540,16 +569,10 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 			exemplars = append(exemplars, e)
 		}
 	}
-	restarts := make([]int64, 0, len(resets))
-	for t := range resets {
-		restarts = append(restarts, t)
-	}
-	slices.Sort(restarts)
-
 	return map[string]any{
 		"name": m.id.name, "type": m.id.kind, "unit": m.id.unit, "source": m.id.source,
 		"from": g.from, "step": g.step, "steps": g.n, "partial": g.partial, "by": q.by,
-		"series_total": total, "series": series, "resets": restarts, "exemplars": exemplars,
+		"series_total": total, "series": series, "resets": resets.times(), "exemplars": exemplars,
 	}
 }
 

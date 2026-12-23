@@ -127,6 +127,9 @@ func TestMetricSeries_Counter(t *testing.T) {
 		{"a restart told by the total going down", "otel",
 			[]chartRow{total(5, 10, 0), total(15, 12, 0), total(25, 3, 0)},
 			"", map[string]string{"": "0,2,3,null,null,null"}, []any{float64(chartTime(25).Unix())}},
+		{"one restart is marked once, however late a series shows it", "otel",
+			[]chartRow{total(5, 10, -9000, "status", "ok"), total(5, 2, -9000, "status", "error"), total(25, 4, 18, "status", "ok"), total(45, 1, 18, "status", "error")},
+			"", map[string]string{"": "0,null,4,null,1,null"}, []any{float64(chartTime(25).Unix())}},
 		{"two processes of one name do not restart each other", "otel",
 			[]chartRow{total(5, 10, -9000), total(6, 100, -8000), total(15, 12, -9000), total(16, 105, -8000), total(25, 13, -9000), total(26, 106, -8000)},
 			"&step=30", map[string]string{"": "9,null"}, nil},
@@ -167,7 +170,7 @@ func TestMetricSeries_Counter(t *testing.T) {
 
 			// Rows stored before the series column give the same, but for what
 			// only the start time tells.
-			if strings.Contains(tt.name, "start") || strings.Contains(tt.name, "two processes") {
+			if strings.Contains(tt.name, "start time") || strings.Contains(tt.name, "just started") || strings.Contains(tt.name, "marked once") || strings.Contains(tt.name, "two processes") {
 				return
 			}
 			if _, err := db.Exec(`UPDATE sentry_metrics SET series = NULL, start_ts = NULL`); err != nil {
