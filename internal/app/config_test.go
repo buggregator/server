@@ -52,8 +52,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 	t.Run("all enabled by default", func(t *testing.T) {
 		cfg := ModulesConfig{}
 		types := cfg.EnabledTypes()
-		if len(types) != 13 {
-			t.Errorf("len = %d, want 13", len(types))
+		if len(types) != 14 {
+			t.Errorf("len = %d, want 14", len(types))
 		}
 	})
 
@@ -61,8 +61,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 		f := false
 		cfg := ModulesConfig{Sentry: &f, SMTP: &f}
 		types := cfg.EnabledTypes()
-		if len(types) != 11 {
-			t.Errorf("len = %d, want 11", len(types))
+		if len(types) != 12 {
+			t.Errorf("len = %d, want 12", len(types))
 		}
 		for _, typ := range types {
 			if typ == "sentry" || typ == "smtp" {

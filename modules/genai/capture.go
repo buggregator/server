@@ -249,8 +249,8 @@ func (e *exchange) readAnswer(chunks []chunk, cut bool) bool {
 	if e.name == "ollama" && events > 0 && c.Model == "" && c.Error == "" {
 		return false // some app's own /api/chat
 	}
+	c.Stream = !single // what came, whatever was asked: Ollama streams by default
 	if !single {
-		c.Stream = true
 		complete = e.api.end(c)
 		if output {
 			ms := firstOutput.Sub(e.start).Milliseconds()
