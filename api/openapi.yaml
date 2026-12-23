@@ -6877,8 +6877,18 @@ components:
           type: integer
         cached_tokens:
           type: integer
+        cache_write_tokens:
+          type: integer
+        reasoning_tokens:
+          type: integer
+        untokened_calls:
+          type: integer
+          description: Calls that are not in the token sums, because they report no tokens.
         cost_usd:
-          type: number
+          type:
+          - number
+          - 'null'
+          description: Estimate for the calls with a known cost. Null when there is none.
         unpriced_calls:
           type: integer
           description: Calls that are not in `cost_usd`, because their cost is not known.

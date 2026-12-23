@@ -236,16 +236,20 @@ func getCall(ctx context.Context, db *sql.DB, id string) (*callDetail, error) {
 }
 
 // totals sums up calls. Tokens and cost cover only the calls that report them:
-// UnpricedCalls says how many are missing from CostUSD.
+// UntokenedCalls and UnpricedCalls say how many are missing. CostUSD is null
+// when no call has a price.
 type totals struct {
-	Calls         int     `json:"calls"`
-	Errors        int     `json:"errors"`
-	ToolCalls     int     `json:"tool_calls"`
-	Input         int64   `json:"input_tokens"`
-	Output        int64   `json:"output_tokens"`
-	Cached        int64   `json:"cached_tokens"`
-	CostUSD       float64 `json:"cost_usd"`
-	UnpricedCalls int     `json:"unpriced_calls"`
+	Calls          int      `json:"calls"`
+	Errors         int      `json:"errors"`
+	ToolCalls      int      `json:"tool_calls"`
+	Input          int64    `json:"input_tokens"`
+	Output         int64    `json:"output_tokens"`
+	Cached         int64    `json:"cached_tokens"`
+	CacheWrite     int64    `json:"cache_write_tokens"`
+	Reasoning      int64    `json:"reasoning_tokens"`
+	UntokenedCalls int      `json:"untokened_calls"`
+	CostUSD        *float64 `json:"cost_usd"`
+	UnpricedCalls  int      `json:"unpriced_calls"`
 
 	TTFT     percentiles `json:"ttft_ms"`
 	Duration percentiles `json:"duration_ms"`
@@ -274,8 +278,14 @@ func (t *totals) add(c *Call) {
 	t.Input += val(c.Input)
 	t.Output += val(c.Output)
 	t.Cached += val(c.Cached)
+	t.CacheWrite += val(c.CacheWrite)
+	t.Reasoning += val(c.Reasoning)
+	if c.Input == nil && c.Output == nil {
+		t.UntokenedCalls++
+	}
 	if c.CostUSD != nil {
-		t.CostUSD += *c.CostUSD
+		sum := t.cost() + *c.CostUSD
+		t.CostUSD = &sum
 	} else {
 		t.UnpricedCalls++
 	}
@@ -283,6 +293,13 @@ func (t *totals) add(c *Call) {
 		t.ttft = append(t.ttft, *c.TTFTMs)
 	}
 	t.duration = append(t.duration, c.DurationMs)
+}
+
+func (t *totals) cost() float64 {
+	if t.CostUSD == nil {
+		return 0
+	}
+	return *t.CostUSD
 }
 
 func (t *totals) finish() {
@@ -304,7 +321,7 @@ func stats(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `SELECT provider, model, error, input_tokens, output_tokens, cached_tokens,
-		cost_usd, ttft_ms, duration_ms, tool_calls FROM genai_calls`+where, args...)
+		cache_write_tokens, reasoning_tokens, cost_usd, ttft_ms, duration_ms, tool_calls FROM genai_calls`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +331,8 @@ func stats(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error
 	byModel := map[[2]string]*modelTotals{}
 	for rows.Next() {
 		var c Call
-		if err := rows.Scan(&c.Provider, &c.Model, &c.Error, &c.Input, &c.Output, &c.Cached, &c.CostUSD, &c.TTFTMs, &c.DurationMs, &c.ToolCalls); err != nil {
+		if err := rows.Scan(&c.Provider, &c.Model, &c.Error, &c.Input, &c.Output, &c.Cached,
+			&c.CacheWrite, &c.Reasoning, &c.CostUSD, &c.TTFTMs, &c.DurationMs, &c.ToolCalls); err != nil {
 			return nil, err
 		}
 		all.add(&c)
@@ -336,8 +354,8 @@ func stats(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error
 	}
 	sort.Slice(models, func(i, j int) bool {
 		a, b := models[i], models[j]
-		if a.CostUSD != b.CostUSD {
-			return a.CostUSD > b.CostUSD
+		if a.cost() != b.cost() {
+			return a.cost() > b.cost()
 		}
 		if a.Calls != b.Calls {
 			return a.Calls > b.Calls

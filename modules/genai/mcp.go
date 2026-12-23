@@ -79,7 +79,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 		Name: "genai_stats",
 		Description: "Totals of language model calls, overall and by model: calls, errors, tokens, estimated cost in USD, p50 and p95 of duration " +
 			"and time to the first token. Filter by trace_id or conversation_id to see what one request or one agent run cost. " +
-			"unpriced_calls are not in the cost.",
+			"unpriced_calls are not in the cost, which is null when no call has a price; untokened_calls are not in the tokens.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in filterInput) (*sdkmcp.CallToolResult, any, error) {
 		res, err := stats(ctx, m.db, in.query())
 		return toolResult(res, err)

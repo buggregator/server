@@ -240,6 +240,35 @@ func TestSpans_OnlyModelCallsCount(t *testing.T) {
 	}
 }
 
+// What is not known is counted apart and never shown as a cost of 0.
+func TestStats_UnknownCostAndTokens(t *testing.T) {
+	m, db := newModule(t)
+	call := func(id, model string, u Usage) *Call {
+		return &Call{ID: id, Source: SourceSpan, SpanID: id, TraceID: id, Provider: "openai", RequestModel: model, StartedAt: start, Usage: u}
+	}
+	record(t, m,
+		call("a", "gpt-4o", Usage{Input: ptr(1000), Output: ptr(100), CacheWrite: ptr(5), Reasoning: ptr(7)}),
+		call("b", "gpt-4o", Usage{}),
+		call("c", "my-model", Usage{Input: ptr(10), Output: ptr(1)}))
+	for _, tt := range []struct {
+		model               string
+		priced              bool
+		unpriced, untokened int
+	}{{"", true, 2, 1}, {"gpt-4o", true, 1, 1}, {"my-model", false, 1, 0}, {"none", false, 0, 0}} {
+		res, err := stats(context.Background(), db, url.Values{"model": {tt.model}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res["total"].(totals)
+		if (got.CostUSD != nil) != tt.priced || got.UnpricedCalls != tt.unpriced || got.UntokenedCalls != tt.untokened {
+			t.Errorf("%q: cost %v, %d unpriced, %d untokened", tt.model, got.CostUSD, got.UnpricedCalls, got.UntokenedCalls)
+		}
+		if tt.model == "" && (got.Input != 1010 || got.CacheWrite != 5 || got.Reasoning != 7) {
+			t.Errorf("in %d, cache write %d, reasoning %d", got.Input, got.CacheWrite, got.Reasoning)
+		}
+	}
+}
+
 // Sentry SDKs: a child span and the root span of a transaction, and Span v2.
 func TestSpans_Sentry(t *testing.T) {
 	const data = `"gen_ai.system":"openai","gen_ai.request.model":"gpt-4o-mini","gen_ai.request.temperature":0.2,
