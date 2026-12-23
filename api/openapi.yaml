@@ -59,6 +59,8 @@ tags:
 - name: SMTP
 - name: Attachments
 - name: Mocks
+- name: HTTP proxy
+  description: Rules of the HTTP proxy, its CA certificate, replay and export of captured requests
 - name: Xdebug
 - name: Xdebug traces
 - name: Profiler
@@ -1026,6 +1028,97 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/http-dump/{uuid}/replay:
+    post:
+      tags:
+      - HTTP proxy
+      operationId: httpDumpReplay
+      summary: Send a captured request again
+      description: Sends the captured request, with the changes given, and stores the exchange as a new HTTP dump with `replayed_from`. Redirects are not followed. Where it may connect to is the http_replay option. Cloud metadata and link-local addresses are always refused. When there was no answer the status is 200 too, with `error` set and `status_code` 0. A body that was not stored whole (over 512 KB, binary, multipart upload) must be given.
+      security:
+      - authToken: []
+      parameters:
+      - name: uuid
+        in: path
+        required: true
+        description: UUID of an http-dump event.
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayInput'
+      responses:
+        '200':
+          description: The answer, or why there was none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: The request cannot be sent as asked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockValidationError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/http-dumps/export:
+    get:
+      tags:
+      - HTTP proxy
+      operationId: httpDumpExport
+      summary: Export captured requests as curl, .http or HAR
+      description: Captured credentials are included.
+      security:
+      - authToken: []
+      parameters:
+      - name: uuids
+        in: query
+        required: true
+        description: UUIDs of http-dump events, separated by commas, at most 100.
+        schema:
+          type: string
+      - name: format
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - curl
+          - http
+          - har
+      responses:
+        '200':
+          description: The file, as an attachment.
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+                description: HAR 1.2.
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/me:
     get:
       tags:
@@ -1886,6 +1979,204 @@ paths:
             text/plain:
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/proxy/ca.crt:
+    get:
+      tags:
+      - HTTP proxy
+      operationId: proxyCACertificate
+      summary: The HTTP proxy's CA certificate
+      description: Clients must trust it to send HTTPS through the proxy. Public also when auth is on. The private key is never served.
+      security: []
+      responses:
+        '200':
+          description: PEM certificate.
+          content:
+            application/x-x509-ca-cert:
+              schema:
+                type: string
+        '500':
+          description: No certificate.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/proxy/rules:
+    get:
+      tags:
+      - HTTP proxy
+      operationId: proxyListRules
+      summary: List all HTTP proxy rules in matching order
+      description: Rules from the config file come first, then stored rules by position.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: Rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyRuleList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - HTTP proxy
+      operationId: proxyCreateRule
+      summary: Create an HTTP proxy rule
+      description: The new rule gets source api and goes last. At most 500 stored rules.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProxyRuleInput'
+      responses:
+        '201':
+          description: Created rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyRule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Invalid rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockValidationError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/proxy/rules/order:
+    post:
+      tags:
+      - HTTP proxy
+      operationId: proxyOrderRules
+      summary: Reorder the stored rules
+      description: The listed rules go first, in that order. The rest keep their order after them.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MockOrderInput'
+      responses:
+        '200':
+          description: Rules in the new order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyRuleList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/proxy/rules/{id}:
+    get:
+      tags:
+      - HTTP proxy
+      operationId: proxyGetRule
+      summary: Get one HTTP proxy rule
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Proxy rule ID.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyRule'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags:
+      - HTTP proxy
+      operationId: proxyUpdateRule
+      summary: Replace a stored HTTP proxy rule
+      description: Replaces all editable fields. Config rules are read-only (409).
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Proxy rule ID.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProxyRuleInput'
+      responses:
+        '200':
+          description: Updated rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyRule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Invalid rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockValidationError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags:
+      - HTTP proxy
+      operationId: proxyDeleteRule
+      summary: Delete a stored HTTP proxy rule
+      description: Config rules are read-only (409).
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Proxy rule ID.
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/projects:
@@ -8855,6 +9146,255 @@ components:
         status:
           type: boolean
           const: true
+    ProxyRule:
+      type: object
+      required:
+      - id
+      - name
+      - host
+      - method
+      - path
+      - conditions
+      - action
+      - status
+      - headers
+      - body
+      - template
+      - seed
+      - delay_ms
+      - jitter_ms
+      - probability
+      - enabled
+      - position
+      - source
+      - read_only
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        host:
+          type: string
+          description: Host name, * is any text (api.stripe.com, *.stripe.com, localhost:3000). Empty means every host.
+        method:
+          type: string
+          description: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS or ANY.
+          default: ANY
+        path:
+          type: string
+          description: Exact segments, {param} for one segment, a trailing * for the rest.
+          default: /*
+        conditions:
+          type: array
+          description: All must hold, as in mock rules.
+          items:
+            $ref: '#/components/schemas/MockCondition'
+        action:
+          type: string
+          description: respond answers from the rule, pass lets the real API answer, reset drops the connection, timeout never
+            answers (the connection is closed after 5 minutes).
+          enum:
+          - respond
+          - pass
+          - reset
+          - timeout
+          default: respond
+        status:
+          type: integer
+          description: For respond, 200-599. 0 for the other actions.
+          default: 200
+        headers:
+          type: object
+          description: For respond.
+          additionalProperties:
+            type: string
+        body:
+          type: string
+          description: For respond, at most 1 MB.
+        template:
+          type: boolean
+          description: Body and header values are Go templates, as in mock rules.
+        seed:
+          type: integer
+          format: int64
+          description: 'Not 0: template fake data is the same on every request.'
+        delay_ms:
+          type: integer
+          description: Wait before the action, 0-60000 ms.
+        jitter_ms:
+          type: integer
+          description: Plus a random wait of up to this, 0-60000 ms.
+        probability:
+          type: integer
+          description: Percent of matching requests the rule acts on, 1-100. The others go to the next rule.
+          default: 100
+        enabled:
+          type: boolean
+          default: true
+        position:
+          type: integer
+        source:
+          type: string
+          enum:
+          - config
+          - api
+          - mcp
+          description: config (buggregator.yaml, read-only), api (UI/REST) or mcp.
+        read_only:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          description: Omitted when empty.
+        updated_at:
+          type: string
+          format: date-time
+          description: Omitted when empty.
+    ProxyRuleInput:
+      type: object
+      description: Body for creating or replacing a rule. Body size limit 2 MB.
+      properties:
+        name:
+          type: string
+        host:
+          type: string
+          description: Host name, * is any text (api.stripe.com, *.stripe.com, localhost:3000). Empty means every host.
+        method:
+          type: string
+          description: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS or ANY.
+          default: ANY
+        path:
+          type: string
+          description: Exact segments, {param} for one segment, a trailing * for the rest.
+          default: /*
+        conditions:
+          type: array
+          description: All must hold, as in mock rules.
+          items:
+            $ref: '#/components/schemas/MockCondition'
+        action:
+          type: string
+          description: respond answers from the rule, pass lets the real API answer, reset drops the connection, timeout never
+            answers (the connection is closed after 5 minutes).
+          enum:
+          - respond
+          - pass
+          - reset
+          - timeout
+          default: respond
+        status:
+          type: integer
+          description: For respond, 200-599. 0 for the other actions.
+          default: 200
+        headers:
+          type: object
+          description: For respond.
+          additionalProperties:
+            type: string
+        body:
+          type: string
+          description: For respond, at most 1 MB.
+        template:
+          type: boolean
+          description: Body and header values are Go templates, as in mock rules.
+        seed:
+          type: integer
+          format: int64
+          description: 'Not 0: template fake data is the same on every request.'
+        delay_ms:
+          type: integer
+          description: Wait before the action, 0-60000 ms.
+        jitter_ms:
+          type: integer
+          description: Plus a random wait of up to this, 0-60000 ms.
+        probability:
+          type: integer
+          description: Percent of matching requests the rule acts on, 1-100. The others go to the next rule.
+          default: 100
+        enabled:
+          type: boolean
+          default: true
+    ProxyRuleList:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProxyRule'
+    ReplayInput:
+      type: object
+      description: What to change in the captured request. An empty body repeats it as it was.
+      properties:
+        url:
+          type: string
+          description: Full http(s) URL. Required when the request was sent to Buggregator itself, not through its proxy.
+        method:
+          type: string
+        headers:
+          type: object
+          description: Set over the captured headers. null removes one.
+          additionalProperties:
+            type:
+            - string
+            - 'null'
+        body:
+          type: string
+    ReplayResult:
+      type: object
+      required:
+      - uuid
+      - status_code
+      - headers
+      - body
+      - duration_ms
+      properties:
+        uuid:
+          type: string
+          description: The new http-dump event.
+        status_code:
+          type: integer
+          description: 0 when there was no answer.
+        headers:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        body:
+          type: string
+          description: Decoded, the first 512 KB.
+        duration_ms:
+          type: number
+        error:
+          type: string
+          description: Why there was no answer.
+    MockCondition:
+      type: object
+      required:
+      - in
+      - name
+      properties:
+        in:
+          type: string
+          enum:
+          - header
+          - body
+        name:
+          type: string
+          description: Header name (any case), or JSON body path like a.b, items.0.id, items.*.id.
+        op:
+          type: string
+          enum:
+          - equals
+          - not_equals
+          - exists
+          - not_exists
+          default: equals
+        value:
+          type: string
+          description: Compared by the field's type. Not used by exists and not_exists.
     MockValidationError:
       type: object
       required:
