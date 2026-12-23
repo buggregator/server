@@ -78,7 +78,7 @@ func store(ctx context.Context, db *sql.DB, c *Call) (bool, error) {
 	if c.Project == "" {
 		c.Project = "default"
 	}
-	detail, err := json.Marshal(c.Detail)
+	detail, err := searchableJSON(c.Detail)
 	if err != nil {
 		return false, err
 	}
@@ -87,12 +87,24 @@ func store(ctx context.Context, db *sql.DB, c *Call) (bool, error) {
 		c.ID, c.Source, c.EventUUID, c.TraceID, c.SpanID, c.ConversationID, c.ResponseID, c.Project, c.Service,
 		c.Provider, c.API, c.Host, c.Model, c.RequestModel, c.Stream, c.StatusCode, c.Error, c.FinishReason,
 		c.Input, c.Output, c.Cached, c.CacheWrite, c.Reasoning, c.CostUSD,
-		c.StartedAt.UnixMilli(), c.DurationMs, c.TTFTMs, c.ToolCalls, c.Prompt, c.Answer, string(detail))
+		c.StartedAt.UnixMilli(), c.DurationMs, c.TTFTMs, c.ToolCalls, c.Prompt, c.Answer, detail)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, tx.Commit()
+	// A span sent again is not stored, and the call it matched stays.
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// searchableJSON is JSON with <, > and & as they are, for the text search.
+func searchableJSON(v any) (string, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(v)
+	return strings.TrimSpace(b.String()), err
 }
 
 // place gives a proxied call what only its span knows.
@@ -108,12 +120,19 @@ func place(proxied, span *Call) {
 	}
 }
 
-// findTwin is the same answer seen by the other source and not joined yet.
+// twinWithin is how far apart the two sources may see one call start. Test
+// servers often give every answer the same id.
+const twinWithin = 5 * time.Minute
+
+// findTwin is the same answer seen by the other source and not joined yet, the
+// closest in time.
 func findTwin(ctx context.Context, tx *sql.Tx, c *Call, source string) (*Call, Detail, error) {
 	var raw string
 	var d Detail
+	started := c.StartedAt.UnixMilli()
 	twin, err := scanCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls
-		WHERE response_id = ? AND source = ? AND (event_uuid = '' OR span_id = '') LIMIT 1`, c.ResponseID, source), &raw)
+		WHERE response_id = ? AND source = ? AND (event_uuid = '' OR span_id = '') AND ABS(started_at - ?) <= ?
+		ORDER BY ABS(started_at - ?) LIMIT 1`, c.ResponseID, source, started, twinWithin.Milliseconds(), started), &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, d, nil
 	}

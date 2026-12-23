@@ -54,6 +54,22 @@ func (a attributes) value(keys ...string) any {
 	return v
 }
 
+// content reads an attribute that is messages, parts or plain text: a list, an
+// object with messages or a role, else the text as it came. An answer that is
+// itself a number or a JSON object is text.
+func (a attributes) content(keys ...string) any {
+	v := a.value(keys...)
+	switch t := v.(type) {
+	case nil, string, []any:
+		return v
+	case object:
+		if t["messages"] != nil || t["role"] != nil {
+			return v
+		}
+	}
+	return first(a.text(keys...), jsonText(v))
+}
+
 func (m *Module) observeSpans(spans []sentry.ObservedSpan) {
 	for i := range spans {
 		c := spanCall(&spans[i])
@@ -155,28 +171,34 @@ func spanConversation(c *Call, a attributes) {
 	}
 
 	d := &c.Detail
-	switch sys := a.value("gen_ai.system_instructions", "gen_ai.system.message").(type) {
+	switch sys := a.content("gen_ai.system_instructions", "gen_ai.system.message").(type) {
 	case string:
 		d.Messages = append(d.Messages, Message{Role: "system", Parts: []Part{{Type: PartText, Content: sys}}})
 	case []any:
 		d.Messages = append(d.Messages, Message{Role: "system", Parts: spanParts(sys)})
 	}
-	switch in := a.value("gen_ai.input.messages", "gen_ai.request.messages", "gen_ai.prompt").(type) {
+	switch in := a.content("gen_ai.input.messages", "gen_ai.request.messages", "gen_ai.prompt").(type) {
 	case string:
 		d.Messages = append(d.Messages, Message{Role: "user", Parts: []Part{{Type: PartText, Content: in}}})
 	case []any:
 		d.Messages = append(d.Messages, spanMessages(in, "user")...)
 	case object:
-		d.Messages = append(d.Messages, spanMessages(arr(in["messages"]), "user")...)
+		list := arr(in["messages"])
+		if in["role"] != nil {
+			list = []any{in}
+		}
+		d.Messages = append(d.Messages, spanMessages(list, "user")...)
 	case nil:
 		d.Messages = append(d.Messages, indexedMessages(a, "gen_ai.prompt.", "user")...)
 	}
 
-	switch out := a.value("gen_ai.output.messages", "gen_ai.completion").(type) {
+	switch out := a.content("gen_ai.output.messages", "gen_ai.completion").(type) {
 	case string:
 		d.Output = []Message{{Role: "assistant", Parts: []Part{{Type: PartText, Content: out}}}}
 	case []any:
 		d.Output = spanMessages(out, "assistant")
+	case object:
+		d.Output = spanMessages([]any{out}, "assistant")
 	case nil:
 		if d.Output = indexedMessages(a, "gen_ai.completion.", "assistant"); d.Output == nil {
 			d.Output = sentryOutput(a)
@@ -187,7 +209,7 @@ func spanConversation(c *Call, a attributes) {
 	d.Params = object{}
 	for k, v := range a {
 		name, ok := strings.CutPrefix(k, "gen_ai.request.")
-		if ok && name != "model" && name != "messages" && name != "available_tools" && name != "stream" {
+		if ok && name != "model" && name != "messages" && name != "available_tools" && name != "stream" && !strings.HasPrefix(name, "messages.") {
 			d.Params[name] = v
 		}
 	}
@@ -219,7 +241,7 @@ func eventList(v any) []object {
 // sentryOutput reads the answer from Sentry's own attributes.
 func sentryOutput(a attributes) []Message {
 	m := Message{Role: "assistant"}
-	switch t := a.value("gen_ai.response.text").(type) {
+	switch t := a.content("gen_ai.response.text").(type) {
 	case string:
 		m.Parts = append(m.Parts, Part{Type: PartText, Content: t})
 	case []any:

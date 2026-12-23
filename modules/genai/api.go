@@ -89,8 +89,14 @@ func filters(q url.Values) (string, []any, error) {
 		add("(model = ? OR request_model = ?)", v, v)
 	}
 	if v := strings.TrimSpace(q.Get("q")); v != "" {
-		like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(v) + "%"
-		add(`(detail LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\')`, like, like)
+		// The conversation is stored as JSON: a text with quotes or line breaks
+		// is escaped there, tool arguments are not.
+		quoted, err := searchableJSON(v)
+		if err != nil {
+			return "", nil, err
+		}
+		add(`(detail LIKE ? ESCAPE '\' OR detail LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\')`,
+			like(v), like(quoted[1:len(quoted)-1]), like(v))
 	}
 	for param, cond := range map[string]string{"has_error": "error != ''", "has_tool_calls": "tool_calls > 0"} {
 		switch q.Get(param) {
@@ -123,6 +129,10 @@ func filters(q url.Values) (string, []any, error) {
 		return "", nil, nil
 	}
 	return " WHERE " + strings.Join(conds, " AND "), args, nil
+}
+
+func like(v string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(v) + "%"
 }
 
 func parseTime(v string) (time.Time, bool) {
