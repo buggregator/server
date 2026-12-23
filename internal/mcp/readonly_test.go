@@ -9,6 +9,7 @@ import (
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
+	"github.com/buggregator/server/v2/modules/genai"
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/smtp"
 	"github.com/buggregator/server/v2/modules/xdebug"
@@ -32,6 +33,7 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 		smtp.New("127.0.0.1:0", nil, db),
 		xdebug.New(xdebug.Config{Addr: "127.0.0.1:0", AllowEval: true, AllowControl: true}),
 		xdebugtrace.New(t.TempDir(), xdebugtrace.Limits{}),
+		genai.New(nil),
 	}
 	reg := module.NewRegistry()
 	for _, m := range mods {

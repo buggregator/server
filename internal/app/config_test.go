@@ -321,7 +321,7 @@ func TestModulesConfig_Disable(t *testing.T) {
 		t.Error("xdebug-trace should be disabled")
 	}
 	types := cfg.Modules.EnabledTypes()
-	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 12 {
+	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 13 {
 		t.Errorf("EnabledTypes = %v", types)
 	}
 }

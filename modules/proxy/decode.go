@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -38,40 +40,67 @@ func decodedBody(body []byte, headers http.Header) []byte {
 }
 
 func decode(data []byte, coding string) ([]byte, bool) {
-	var r io.Reader
-	switch coding {
-	case "identity", "":
+	if coding == "identity" || coding == "" {
 		return data, true
-	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return nil, false
-		}
-		r = zr
-	case "deflate":
-		// RFC 9110 deflate is zlib-wrapped; some servers send raw deflate.
-		if zr, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
-			r = zr
-		} else {
-			r = flate.NewReader(bytes.NewReader(data))
-		}
-	case "br":
-		r = brotli.NewReader(bytes.NewReader(data))
-	case "zstd":
-		// The decoder allocates the declared window up front: cap it at the
-		// HTTP zstd limit (RFC 9659: 8 MB), else a 10-byte body asks for 512 MB.
-		zr, err := zstd.NewReader(bytes.NewReader(data), zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderConcurrency(1))
-		if err != nil {
-			return nil, false
-		}
-		defer zr.Close()
-		r = zr
-	default:
+	}
+	r, err := newDecoder(bytes.NewReader(data), coding)
+	if err != nil {
 		return nil, false
 	}
+	defer r.Close()
 	out, err := io.ReadAll(io.LimitReader(r, maxBodySize+1))
 	if len(out) == 0 && err != nil {
 		return nil, false
 	}
 	return out, true
+}
+
+// NewDecoder reads body decoded per its Content-Encoding header, as it comes:
+// it asks body for no more than the next decoded bytes need.
+func NewDecoder(body io.Reader, headers http.Header) (io.ReadCloser, error) {
+	codings := strings.Split(strings.Join(headers.Values("Content-Encoding"), ","), ",")
+	out := io.NopCloser(body)
+	for i := len(codings) - 1; i >= 0; i-- {
+		coding := strings.ToLower(strings.TrimSpace(codings[i]))
+		if coding == "identity" || coding == "" {
+			continue
+		}
+		d, err := newDecoder(out, coding)
+		if err != nil {
+			return nil, err
+		}
+		out = d
+	}
+	return out, nil
+}
+
+func newDecoder(r io.Reader, coding string) (io.ReadCloser, error) {
+	switch coding {
+	case "gzip", "x-gzip":
+		return gzip.NewReader(r)
+	case "deflate":
+		// RFC 9110 deflate is zlib-wrapped; some servers send raw deflate.
+		br := bufio.NewReader(r)
+		if head, err := br.Peek(2); err == nil && isZlibHeader(head) {
+			return zlib.NewReader(br)
+		}
+		return flate.NewReader(br), nil
+	case "br":
+		return io.NopCloser(brotli.NewReader(r)), nil
+	case "zstd":
+		// The decoder allocates the declared window up front: cap it at the
+		// HTTP zstd limit (RFC 9659: 8 MB), else a 10-byte body asks for 512 MB.
+		zr, err := zstd.NewReader(r, zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return nil, err
+		}
+		return zr.IOReadCloser(), nil
+	}
+	return nil, fmt.Errorf("unknown content encoding %q", coding)
+}
+
+// isZlibHeader reports the two-byte header of RFC 1950: method 8 and a
+// checksum over both bytes.
+func isZlibHeader(b []byte) bool {
+	return b[0]&0x0f == 8 && (uint(b[0])<<8|uint(b[1]))%31 == 0
 }

@@ -130,6 +130,7 @@ func (h *handler) handleOTLP(r *http.Request) (*event.Incoming, error) {
 			if err := storeSpansV2(h.db, spans, nil, project); err != nil {
 				return nil, fmt.Errorf("otlp traces: store: %w", err)
 			}
+			h.observeRawSpans(spans, "", project)
 			kind = "trace"
 		}
 	case otlpLogs:

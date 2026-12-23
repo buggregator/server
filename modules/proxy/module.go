@@ -11,6 +11,7 @@ type Module struct {
 	module.BaseModule
 	addr         string
 	eventService EventStorer
+	observer     Observer
 }
 
 type EventStorer = module.EventStorer
@@ -32,11 +33,13 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 	if m.eventService == nil {
 		return nil
 	}
+	srv := newProxyServer(m.addr, m.eventService)
+	srv.observer = m.observer
 	return []tcp.ServerConfig{
 		{
 			Name:    "http-proxy",
 			Address: m.addr,
-			Starter: newProxyServer(m.addr, m.eventService),
+			Starter: srv,
 		},
 	}
 }

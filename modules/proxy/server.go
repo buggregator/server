@@ -13,12 +13,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/event"
 )
 
 // proxyServer implements tcp.Starter.
 type proxyServer struct {
 	addr         string
 	eventService EventStorer
+	observer     Observer // nil: nobody looks at the exchanges
 	ca           *tls.Certificate
 	certCache    sync.Map // host -> *tls.Certificate
 	listener     net.Listener
@@ -175,6 +178,9 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	start := time.Now()
 	clientClose := req.Close
 
+	exchange := s.observe(req)
+	eventUUID := event.GenerateUUID()
+
 	// Capture up to maxBodySize+1 bytes of the request body for the dump;
 	// the upstream still gets all of it.
 	var reqBody []byte
@@ -206,7 +212,8 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	if err != nil {
 		// Send 502 back to the client.
 		fmt.Fprintf(w, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-		s.storeEvent(ctx, captured, nil, durationMs, err.Error())
+		finish(exchange, captured, eventUUID, err.Error())
+		s.storeEvent(ctx, eventUUID, captured, nil, durationMs, err.Error())
 		return !clientClose
 	}
 	defer resp.Body.Close()
@@ -214,10 +221,14 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	// Stream the whole response to the client; keep the first
 	// maxBodySize+1 bytes for the dump.
 	capture := &cappedBuffer{limit: maxBodySize + 1}
+	var copies io.Writer = capture
+	if exchange != nil {
+		copies = io.MultiWriter(capture, exchange.ResponseBody(resp.StatusCode, resp.Header))
+	}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.TeeReader(resp.Body, capture), resp.Body}
+	}{io.TeeReader(resp.Body, copies), resp.Body}
 	writeResponse(w, resp, req.ProtoAtLeast(1, 1))
 
 	capturedResp := &capturedResponse{
@@ -226,7 +237,8 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		Body:       capture.Bytes(),
 	}
 
-	s.storeEvent(ctx, captured, capturedResp, durationMs, "")
+	finish(exchange, captured, eventUUID, "")
+	s.storeEvent(ctx, eventUUID, captured, capturedResp, durationMs, "")
 	return !clientClose && !resp.Close
 }
 
@@ -275,8 +287,9 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *proxyServer) storeEvent(ctx context.Context, req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) {
+func (s *proxyServer) storeEvent(ctx context.Context, uuid string, req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) {
 	inc := buildHTTPDumpEvent(req, resp, durationMs, proxyErr)
+	inc.UUID = uuid
 	if err := s.eventService.HandleIncoming(ctx, inc); err != nil {
 		slog.Error("proxy: failed to store event", "err", err)
 	}

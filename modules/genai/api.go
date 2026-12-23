@@ -1,0 +1,338 @@
+package genai
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	httpserver "github.com/buggregator/server/v2/internal/server/http"
+)
+
+//	GET    /api/genai/calls          calls, newest first
+//	GET    /api/genai/calls/{id}     one call with its conversation
+//	GET    /api/genai/stats          totals and models
+//	DELETE /api/genai/calls          delete the calls (of ?project)
+
+func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http.Handler) {
+	mux.Handle("GET /api/genai/calls", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := listCalls(r.Context(), db, r.URL.Query())
+		respond(w, res, err)
+	})))
+	mux.Handle("GET /api/genai/calls/{id}", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := getCall(r.Context(), db, r.PathValue("id"))
+		respond(w, res, err)
+	})))
+	mux.Handle("GET /api/genai/stats", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := stats(r.Context(), db, r.URL.Query())
+		respond(w, res, err)
+	})))
+	mux.Handle("DELETE /api/genai/calls", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		where, args := "", []any{}
+		if p := strings.TrimSpace(r.URL.Query().Get("project")); p != "" {
+			where, args = " WHERE project = ?", append(args, p)
+		}
+		_, err := db.ExecContext(r.Context(), `DELETE FROM genai_calls`+where, args...)
+		respond(w, map[string]any{"status": true}, err)
+	})))
+}
+
+var errNotFound = errors.New("call not found")
+
+// inputError is a filter that cannot be read.
+type inputError string
+
+func (e inputError) Error() string { return string(e) }
+
+func respond(w http.ResponseWriter, v any, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		code := http.StatusInternalServerError
+		var bad inputError
+		switch {
+		case errors.Is(err, errNotFound):
+			code = http.StatusNotFound
+		case errors.As(err, &bad):
+			code = http.StatusBadRequest
+		}
+		w.WriteHeader(code)
+		v = map[string]any{"message": err.Error(), "code": code}
+	}
+	json.NewEncoder(w).Encode(v)
+}
+
+// filters are the conditions the list and the stats share.
+func filters(q url.Values) (string, []any, error) {
+	var conds []string
+	var args []any
+	add := func(cond string, v ...any) {
+		conds, args = append(conds, cond), append(args, v...)
+	}
+	for param, column := range map[string]string{
+		"project": "project", "provider": "provider", "trace_id": "trace_id", "conversation_id": "conversation_id",
+		"service": "service", "source": "source", "event_uuid": "event_uuid",
+	} {
+		if v := strings.TrimSpace(q.Get(param)); v != "" {
+			if param == "trace_id" {
+				v = strings.ToLower(v)
+			}
+			add(column+" = ?", v)
+		}
+	}
+	if v := strings.TrimSpace(q.Get("model")); v != "" {
+		add("(model = ? OR request_model = ?)", v, v)
+	}
+	if v := strings.TrimSpace(q.Get("q")); v != "" {
+		like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(v) + "%"
+		add(`(detail LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\')`, like, like)
+	}
+	for param, cond := range map[string]string{"has_error": "error != ''", "has_tool_calls": "tool_calls > 0"} {
+		switch q.Get(param) {
+		case "":
+		case "true", "1":
+			add(cond)
+		case "false", "0":
+			add("NOT (" + cond + ")")
+		default:
+			return "", nil, inputError(param + " must be true or false")
+		}
+	}
+	for param, cond := range map[string]string{"from": "started_at >= ?", "to": "started_at <= ?"} {
+		if v := strings.TrimSpace(q.Get(param)); v != "" {
+			t, ok := parseTime(v)
+			if !ok {
+				return "", nil, inputError(param + " must be unix seconds or a time like 2026-12-23T10:00:00Z")
+			}
+			add(cond, t.UnixMilli())
+		}
+	}
+	if v := strings.TrimSpace(q.Get("window")); v != "" && v != "all" && v != "0" && q.Get("from") == "" && q.Get("to") == "" {
+		d, err := httpserver.ParseWindow(v)
+		if err != nil || d <= 0 {
+			return "", nil, inputError("window must be a period like 15m, 24h or 7d")
+		}
+		add("started_at >= ?", time.Now().Add(-d).UnixMilli())
+	}
+	if len(conds) == 0 {
+		return "", nil, nil
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args, nil
+}
+
+func parseTime(v string) (time.Time, bool) {
+	if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+		return time.UnixMilli(int64(f * 1000)), true
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func positive(q url.Values, name string, def, most int) (int, error) {
+	v := q.Get(name)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, inputError(name + " must be a positive number")
+	}
+	return min(n, most), nil
+}
+
+func listCalls(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error) {
+	limit, err := positive(q, "limit", 50, 500)
+	if err != nil {
+		return nil, err
+	}
+	page, err := positive(q, "page", 1, 1<<30)
+	if err != nil {
+		return nil, err
+	}
+	where, args, err := filters(q)
+	if err != nil {
+		return nil, err
+	}
+	var total int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM genai_calls`+where, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+callColumns+` FROM genai_calls`+where+` ORDER BY started_at DESC, id LIMIT ? OFFSET ?`,
+		append(args, limit, (page-1)*limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	calls := []*Call{}
+	for rows.Next() {
+		c, err := scanCall(rows)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"data": calls, "meta": map[string]any{"total": total, "page": page, "limit": limit}}, nil
+}
+
+// callDetail is a call with its conversation.
+type callDetail struct {
+	*Call
+	Detail
+}
+
+func getCall(ctx context.Context, db *sql.DB, id string) (*callDetail, error) {
+	var raw string
+	c, err := scanCall(db.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls WHERE id = ?`, id), &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	res := &callDetail{Call: c}
+	if err := json.Unmarshal([]byte(raw), &res.Detail); err != nil {
+		return nil, err
+	}
+	d := &res.Detail
+	for _, list := range []*[]Message{&d.Messages, &d.Output} {
+		if *list == nil {
+			*list = []Message{}
+		}
+		for i := range *list {
+			if (*list)[i].Parts == nil {
+				(*list)[i].Parts = []Part{}
+			}
+		}
+	}
+	if d.Tools == nil {
+		d.Tools = []Tool{}
+	}
+	if d.Params == nil {
+		d.Params = object{}
+	}
+	return res, nil
+}
+
+// totals sums up calls. Tokens and cost cover only the calls that report them:
+// UnpricedCalls says how many are missing from CostUSD.
+type totals struct {
+	Calls         int     `json:"calls"`
+	Errors        int     `json:"errors"`
+	ToolCalls     int     `json:"tool_calls"`
+	Input         int64   `json:"input_tokens"`
+	Output        int64   `json:"output_tokens"`
+	Cached        int64   `json:"cached_tokens"`
+	CostUSD       float64 `json:"cost_usd"`
+	UnpricedCalls int     `json:"unpriced_calls"`
+
+	TTFT     percentiles `json:"ttft_ms"`
+	Duration percentiles `json:"duration_ms"`
+
+	ttft, duration []int64
+}
+
+// percentiles are null without measurements.
+type percentiles struct {
+	P50 *int64 `json:"p50"`
+	P95 *int64 `json:"p95"`
+}
+
+type modelTotals struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	totals
+}
+
+func (t *totals) add(c *Call) {
+	t.Calls++
+	if c.Error != "" {
+		t.Errors++
+	}
+	t.ToolCalls += c.ToolCalls
+	t.Input += val(c.Input)
+	t.Output += val(c.Output)
+	t.Cached += val(c.Cached)
+	if c.CostUSD != nil {
+		t.CostUSD += *c.CostUSD
+	} else {
+		t.UnpricedCalls++
+	}
+	if c.TTFTMs != nil {
+		t.ttft = append(t.ttft, *c.TTFTMs)
+	}
+	t.duration = append(t.duration, c.DurationMs)
+}
+
+func (t *totals) finish() {
+	t.TTFT, t.Duration = percentilesOf(t.ttft), percentilesOf(t.duration)
+}
+
+func percentilesOf(v []int64) percentiles {
+	if len(v) == 0 {
+		return percentiles{}
+	}
+	sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
+	at := func(p int) *int64 { return &v[(len(v)*p+99)/100-1] } // nearest rank
+	return percentiles{P50: at(50), P95: at(95)}
+}
+
+func stats(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error) {
+	where, args, err := filters(q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT provider, model, error, input_tokens, output_tokens, cached_tokens,
+		cost_usd, ttft_ms, duration_ms, tool_calls FROM genai_calls`+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var all totals
+	byModel := map[[2]string]*modelTotals{}
+	for rows.Next() {
+		var c Call
+		if err := rows.Scan(&c.Provider, &c.Model, &c.Error, &c.Input, &c.Output, &c.Cached, &c.CostUSD, &c.TTFTMs, &c.DurationMs, &c.ToolCalls); err != nil {
+			return nil, err
+		}
+		all.add(&c)
+		key := [2]string{c.Provider, c.Model}
+		if byModel[key] == nil {
+			byModel[key] = &modelTotals{Provider: c.Provider, Model: c.Model}
+		}
+		byModel[key].add(&c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	all.finish()
+	models := make([]*modelTotals, 0, len(byModel))
+	for _, t := range byModel {
+		t.finish()
+		models = append(models, t)
+	}
+	sort.Slice(models, func(i, j int) bool {
+		a, b := models[i], models[j]
+		if a.CostUSD != b.CostUSD {
+			return a.CostUSD > b.CostUSD
+		}
+		if a.Calls != b.Calls {
+			return a.Calls > b.Calls
+		}
+		return a.Provider+a.Model < b.Provider+b.Model
+	})
+	return map[string]any{"total": all, "models": models}, nil
+}
