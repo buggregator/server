@@ -19,3 +19,9 @@ func (p *previewMapper) ToSearchableText(payload json.RawMessage) string {
 	}
 	return fmt.Sprintf("%s %s %s", msg.From, msg.To, msg.Message)
 }
+
+// SearchText is what full-text search (GET /api/events?q=) finds the event
+// by: sender, recipients and text.
+func (p *previewMapper) SearchText(payload json.RawMessage) string {
+	return p.ToSearchableText(payload)
+}

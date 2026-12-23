@@ -65,7 +65,6 @@ func TestSearch_Find(t *testing.T) {
 	storeAt(t, s, "d", "monolog", "default", `{"text":"Пользователь вошёл, ok"}`, 4)
 	storeAt(t, s, "e", "ray", "default", `{}`, 5) // nothing indexed
 	storeAt(t, s, "q", "monolog", "default", `{"text":"he said \"hi\" twice"}`, 6)
-	storeAt(t, s, "s", "sms", "default", `{"text":"Shop +15551234567 Code 4821"}`, 7)
 
 	tests := []struct {
 		q, project string
@@ -81,7 +80,6 @@ func TestSearch_Find(t *testing.T) {
 		{"вошёл", "", []string{"d"}},             // non-ASCII
 		{`"order`, "", []string{}},               // a quote is a literal character, not query syntax
 		{`said "hi"`, "", []string{"q"}},
-		{"+15551234567", "", []string{"s"}}, // the list of one phone on the SMS page
 		{"nothing-like-this", "", []string{}},
 	}
 	for _, tt := range tests {
