@@ -119,13 +119,14 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // fault carries out a reset or timeout rule. The connection is over after it.
-func (s *proxyServer) fault(ctx context.Context, w io.Writer, req *http.Request, captured *capturedRequest, d *Decision, start time.Time) {
+func (s *proxyServer) fault(ctx context.Context, w io.Writer, req *http.Request, captured *capturedRequest, exchange Exchange, eventUUID string, d *Decision, start time.Time) {
 	reason := "connection reset by a proxy rule"
 	if d.Action == ActionTimeout {
 		reason = "no answer: held by a proxy rule"
 	}
+	finish(exchange, captured, eventUUID, reason)
 	// Stored first: a held request is in the feed while the client waits.
-	s.storeEvent(ctx, captured, nil, float64(time.Since(start).Milliseconds()), reason)
+	s.storeEvent(ctx, eventUUID, captured, nil, float64(time.Since(start).Milliseconds()), reason)
 
 	c, ok := w.(*clientConn)
 	if !ok {
@@ -169,7 +170,7 @@ func ruleResponse(req *http.Request, d *Decision) *http.Response {
 }
 
 // respond answers the client from the rule and records the exchange.
-func (s *proxyServer) respond(ctx context.Context, w io.Writer, req *http.Request, captured *capturedRequest, d *Decision, start time.Time) (keepAlive bool) {
+func (s *proxyServer) respond(ctx context.Context, w io.Writer, req *http.Request, captured *capturedRequest, exchange Exchange, eventUUID string, d *Decision, start time.Time) (keepAlive bool) {
 	clientClose := req.Close
 	// The rest of the body must be read before the next request.
 	if req.Body != nil {
@@ -186,7 +187,11 @@ func (s *proxyServer) respond(ctx context.Context, w io.Writer, req *http.Reques
 	if strings.EqualFold(req.Method, http.MethodHead) || resp.ContentLength == 0 {
 		sent = nil
 	}
-	s.storeEvent(ctx, captured, &capturedResponse{StatusCode: d.Status, Headers: resp.Header, Body: sent},
+	if exchange != nil {
+		_, _ = exchange.ResponseBody(d.Status, resp.Header).Write(sent)
+	}
+	finish(exchange, captured, eventUUID, "")
+	s.storeEvent(ctx, eventUUID, captured, &capturedResponse{StatusCode: d.Status, Headers: resp.Header, Body: sent},
 		float64(time.Since(start).Milliseconds()), "")
 	return !clientClose
 }

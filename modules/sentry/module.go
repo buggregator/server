@@ -16,6 +16,8 @@ type Module struct {
 	fetchSource sourceFetcher
 	crons       *cronChecker
 	profiles    bool
+
+	observeSpans func([]ObservedSpan)
 }
 
 // SetSourceFetch sets where source code of JS frames may be fetched from:
@@ -83,7 +85,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 }
 
 func (m *Module) HTTPHandler() module.HTTPIngestionHandler {
-	return &handler{db: m.db, notifyStored: m.notifyStored, fetchSource: m.fetchSource, profiles: m.profiles}
+	return &handler{db: m.db, notifyStored: m.notifyStored, fetchSource: m.fetchSource, profiles: m.profiles, observeSpans: m.observeSpans}
 }
 
 func (m *Module) PreviewMapper() event.PreviewMapper {

@@ -118,6 +118,9 @@ func replayRequest(ctx context.Context, d *dumpRequest, in ReplayInput) (*http.R
 			req.Header.Set(k, *v)
 		}
 	}
+	if where := proxy.MaskedKey(req.Header, req.URL); where != "" {
+		return nil, "", ReplayError{"headers": "the API key of a model call is stored masked: give the key again (" + where + "), or remove it"}
+	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "") // keep Go from adding its own
 	}
@@ -169,6 +172,8 @@ func (m *Module) replay(ctx context.Context, uuid string, in ReplayInput) (*Repl
 	}
 	res.DurationMs = float64(time.Since(start).Milliseconds())
 
+	// The caller gives the key of a model call again: it is masked here too.
+	proxy.MaskKeysLike(captured, d.Headers, d.URL)
 	payload := proxy.DumpPayload(captured, answer, res.DurationMs, res.Error)
 	// It did not go through the proxy.
 	delete(payload, "proxy")

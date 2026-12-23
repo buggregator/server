@@ -237,6 +237,19 @@ tcp:
 #   pause_on_first_line: ${XDEBUG_PROXY_PAUSE_ON_FIRST_LINE:false} # With no IDE: stop at the first line
 #   idle_timeout: ${XDEBUG_PROXY_IDLE_TIMEOUT:10m}    # With no IDE: release a session paused this long (a Go duration: 90s, 10m); 0 = never
 
+# LLM calls (module genai): requests to OpenAI, Anthropic, Gemini, Ollama and
+# compatible servers, read from the HTTP proxy and from gen_ai spans (Sentry,
+# OpenTelemetry). The cost is an estimate from a built-in price list; set the
+# prices of other models here, in USD per million tokens. First match wins.
+# genai:
+#   prices:
+#     - model: my-model*        # exact name, or with * for any text
+#       provider: azure         # optional: only calls to this provider
+#       input: 0.5
+#       output: 1.5
+#       cache_read: 0.05        # default: input
+#       cache_write: 0.6        # default: input
+
 # Enable/disable modules. All enabled by default.
 # Set to false to disable a module entirely (TCP port won't bind, events ignored).
 # Can also be controlled via CLIENT_SUPPORTED_EVENTS env (comma-separated list).
@@ -253,6 +266,7 @@ modules:
   http-dump: true
   profiler: true
   xdebug-trace: true
+  genai: true         # LLM calls: prompts, tokens, cost (see genai below)
 
 # Webhooks — send HTTP POST notifications when events are received.
 # Each webhook fires for a specific event type, or "*" for all events.

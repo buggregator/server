@@ -14,6 +14,7 @@ type Module struct {
 	module.BaseModule
 	addr         string
 	eventService EventStorer
+	observer     Observer
 	ca           *caStore
 	rules        Interceptor
 }
@@ -62,6 +63,7 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 		return nil
 	}
 	srv := newProxyServer(m.addr, m.eventService)
+	srv.observer = m.observer
 	srv.caStore = m.ca
 	srv.rules = m.rules
 	return []tcp.ServerConfig{
