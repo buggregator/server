@@ -1484,7 +1484,7 @@ paths:
       - HTTP proxy
       operationId: httpDumpReplay
       summary: Send a captured request again
-      description: Sends the captured request, with the changes given, and stores the exchange as a new HTTP dump with `replayed_from`. Redirects are not followed. Where it may connect to is the http_replay option. Cloud metadata and link-local addresses are always refused. When there was no answer the status is 200 too, with `error` set and `status_code` 0. A body that was not stored whole (over 512 KB, binary, multipart upload) must be given.
+      description: Sends the captured request, with the changes given, and stores the exchange as a new HTTP dump with `replayed_from`. Redirects are not followed. Where it may connect to is the http_replay option. Cloud metadata and link-local addresses are always refused. When there was no answer the status is 200 too, with `error` set and `status_code` 0. A body that was not stored whole (over 512 KB, binary, multipart upload) must be given. So must the API key of a language model call, which is stored masked; without it the answer is 422.
       security:
       - authToken: []
       parameters:
@@ -10193,7 +10193,7 @@ components:
             $ref: '#/components/schemas/ProxyRule'
     ReplayInput:
       type: object
-      description: What to change in the captured request. An empty body repeats it as it was.
+      description: What to change in the captured request. An empty body repeats it as it was, unless its API key is stored masked (a language model call); give the key then.
       properties:
         url:
           type: string

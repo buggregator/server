@@ -87,7 +87,7 @@ func (m *Module) registerProxyTools(server *sdkmcp.Server) {
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "http_dump_export",
-		Description: "Write captured HTTP requests as curl commands, an .http file or HAR 1.2. The text holds the captured headers, credentials included.",
+		Description: "Write captured HTTP requests as curl commands, an .http file or HAR 1.2. The text holds the captured headers, credentials included; only the API keys of language model calls are masked.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in exportToolInput) (*sdkmcp.CallToolResult, any, error) {
 		out, _, err := m.export(ctx, in.Format, in.UUIDs)
 		if err != nil {
@@ -104,6 +104,7 @@ func (m *Module) registerProxyTools(server *sdkmcp.Server) {
 		sdkmcp.AddTool(server, &sdkmcp.Tool{
 			Name: "http_dump_replay",
 			Description: "Send a captured HTTP request again, as it was or with another url, method, headers or body. This is a real request with the captured credentials: a POST may charge, create or delete something again. " +
+				"The API key of a language model call is stored masked: give it again in headers or url. " +
 				"Returns the answer; the exchange is stored as a new http-dump event (uuid) with replayed_from.",
 		}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in replayToolInput) (*sdkmcp.CallToolResult, any, error) {
 			res, err := m.replay(ctx, in.UUID, in.ReplayInput)
