@@ -417,6 +417,18 @@ type MetricRecord struct {
 
 	Source      string `json:"-"` // "otel" for OTLP metrics; empty = sentry
 	ServiceName string `json:"-"` // OTel resource service.name
+
+	StartTS   string           `json:"-"` // OTel: when a running total started
+	Exemplars []MetricExemplar `json:"-"` // OTel: measurements with their trace
+}
+
+// MetricExemplar is one measurement behind an OpenTelemetry data point and the
+// trace it was made in.
+type MetricExemplar struct {
+	Value   float64 `json:"value"`
+	TS      string  `json:"ts"`
+	TraceID string  `json:"trace_id"`
+	SpanID  string  `json:"span_id"`
 }
 
 // effectiveMessage returns the event message, checking logentry fallback.

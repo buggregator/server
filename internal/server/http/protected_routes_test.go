@@ -58,6 +58,8 @@ var uiRoutes = []struct{ method, path string }{
 	{"GET", "/api/sentry/logs"},
 	{"GET", "/api/sentry/feedback"},
 	{"GET", "/api/sentry/metrics"},
+	{"GET", "/api/sentry/metrics/names"},
+	{"GET", "/api/sentry/metrics/series"},
 	{"GET", "/api/sentry/service-map"},
 	{"GET", "/api/sentry/counts"},
 	{"DELETE", "/api/sentry/all"},

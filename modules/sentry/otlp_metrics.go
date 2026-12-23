@@ -1,8 +1,10 @@
 package sentry
 
 import (
+	"encoding/hex"
 	"math"
 	"strconv"
+	"time"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
@@ -27,6 +29,7 @@ const (
 //
 // Values are stored as sent: a cumulative counter (the SDK default) is the
 // total since the process started, told by the attribute otel.temporality.
+// The charts (metric_series.go) draw the differences.
 func otlpMetricRecords(md *metricspb.MetricsData) ([]MetricRecord, int64) {
 	var out []MetricRecord
 	var rejected int64
@@ -60,6 +63,8 @@ func otlpMetricRecords(md *metricspb.MetricsData) ([]MetricRecord, int64) {
 						Attributes:  p.attrs,
 						Source:      sourceOTel,
 						ServiceName: service,
+						StartTS:     p.start,
+						Exemplars:   p.exemplars,
 					})
 				}
 			}
@@ -75,6 +80,9 @@ type otlpPoint struct {
 	time  uint64
 	flags uint32
 	attrs map[string]any
+
+	start     string // of a running total, ISO
+	exemplars []MetricExemplar
 }
 
 func otlpPoints(m *metricspb.Metric) []otlpPoint {
@@ -123,7 +131,7 @@ func otlpPoints(m *metricspb.Metric) []otlpPoint {
 	case *metricspb.Metric_Summary:
 		var out []otlpPoint
 		for _, dp := range d.Summary.GetDataPoints() {
-			p := newOTLPPoint(metricDistribution, "", dp)
+			p := newOTLPPoint(metricDistribution, "cumulative", dp) // by the OTLP spec
 			sum := dp.GetSum()
 			p.summarize(dp.GetCount(), &sum, nil, nil)
 			quantiles := map[string]any{}
@@ -160,6 +168,7 @@ func otlpNumberPoints(kind, temporality string, dps []*metricspb.NumberDataPoint
 func newOTLPPoint(kind, temporality string, dp interface {
 	GetAttributes() []*commonpb.KeyValue
 	GetTimeUnixNano() uint64
+	GetStartTimeUnixNano() uint64
 	GetFlags() uint32
 }) otlpPoint {
 	p := otlpPoint{kind: kind, time: dp.GetTimeUnixNano(), flags: dp.GetFlags(), attrs: otlpAttrMap(dp.GetAttributes())}
@@ -169,7 +178,40 @@ func newOTLPPoint(kind, temporality string, dp interface {
 	if temporality != "" {
 		p.attrs["otel.temporality"] = temporality
 	}
+	if start := dp.GetStartTimeUnixNano(); start != 0 && temporality == "cumulative" && kind != metricGauge {
+		p.start = formatTS(time.Unix(0, int64(start)))
+	}
+	if withExemplars, ok := dp.(interface{ GetExemplars() []*metricspb.Exemplar }); ok {
+		p.exemplars = otlpExemplars(withExemplars.GetExemplars())
+	}
 	return p
+}
+
+// maxExemplars caps the exemplars kept of one data point; SDKs send up to one
+// per histogram bucket.
+const maxExemplars = 20
+
+// otlpExemplars keeps the measurements that name their trace: the link from a
+// chart to the trace is what they are for.
+func otlpExemplars(list []*metricspb.Exemplar) []MetricExemplar {
+	var out []MetricExemplar
+	for _, e := range list {
+		if len(e.GetTraceId()) != 16 || len(e.GetSpanId()) != 8 || len(out) == maxExemplars {
+			continue
+		}
+		v := e.GetAsDouble()
+		if i, ok := e.GetValue().(*metricspb.Exemplar_AsInt); ok {
+			v = float64(i.AsInt)
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		out = append(out, MetricExemplar{
+			Value: v, TS: formatTS(time.Unix(0, int64(e.GetTimeUnixNano()))),
+			TraceID: hex.EncodeToString(e.GetTraceId()), SpanID: hex.EncodeToString(e.GetSpanId()),
+		})
+	}
+	return out
 }
 
 // summarize sets the value of a distribution to its average and keeps the

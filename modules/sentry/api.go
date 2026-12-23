@@ -30,6 +30,8 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 	route("GET /api/logs/histogram", handleLogHistogram(db))
 	route("GET /api/sentry/logs", handleLogsList(db))
 	route("GET /api/sentry/metrics", handleMetricsList(db))
+	route("GET /api/sentry/metrics/names", handleMetricNames(db))
+	route("GET /api/sentry/metrics/series", handleMetricSeries(db))
 	route("GET /api/sentry/feedback", handleFeedbackList(db))
 	route("GET /api/sentry/service-map", handleServiceMap(db))
 	route("GET /api/sentry/service-map/edge", handleServiceMapEdge(db))

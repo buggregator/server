@@ -3,54 +3,104 @@ package sentry
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
 
-// handleMetricsList lists stored trace metrics, newest first.
-// Filters: name, type (counter, gauge, distribution), trace_id, source (sentry,
-// otel), service, from/to/window, and search -
-// a part of the name, case-insensitive for ASCII as LIKE is.
+// metricConditions reads the filters the metric routes share: name (may
+// repeat), type, unit, trace_id, source (sentry, otel), service, project,
+// and search - a part of the name, case-insensitive for ASCII as LIKE is.
+func metricConditions(r *http.Request) (conditions []string, args []any, err error) {
+	q := r.URL.Query()
+	source, ok := sourceParam(r)
+	if !ok {
+		return nil, nil, errors.New("source must be sentry or otel")
+	}
+	var names []any
+	for _, name := range q["name"] {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) > maxChartMetrics {
+		return nil, nil, fmt.Errorf("name: at most %d in one request", maxChartMetrics)
+	}
+	if len(names) > 0 {
+		conditions = append(conditions, "name IN (?"+strings.Repeat(", ?", len(names)-1)+")")
+		args = append(args, names...)
+	}
+	for _, f := range []struct{ column, value string }{
+		{"type", q.Get("type")}, {"unit", q.Get("unit")}, {"trace_id", q.Get("trace_id")},
+		{"source", source}, {"service_name", q.Get("service")},
+	} {
+		if f.value != "" {
+			conditions = append(conditions, f.column+" = ?")
+			args = append(args, f.value)
+		}
+	}
+	if v := q.Get("search"); v != "" {
+		conditions = append(conditions, `name LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+likeEscaper.Replace(v)+"%")
+	}
+	conditions, args = appendProject(conditions, args, r, "project_id")
+	return conditions, args, nil
+}
+
+// attributeFilters reads attr.<key>=<value>.
+func attributeFilters(r *http.Request) (map[string]string, error) {
+	out := map[string]string{}
+	for param, values := range r.URL.Query() {
+		key, ok := strings.CutPrefix(param, "attr.")
+		if !ok {
+			continue
+		}
+		if key == "" || strings.ContainsAny(key, `"\`) {
+			return nil, errors.New("attr.<key>: a key without quotes or backslashes")
+		}
+		out[key] = values[0]
+	}
+	return out, nil
+}
+
+// appendAttributes narrows a query to the attribute filters.
+func appendAttributes(conditions []string, args []any, filters map[string]string) ([]string, []any) {
+	for key, value := range filters {
+		// A Sentry attribute is {"value": …, "type": …}, an OpenTelemetry one
+		// the plain value. true and false read as 1 and 0 in SQLite.
+		path := `$."` + key + `"`
+		text := `CASE json_type(attributes, ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
+			ELSE CAST(json_extract(attributes, ?) AS TEXT) END`
+		conditions = append(conditions, `CASE json_type(attributes, ?) WHEN 'object' THEN `+text+` ELSE `+text+` END = ?`)
+		args = append(args, path, path+".value", path+".value", path, path, value)
+	}
+	return conditions, args
+}
+
+// handleMetricsList lists stored metric points, newest first. Filters:
+// metricConditions, attr.<key> and from/to/window.
 func handleMetricsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		limit, offset := pagination(r, 100)
-		q := r.URL.Query()
-
-		source, ok := sourceParam(r)
-		if !ok {
-			apiError(w, "source must be sentry or otel", http.StatusBadRequest)
+		conditions, args, err := metricConditions(r)
+		if err != nil {
+			apiError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		attributes, err := attributeFilters(r)
+		if err != nil {
+			apiError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		conditions, args = appendAttributes(conditions, args, attributes)
 
-		query := `SELECT id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, source, service_name
+		query := `SELECT id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, source, service_name, exemplars
 			FROM sentry_metrics`
 		countQuery := `SELECT COUNT(*) FROM sentry_metrics`
 
-		var conditions []string
-		var args []any
-
-		for _, filter := range []string{"name", "type", "trace_id"} {
-			if v := q.Get(filter); v != "" {
-				conditions = append(conditions, filter+" = ?")
-				args = append(args, v)
-			}
-		}
-		if source != "" {
-			conditions = append(conditions, "source = ?")
-			args = append(args, source)
-		}
-		if v := q.Get("service"); v != "" {
-			conditions = append(conditions, "service_name = ?")
-			args = append(args, v)
-		}
-		if v := q.Get("search"); v != "" {
-			conditions = append(conditions, `name LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+likeEscaper.Replace(v)+"%")
-		}
-
 		// Period: metric_ts is stored in ISO form, same window as /api/sentry/counts.
 		conditions, args = appendTimeConditions(conditions, args, r, "metric_ts", true)
-		conditions, args = appendProject(conditions, args, r, "project_id")
 
 		where := ""
 		if len(conditions) > 0 {
@@ -82,8 +132,9 @@ func handleMetricsList(db *sql.DB) http.HandlerFunc {
 				metricTS             sql.NullString
 				metricSource         string
 				serviceName          sql.NullString
+				exemplarsStr         sql.NullString
 			)
-			if err := rows.Scan(&id, &traceID, &spanID, &name, &metricType, &value, &unit, &attrsStr, &metricTS, &metricSource, &serviceName); err != nil {
+			if err := rows.Scan(&id, &traceID, &spanID, &name, &metricType, &value, &unit, &attrsStr, &metricTS, &metricSource, &serviceName, &exemplarsStr); err != nil {
 				apiError(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -91,6 +142,11 @@ func handleMetricsList(db *sql.DB) http.HandlerFunc {
 			var attrs any
 			if attrsStr.Valid {
 				_ = json.Unmarshal([]byte(attrsStr.String), &attrs)
+			}
+
+			exemplars := []MetricExemplar{}
+			if exemplarsStr.Valid {
+				_ = json.Unmarshal([]byte(exemplarsStr.String), &exemplars)
 			}
 
 			data = append(data, map[string]any{
@@ -105,6 +161,7 @@ func handleMetricsList(db *sql.DB) http.HandlerFunc {
 				"attributes":   attrs,
 				"source":       metricSource,
 				"service_name": scanNullString(serviceName),
+				"exemplars":    exemplars,
 			})
 		}
 
