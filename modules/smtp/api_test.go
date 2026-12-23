@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -850,5 +851,17 @@ func TestSMTP_OnEventsDeleted_RemovesAttachmentRows(t *testing.T) {
 	db.QueryRow(`SELECT COUNT(*) FROM smtp_attachments WHERE event_uuid = 'kept'`).Scan(&n)
 	if n != 1 {
 		t.Errorf("rows of kept event: %d, want 1", n)
+	}
+}
+
+// Numbers in the markup around the text (DOCTYPE, declarations, styles) are
+// no codes: a client takes the first one.
+func TestExtractCodes_OnlyVisibleText(t *testing.T) {
+	html := `<?xml version="1.0" encoding="ISO-8859-1"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/1999/REC-html401-19991224/loose.dtd">
+<html><head><style>a{color:#123456}</style></head><body><!-- 1111 --><![if !mso 2222]>Your code: <b>482913</b><![endif]></body></html>`
+	got := extractCodes(&ParsedEmail{HTML: html}, regexp.MustCompile(defaultCodePattern))
+	if len(got) != 1 || got[0] != "482913" {
+		t.Errorf("got %v, want only 482913", got)
 	}
 }

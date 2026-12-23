@@ -18,6 +18,9 @@ var WriteTools = []string{
 // the two lists (a test checks), so a new tool is classified on purpose.
 var ReadTools = []string{
 	"events_list", "events_facets", "event_get", "sentry_event", "vardump_get", "queue_jobs", "sentry_traces_list", "sentry_trace_get", "traces_list", "trace_get", "logs_list",
+	"service_map_get", "debug_correlate",
+	"smtp_list", "smtp_get", "smtp_wait", "smtp_extract",
+	"http_list", "http_get", "ray_list", "sms_list",
 	"profiler_summary", "profiler_top", "profiler_call_graph",
 	"mock_rules_list", "mock_rule_get", "mock_rule_preview", "mock_requests_list", "mock_template_helpers",
 	"proxy_rules_list", "http_dump_export",
