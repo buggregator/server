@@ -10,9 +10,7 @@ import (
 // each Inspector item.
 func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	var items []struct {
-		Host struct {
-			Hostname string `json:"hostname"`
-		} `json:"host"`
+		Host json.RawMessage `json:"host"`
 		User json.RawMessage `json:"user"`
 	}
 	if json.Unmarshal(payload, &items) != nil {
@@ -20,7 +18,7 @@ func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	}
 	var s event.FacetSet
 	for _, it := range items {
-		s.Add(event.FacetHost, it.Host.Hostname)
+		s.Add(event.FacetHost, event.ScalarString(event.Object(it.Host)["hostname"]))
 		user := event.Object(it.User)
 		for _, k := range []string{"email", "name", "id"} {
 			if v := event.ScalarString(user[k]); v != "" {
