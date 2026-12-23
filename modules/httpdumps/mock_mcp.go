@@ -21,6 +21,7 @@ import (
 func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	registerHTTPTools(server, m.db)
 	registerMockTools(server, m.mocks, m, m.mcpMockWrite)
+	m.registerProxyTools(server)
 }
 
 // SetMCPMockWrite turns the MCP write tools (create, update, delete, from

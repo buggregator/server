@@ -23,7 +23,7 @@ type httpListInput struct {
 	Method       string `json:"method,omitempty" jsonschema:"HTTP method, any case"`
 	Host         string `json:"host,omitempty" jsonschema:"Host the request was sent to contains this text, any case"`
 	PathContains string `json:"path_contains,omitempty" jsonschema:"Path contains this text, any case"`
-	Status       int    `json:"status,omitempty" jsonschema:"Response status code (proxied and mocked requests have one)"`
+	Status       int    `json:"status,omitempty" jsonschema:"Response status code (proxied, replayed and mocked requests have one)"`
 	MinStatus    int    `json:"min_status,omitempty" jsonschema:"Response status is at least this: 400 for every error answer. Proxied calls that got no answer have no status and are left out: list them with is_proxy true and look for error"`
 	IsProxy      *bool  `json:"is_proxy,omitempty" jsonschema:"true: only calls through the HTTP proxy; false: everything else"`
 	Project      string `json:"project,omitempty" jsonschema:"Project key"`
@@ -39,7 +39,7 @@ type httpGetInput struct {
 func registerHTTPTools(server *sdkmcp.Server, db *sql.DB) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "http_list",
-		Description: "HTTP requests Buggregator captured, newest first, without headers and bodies: dumps sent to it, calls your app made through its HTTP proxy (is_proxy, with status and duration_ms) and requests to the mock server. " +
+		Description: "HTTP requests Buggregator captured, newest first, without headers and bodies: dumps sent to it, calls your app made through its HTTP proxy (is_proxy, with status and duration_ms), requests sent again with http_dump_replay and requests to the mock server. " +
 			"trace_id is set when the request carried a sentry-trace, traceparent or X-Trace-Id header. Then call http_get with a uuid.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in httpListInput) (*sdkmcp.CallToolResult, any, error) {
 		list, err := listHTTP(ctx, db, in)
@@ -51,7 +51,7 @@ func registerHTTPTools(server *sdkmcp.Server, db *sql.DB) {
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "http_get",
-		Description: "One captured HTTP request with headers, query, body and files, and the response when it went through the proxy (what the mock server sent is under mock). Long bodies are cut (body_total_bytes tells the full size).",
+		Description: "One captured HTTP request with headers, query, body and files, and the response when it went through the proxy or was sent again with http_dump_replay (what the mock server sent is under mock). Long bodies are cut (body_total_bytes tells the full size).",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in httpGetInput) (*sdkmcp.CallToolResult, any, error) {
 		res, err := getHTTP(ctx, db, in.UUID, mcptool.Limit(in.MaxBodyChars, httpBodyDefault, httpBodyMax))
 		if err != nil {

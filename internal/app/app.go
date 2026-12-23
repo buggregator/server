@@ -56,8 +56,10 @@ func New(cfg Config, db *sql.DB, registry *module.Registry, hub *ws.Hub, store e
 }
 
 // Run starts all servers and blocks until a shutdown signal or a restart
-// asked by a self-update (then selfupdate.Restarting() is true).
-func (a *App) Run() {
+// asked by a self-update (then selfupdate.Restarting() is true). It returns
+// false, with the reason logged, when the server could not start; it never
+// exits the process, so the caller's cleanup runs.
+func (a *App) Run() bool {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	ctx, stop := context.WithCancel(ctx)
@@ -70,7 +72,7 @@ func (a *App) Run() {
 	// Initialize modules (migrations, routes, handlers).
 	if err := a.registry.Init(a.db, mux, store); err != nil {
 		slog.Error("failed to initialize modules", "err", err)
-		selfupdate.Exit(1)
+		return false
 	}
 
 	// Before anything stores or deletes events: the watcher joins the registry.
@@ -115,7 +117,7 @@ func (a *App) Run() {
 	if a.cfg.Auth.Enabled {
 		if a.cfg.Auth.JWTSecret == "" {
 			slog.Error("AUTH_JWT_SECRET is required when auth is enabled")
-			selfupdate.Exit(1)
+			return false
 		}
 
 		tokens := auth.NewTokenStore(a.cfg.Auth.JWTSecret)
@@ -143,7 +145,7 @@ func (a *App) Run() {
 		)
 		if err != nil {
 			slog.Error("failed to initialize OAuth client", "err", err)
-			selfupdate.Exit(1)
+			return false
 		}
 
 		handlers := auth.NewHandlers(oauth, tokens, access)
@@ -271,15 +273,14 @@ func (a *App) Run() {
 		frontendFS, err = fs.Sub(frontend.Dist, "dist")
 		if err != nil {
 			slog.Error("failed to load frontend", "err", err)
-			selfupdate.Exit(1)
+			return false
 		}
 	}
 
 	configuredFrontend, err := frontend.WithEditorConfig(frontendFS, a.cfg.Editor)
 	if err != nil {
 		slog.Error("failed to configure frontend editor", "err", err)
-		selfupdate.Exit(1)
-		return
+		return false
 	}
 	frontendFS = configuredFrontend
 
@@ -310,14 +311,14 @@ func (a *App) Run() {
 	httpLn, err := listenHTTP(a.cfg.HTTPAddr)
 	if err != nil {
 		slog.Error("failed to start HTTP server", "err", err)
-		selfupdate.Exit(1)
+		return false
 	}
 
 	// Start TCP servers.
 	tcpManager := tcp.NewManager(a.registry.TCPServers(), a.metrics)
 	if err := tcpManager.Start(ctx); err != nil {
 		slog.Error("failed to start TCP servers", "err", err)
-		selfupdate.Exit(1)
+		return false
 	}
 
 	// Start WebSocket hub.
@@ -351,6 +352,7 @@ func (a *App) Run() {
 	slog.Info("shutting down...")
 	_ = srv.Shutdown(context.Background())
 	tcpManager.Wait()
+	return true
 }
 
 // wireEventService builds the app's only event service (ingestion -> store ->

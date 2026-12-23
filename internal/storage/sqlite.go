@@ -89,6 +89,11 @@ func OpenPooled(dsn string, maxOpen int) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if isInMemoryDSN(dsn) {
+		if db, err = keepInMemory(db, dsn); err != nil {
+			return nil, err
+		}
+	}
 	db.SetMaxOpenConns(maxOpen)
 	db.SetMaxIdleConns(maxOpen)
 	return db, nil

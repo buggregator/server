@@ -1,15 +1,18 @@
 package webhooks
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -424,6 +427,89 @@ func TestModule_OnEventStored_FullQueueDropsWithoutBlocking(t *testing.T) {
 	// The stuck webhook does not hold back another one.
 	mod.OnEventStored(event.Event{UUID: "r", Type: "ray", Payload: json.RawMessage(`{}`)})
 	settle(t, func() bool { return healthy.Load() == 1 })
+}
+
+// Webhook URLs hold secrets (Slack: in the path) and /metrics may be open.
+func TestModule_MetricsHideWebhookSecrets(t *testing.T) {
+	tests := map[string]string{
+		"https://hooks.example.com/services/T0/B0/SECRET":  "https://hooks.example.com",
+		"http://example.com:8080/hook?token=SECRET#SECRET": "http://example.com:8080",
+		"https://user:SECRET@example.com/hook":             "https://example.com",
+		"https://example.com":                              "https://example.com",
+		"example.com/SECRET":                               "invalid",
+		"https://example.com/%zz/SECRET":                   "invalid",
+		"":                                                 "invalid",
+	}
+	for raw, want := range tests {
+		t.Run(raw, func(t *testing.T) {
+			dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "dropped"}, []string{"event", "url"})
+			sent := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sent"}, []string{"event", "url", "success"})
+			mod := New(nil, &metrics.Collector{WebhooksDroppedTotal: dropped, WebhooksSentTotal: sent})
+			t.Cleanup(mod.Stop)
+
+			mod.recordMetric("sentry", raw, true)
+			mod.recordMetric("sentry", raw, false)
+			mod.recordDrop("sentry", raw)
+
+			reg := prometheus.NewRegistry()
+			reg.MustRegister(dropped, sent)
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			series := 0
+			for _, f := range families {
+				for _, m := range f.GetMetric() {
+					series++
+					for _, l := range m.GetLabel() {
+						if l.GetName() == "url" && l.GetValue() != want {
+							t.Errorf("%s: url label = %q, want %q", f.GetName(), l.GetValue(), want)
+						}
+					}
+				}
+			}
+			if series != 3 {
+				t.Errorf("series = %d, want 3", series)
+			}
+		})
+	}
+}
+
+func TestModule_LogsHideWebhookSecrets(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	ev := event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)}
+	mod := newTestModule(t, nil)
+	for _, base := range []string{failing.URL, closed.URL, "https://example.com/%zz"} {
+		logs.Reset()
+		mod.deliver(WebhookConfig{URL: base + "/SECRET?token=SECRET"}, ev)
+		for _, msg := range []string{"webhook delivery failed", "webhook delivery exhausted all retries"} {
+			if !strings.Contains(logs.String(), msg) {
+				t.Errorf("%s: no log line %q", base, msg)
+			}
+		}
+		if strings.Contains(logs.String(), "SECRET") {
+			t.Errorf("%s: secret in the log: %s", base, logs.String())
+		}
+	}
+
+	// A queue without workers or room: the event is dropped.
+	logs.Reset()
+	mod.queues = []*queue{{webhook: WebhookConfig{Event: "*", URL: failing.URL + "/SECRET"}, events: make(chan event.Event)}}
+	mod.OnEventStored(ev)
+	if got := logs.String(); !strings.Contains(got, "webhook queue is full") || strings.Contains(got, "SECRET") {
+		t.Errorf("queue overflow log: %s", got)
+	}
 }
 
 func TestModule_Stop(t *testing.T) {

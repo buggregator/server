@@ -3,6 +3,8 @@ package proxy
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -11,10 +13,28 @@ import (
 const maxBodySize = 512 * 1024 // 512KB
 
 // buildHTTPDumpEvent creates an http-dump event from a proxied request/response pair.
-// The payload matches the http-dump format with additional "response", "proxy"
-// and "scheme" fields. "scheme" ("http" or "https") is the scheme the client
+// The payload matches the http-dump format with additional "response", "proxy",
+// "url" (the whole URL as sent), "proxy_rule" (when a rule matched) and
+// "scheme" fields. "scheme" ("http" or "https") is the scheme the client
 // used; dumps stored before it was added have none (read them as "http").
 func buildHTTPDumpEvent(req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) *event.Incoming {
+	b, _ := json.Marshal(DumpPayload(req, resp, durationMs, proxyErr))
+	return &event.Incoming{
+		UUID:    event.GenerateUUID(),
+		Type:    "http-dump",
+		Payload: json.RawMessage(b),
+	}
+}
+
+// CapturedRequest and CapturedResponse are the two sides of an exchange.
+type (
+	CapturedRequest  = capturedRequest
+	CapturedResponse = capturedResponse
+)
+
+// DumpPayload is the payload of buildHTTPDumpEvent; the replay of a dump
+// stores its exchange the same way. resp is nil when there was no answer.
+func DumpPayload(req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) map[string]any {
 	headers := make(map[string][]string)
 	for k, v := range req.Headers {
 		headers[k] = v
@@ -47,6 +67,13 @@ func buildHTTPDumpEvent(req *capturedRequest, resp *capturedResponse, durationMs
 		},
 	}
 
+	if req.URL != "" {
+		payload["url"] = req.URL
+	}
+	if req.Rule != nil {
+		payload["proxy_rule"] = req.Rule
+	}
+
 	if proxyErr != "" {
 		payload["error"] = proxyErr
 	}
@@ -55,23 +82,30 @@ func buildHTTPDumpEvent(req *capturedRequest, resp *capturedResponse, durationMs
 		payload["response"] = ResponsePayload(resp.StatusCode, resp.Headers, resp.Body)
 	}
 
-	b, _ := json.Marshal(payload)
-
-	return &event.Incoming{
-		UUID:    event.GenerateUUID(),
-		Type:    "http-dump",
-		Payload: json.RawMessage(b),
-	}
+	return payload
 }
 
 type capturedRequest struct {
 	Method  string
+	URL     string // the whole URL as sent, "" = unknown
 	URI     string
 	Host    string
 	Scheme  string
 	Headers http.Header
 	Query   map[string][]string
 	Body    []byte
+	Rule    map[string]any // the proxy rule that matched, nil = none
+}
+
+// requestURL is u as the client wrote it, without the default port CONNECT
+// adds and without credentials.
+func requestURL(u *url.URL) string {
+	c := *u
+	c.User = nil
+	if (c.Scheme == "https" && c.Port() == "443") || (c.Scheme == "http" && c.Port() == "80") {
+		c.Host = strings.TrimSuffix(c.Host, ":"+c.Port())
+	}
+	return c.String()
 }
 
 type capturedResponse struct {
