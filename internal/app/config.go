@@ -720,6 +720,9 @@ func LoadConfig() Config {
 	cfg.MocksOpenAPIFetch = netMode("mocks_openapi_fetch", coalesce(cfg.MocksOpenAPIFetch, os.Getenv("MOCKS_OPENAPI_FETCH"), fileCfg.MocksOpenAPIFetch, "any"))
 	cfg.MocksProxyTo = netMode("mocks_proxy_to", coalesce(cfg.MocksProxyTo, os.Getenv("MOCKS_PROXY_TO"), fileCfg.MocksProxyTo, "any"))
 
+	// Model prices from config file.
+	cfg.GenAI = fileCfg.GenAI
+
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
 	cfg.DatabaseDSN = cfg.Database.DSN

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"flag"
 	"os"
 	"reflect"
 	"strings"
@@ -176,6 +177,41 @@ func TestConfig_MocksOpenAPIFromYAML(t *testing.T) {
 	if len(defs) != 2 || defs[0].File != "./api.yaml" || defs[0].Project != "shop" || defs[0].Group != "shop-api" ||
 		defs[0].BasePath == nil || *defs[0].BasePath != "" || defs[1].BasePath != nil {
 		t.Errorf("defs = %+v", defs)
+	}
+}
+
+// LoadConfig copies the file section by section: one it forgets does nothing.
+func TestLoadConfig_KeepsEverySectionOfTheFile(t *testing.T) {
+	path := t.TempDir() + "/buggregator.yaml"
+	os.WriteFile(path, []byte(`
+genai: {prices: [{model: my-model*, provider: azure, input: 0.5, output: 1.5, cache_read: 0.05}]}
+webhooks: [{event: "*", url: "http://127.0.0.1/hook"}]
+projects: [{key: shop, name: Shop}]
+mocks: [{path: /users}]
+smtp_mocks: [{}]
+mocks_openapi: [{file: ./api.yaml}]
+modules: {sentry: true}
+metrics: {enabled: true}
+retention: {max_age: 24h}
+smtp_relay: {host: 127.0.0.1}
+broadcast: {apps: [{key: a, secret: b}], forward: "http://127.0.0.1:6001"}
+explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
+editor: {name: vscode}
+`), 0o600)
+	args, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
+	os.Args = []string{"buggregator", "-config", path}
+	flag.CommandLine = flag.NewFlagSet("buggregator", flag.PanicOnError)
+
+	cfg := LoadConfig()
+	v := reflect.ValueOf(cfg)
+	for i := range v.NumField() {
+		if name := v.Type().Field(i).Tag.Get("yaml"); name != "-" && v.Field(i).IsZero() {
+			t.Errorf("section %q of the file is lost (a new one: add it here and to LoadConfig)", name)
+		}
+	}
+	if p := cfg.GenAI.Prices; len(p) != 1 || p[0].Model != "my-model*" || p[0].Output != 1.5 || p[0].CacheRead == nil || p[0].CacheWrite != nil {
+		t.Errorf("genai.prices = %+v", p)
 	}
 }
 
