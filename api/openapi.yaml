@@ -7359,8 +7359,8 @@ components:
       description: >-
         Full-text search: events whose indexed text contains every word of q, as a substring, case-insensitive
         (words shorter than 3 characters: case-insensitive for ASCII letters only)
-        (Monolog: message, channel, keys and values of context and extra, first 4 KB). Quotes and other characters
-        are literal. Types without indexed text never match.
+        (Monolog: message, channel, keys and values of context and extra; SMS: sender, recipients, text;
+        first 4 KB). Quotes and other characters are literal (encode a phone's `+` as `%2B`). Types without indexed text never match.
       schema:
         type: string
     FacetChannel:

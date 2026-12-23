@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
 )
 
@@ -96,17 +97,20 @@ func (p *IngestionPipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			if incoming.Project == "" {
-				incoming.Project = r.Header.Get(HeaderDetectedProject)
-			}
-			if incoming.ReplaceKey == "" {
-				incoming.ReplaceKey = r.Header.Get(HeaderReplaceKey)
-			}
-
-			if err := p.eventService.HandleIncoming(r.Context(), incoming); err != nil {
-				slog.Error("failed to store event", "err", err)
-				http.Error(w, "internal error", http.StatusInternalServerError)
-				return
+			for _, inc := range append([]*event.Incoming{incoming}, incoming.More...) {
+				if inc.Project == "" {
+					inc.Project = r.Header.Get(HeaderDetectedProject)
+				}
+				// The header names one event: a batch under one key would
+				// keep only its last message.
+				if inc.ReplaceKey == "" && len(incoming.More) == 0 {
+					inc.ReplaceKey = r.Header.Get(HeaderReplaceKey)
+				}
+				if err := p.eventService.HandleIncoming(r.Context(), inc); err != nil {
+					slog.Error("failed to store event", "err", err)
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
+				}
 			}
 
 			if incoming.Respond != nil {

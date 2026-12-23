@@ -85,6 +85,23 @@ func TestPipeline_TwilioSendAPI(t *testing.T) {
 		}
 	})
 
+	t.Run("num_segments counts the parts", func(t *testing.T) {
+		for text, want := range map[string]string{
+			strings.Repeat("a", 160): "1",
+			strings.Repeat("a", 161): "2",
+			strings.Repeat("я", 135): "3",
+		} {
+			pipeline, _ := smsPipeline(t)
+			w := httptest.NewRecorder()
+			pipeline.ServeHTTP(w, twilioSend(url.Values{"From": {"+111"}, "To": {"+222"}, "Body": {text}}))
+			var resp map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &resp)
+			if resp["num_segments"] != want {
+				t.Errorf("num_segments = %v, want %q", resp["num_segments"], want)
+			}
+		}
+	})
+
 	t.Run("missing Body: 400 Twilio error, still stored with warning", func(t *testing.T) {
 		pipeline, store := smsPipeline(t)
 		w := httptest.NewRecorder()
@@ -133,4 +150,26 @@ func TestPipeline_TwilioSendAPI(t *testing.T) {
 			t.Errorf("status = %d, want 200", w.Code)
 		}
 	})
+}
+
+func TestPipeline_SMSBatch(t *testing.T) {
+	pipeline, store := smsPipeline(t)
+	r := httptest.NewRequest("POST", "/sms/clicksend", strings.NewReader(`{"messages":[{"to":"+111","body":"One"},{"to":"+222","body":"Two"}]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(serverhttp.HeaderReplaceKey, "k")
+	r.SetBasicAuth("sms", "shop")
+	w := httptest.NewRecorder()
+	pipeline.ServeHTTP(w, r)
+
+	evs := store.storedEvents()
+	if w.Code != http.StatusOK || len(evs) != 2 {
+		t.Fatalf("status %d, %d events, want 200 and both messages", w.Code, len(evs))
+	}
+	for i, to := range []string{"+111", "+222"} {
+		var msg sms.SmsMessage
+		_ = json.Unmarshal(evs[i].Payload, &msg)
+		if msg.To != to || evs[i].Project != "shop" {
+			t.Errorf("event %d: to %q project %q", i, msg.To, evs[i].Project)
+		}
+	}
 }
