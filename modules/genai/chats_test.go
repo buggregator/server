@@ -238,6 +238,32 @@ chat
   b1 first: u hi => a hello
   b2<b1 next: u from b => a B
 `},
+		{"a twin that is stored late", []*Call{
+			turnCall("a1", 0, "a hello", "u hi"),
+			trace("", turnCall("a2", 10, "a A", "u hi", "a hello", "u from a")),
+			trace("", turnCall("b2", 11, "a B", "u hi", "a hello", "u from b")),
+			turnCall("b3", 20, "a B3", "u hi", "a hello", "u from b", "a B", "u more"),
+			trace("", turnCall("b1", 1, "a hello", "u hi")),
+		}, `chat
+  a1 first: u hi => a hello
+  a2<a1 next: u from a => a A
+chat
+  b1 first: u hi => a hello
+  b2<b1 next: u from b => a B
+  b3<b2 next: u more => a B3
+`},
+		{"a new chat does not take a fork of an older one", []*Call{
+			trace("", turnCall("1", 0, "a hello", "u hi")),
+			trace("", turnCall("2", 10, "a A", "u hi", "a hello", "u A")),
+			trace("", turnCall("3", 20, "a C", "u hi", "a hello", "u C")),
+			trace("", turnCall("new", 30, "a hello", "u hi")),
+		}, `chat
+  1 first: u hi => a hello
+  2<1 next: u A => a A
+  3<1 fork: u C => a C
+chat
+  new first: u hi => a hello
+`},
 		{"the trace and the system prompt tell twins apart", []*Call{
 			trace("ta", turnCall("a1", 0, "a hello", "u hi")),
 			turnCall("b1", 1, "a hello", "s bot", "u hi"),

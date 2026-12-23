@@ -259,7 +259,8 @@ func (l *linker) move(old, id string, all bool, chat string) error {
 }
 
 // adopt links the calls that arrived before the one they continue: spans come
-// in any order.
+// in any order, and a proxied call is stored after its answer went out. Such a
+// call may have gone to a twin, a chat that began just alike.
 func (l *linker) adopt() error {
 	c := l.c
 	if c.history.chain == 0 && c.ResponseID == "" {
@@ -287,6 +288,9 @@ func (l *linker) adopt() error {
 		return err
 	}
 	rows.Close()
+	if len(children) == 0 {
+		return l.adoptFromTwin()
+	}
 
 	for i, k := range children {
 		// The others may continue a call just like this one.
@@ -312,17 +316,57 @@ func (l *linker) adopt() error {
 				return err
 			}
 		}
-		k.ParentID, k.knownMessages = c.ID, k.history.beforeAt
-		turn, err := turnJSON(k, c.history.system)
-		if err != nil {
-			return err
-		}
-		if _, err := l.tx.ExecContext(l.ctx, `UPDATE genai_calls SET parent_id = ?, known_messages = ?, turn = ? WHERE id = ?`,
-			k.ParentID, k.knownMessages, turn, k.ID); err != nil {
+		if err := l.setParent(k); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// setParent makes the stored call k continue this one.
+func (l *linker) setParent(k *Call) error {
+	k.ParentID, k.knownMessages = l.c.ID, k.history.beforeAt
+	turn, err := turnJSON(k, l.c.history.system)
+	if err != nil {
+		return err
+	}
+	_, err = l.tx.ExecContext(l.ctx, `UPDATE genai_calls SET parent_id = ?, known_messages = ?, turn = ? WHERE id = ?`,
+		k.ParentID, k.knownMessages, turn, k.ID)
+	return err
+}
+
+// adoptFromTwin gives a call that arrived late what continues it, when that had
+// to go to a twin: a call with the same messages and answer that two calls with
+// different messages continue. More likely those are two chats than a fork.
+func (l *linker) adoptFromTwin() error {
+	c := l.c
+	if c.history.chain == 0 {
+		return nil
+	}
+	k, err := oneCall(l.tx.QueryRowContext(l.ctx, `SELECT `+callColumns+`, `+historyColumns+`, detail FROM genai_calls k
+		WHERE history_hash = ? AND history_hash != 0 AND known_messages = history_messages AND project = ? AND id != ?
+			AND started_at BETWEEN ? AND ? AND trace_id IN ('', ?) AND conversation_id IN ('', ?)
+			AND NOT EXISTS (SELECT 1 FROM genai_calls WHERE parent_id = ? AND parent_id != '')
+			AND EXISTS (SELECT 1 FROM genai_calls o WHERE o.parent_id = k.parent_id AND o.parent_id != ''
+				AND o.id != k.id AND o.request_hash != k.request_hash AND o.started_at < k.started_at)
+			AND EXISTS (SELECT 1 FROM genai_calls t WHERE t.id = k.parent_id AND t.chain_hash = k.history_hash AND t.system_hash = ?
+				AND t.started_at BETWEEN ? AND ?)
+		ORDER BY started_at LIMIT 1`,
+		c.history.chain, c.Project, c.ID,
+		c.StartedAt.UnixMilli()+max(c.DurationMs-alikeSlack.Milliseconds(), 0), c.StartedAt.Add(twinsWithin).UnixMilli(), c.TraceID, c.ConversationID,
+		c.ID, c.history.system, c.StartedAt.Add(-twinsWithin).UnixMilli(), c.StartedAt.Add(twinsWithin).UnixMilli()))
+	if k == nil || err != nil {
+		return err
+	}
+	if c.ChatID == "" {
+		c.ChatID = c.ID
+	}
+	if c.ChatID != k.ChatID {
+		if err := l.move(k.ChatID, k.ID, false, c.ChatID); err != nil {
+			return err
+		}
+	}
+	return l.setParent(k)
 }
 
 // turn is what a call adds to the chat: its messages after the parent's answer,
