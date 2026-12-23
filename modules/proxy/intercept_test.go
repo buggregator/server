@@ -307,13 +307,16 @@ func tcpPair(t *testing.T) (server, client net.Conn) {
 
 // A client that gives up during the delay: the real API is not called.
 func TestProxyRules_DelayEndsWhenTheClientLeaves(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	client, upstream, calls, spy := startProxy(t, interceptFunc(func(*http.Request, []byte) *Decision {
+		// The client leaves once the request is here: on a slow machine a
+		// short timeout would end during the TLS handshake.
+		cancel()
 		return &Decision{Action: ActionPass, Delay: 700 * time.Millisecond}
 	}))
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", upstream, strings.NewReader("x"))
-	if _, err := client.Do(req); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := client.Do(req); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	if p := spy.payload(t, 0); p["error"] == nil {
