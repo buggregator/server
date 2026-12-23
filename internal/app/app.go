@@ -227,28 +227,6 @@ func (a *App) Run() bool {
 	// Register attachment API endpoints.
 	httpserver.RegisterAttachmentAPI(mux, a.db, a.attachments, authMiddleware)
 
-	// Register metrics endpoints.
-	if a.metrics != nil {
-		// JSON API for the frontend dashboard.
-		mux.Handle("GET /api/metrics", authMiddleware(metrics.HandleMetricsJSON()))
-
-		// Prometheus endpoint.
-		if a.cfg.Metrics.Addr != "" {
-			// Separate metrics server.
-			metricsMux := http.NewServeMux()
-			metricsMux.Handle("GET /metrics", promhttp.Handler())
-			go func() {
-				slog.Info("metrics server started", "addr", a.cfg.Metrics.Addr)
-				metricsSrv := &http.Server{Addr: a.cfg.Metrics.Addr, Handler: metricsMux, ReadHeaderTimeout: readHeaderTimeout}
-				if err := metricsSrv.ListenAndServe(); err != nil {
-					slog.Error("metrics server error", "err", err)
-				}
-			}()
-		} else {
-			mux.Handle("GET /metrics", promhttp.Handler())
-		}
-	}
-
 	// Wire RPC handler so Centrifugo RPC calls route to our HTTP handlers.
 	a.hub.SetRPCHandler(ws.NewMuxRPCHandler(mux))
 
@@ -289,6 +267,10 @@ func (a *App) Run() bool {
 	// Register ingestion pipeline + frontend fallback as catch-all.
 	pipeline := httpserver.NewIngestionPipeline(a.registry.Handlers(), eventService, frontendFS)
 	mux.Handle("/", pipeline)
+
+	if a.metrics != nil {
+		a.registerMetrics(mux, authMiddleware, pipeline)
+	}
 
 	// Start MCP server if enabled.
 	if mcpSrv != nil {
@@ -373,6 +355,27 @@ func (a *App) Run() bool {
 	}
 	tcpManager.Wait()
 	return true
+}
+
+// registerMetrics adds the metrics endpoints: the JSON for the UI behind auth
+// and the Prometheus one, open to scrapers. With metrics.addr set the latter
+// has its own server; else it shares /metrics with the UI page (page).
+func (a *App) registerMetrics(mux *http.ServeMux, protect func(http.Handler) http.Handler, page http.Handler) {
+	mux.Handle("GET /api/metrics", protect(metrics.HandleMetricsJSON()))
+
+	if a.cfg.Metrics.Addr == "" {
+		mux.Handle("GET /metrics", metrics.HandlePrometheus(page))
+		return
+	}
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("GET /metrics", promhttp.Handler())
+	go func() {
+		slog.Info("metrics server started", "addr", a.cfg.Metrics.Addr)
+		metricsSrv := &http.Server{Addr: a.cfg.Metrics.Addr, Handler: metricsMux, ReadHeaderTimeout: readHeaderTimeout}
+		if err := metricsSrv.ListenAndServe(); err != nil {
+			slog.Error("metrics server error", "err", err)
+		}
+	}()
 }
 
 // wireEventService builds the app's only event service (ingestion -> store ->
