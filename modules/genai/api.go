@@ -17,6 +17,9 @@ import (
 
 //	GET    /api/genai/calls          calls, newest first
 //	GET    /api/genai/calls/{id}     one call with its conversation
+//	GET    /api/genai/chats          chats, the last active first
+//	GET    /api/genai/chats/{id}     one chat with its calls
+//	GET    /api/genai/chats/{id}/messages  its conversation, by call
 //	GET    /api/genai/stats          totals and models
 //	DELETE /api/genai/calls          delete the calls (of ?project)
 
@@ -27,6 +30,23 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 	})))
 	mux.Handle("GET /api/genai/calls/{id}", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		res, err := getCall(r.Context(), db, r.PathValue("id"))
+		respond(w, res, err)
+	})))
+	mux.Handle("GET /api/genai/chats", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := listChats(r.Context(), db, r.URL.Query())
+		respond(w, res, err)
+	})))
+	mux.Handle("GET /api/genai/chats/{id}", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := getChat(r.Context(), db, r.PathValue("id"))
+		respond(w, res, err)
+	})))
+	mux.Handle("GET /api/genai/chats/{id}/messages", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ch, err := getChat(r.Context(), db, r.PathValue("id"))
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		res, err := getMessages(r.Context(), db, ch, r.URL.Query())
 		respond(w, res, err)
 	})))
 	mux.Handle("GET /api/genai/stats", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +63,10 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 	})))
 }
 
-var errNotFound = errors.New("call not found")
+// notFoundError says what there is none of.
+type notFoundError string
+
+func (e notFoundError) Error() string { return string(e) }
 
 // inputError is a filter that cannot be read.
 type inputError string
@@ -55,8 +78,9 @@ func respond(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		code := http.StatusInternalServerError
 		var bad inputError
+		var missing notFoundError
 		switch {
-		case errors.Is(err, errNotFound):
+		case errors.As(err, &missing):
 			code = http.StatusNotFound
 		case errors.As(err, &bad):
 			code = http.StatusBadRequest
@@ -76,13 +100,14 @@ func filters(q url.Values) (string, []any, error) {
 	}
 	for param, column := range map[string]string{
 		"project": "project", "provider": "provider", "trace_id": "trace_id", "conversation_id": "conversation_id",
-		"service": "service", "source": "source", "event_uuid": "event_uuid",
+		"service": "service", "source": "source", "event_uuid": "event_uuid", "chat_id": "chat_id",
 	} {
 		if v := strings.TrimSpace(q.Get(param)); v != "" {
 			if param == "trace_id" {
 				v = strings.ToLower(v)
 			}
-			add(column+" = ?", v)
+			// != '' lets SQLite use the indexes on the rows with a value.
+			add(column+" = ? AND "+column+" != ''", v)
 		}
 	}
 	if v := strings.TrimSpace(q.Get("model")); v != "" {
@@ -206,7 +231,7 @@ func getCall(ctx context.Context, db *sql.DB, id string) (*callDetail, error) {
 	var raw string
 	c, err := scanCall(db.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls WHERE id = ?`, id), &raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errNotFound
+		return nil, notFoundError("call not found")
 	}
 	if err != nil {
 		return nil, err
@@ -217,14 +242,7 @@ func getCall(ctx context.Context, db *sql.DB, id string) (*callDetail, error) {
 	}
 	d := &res.Detail
 	for _, list := range []*[]Message{&d.Messages, &d.Output} {
-		if *list == nil {
-			*list = []Message{}
-		}
-		for i := range *list {
-			if (*list)[i].Parts == nil {
-				(*list)[i].Parts = []Part{}
-			}
-		}
+		*list = notNull(*list)
 	}
 	if d.Tools == nil {
 		d.Tools = []Tool{}
@@ -235,10 +253,23 @@ func getCall(ctx context.Context, db *sql.DB, id string) (*callDetail, error) {
 	return res, nil
 }
 
-// totals sums up calls. Tokens and cost cover only the calls that report them:
+// notNull makes the lists of messages and parts empty instead of null in JSON.
+func notNull(msgs []Message) []Message {
+	if msgs == nil {
+		return []Message{}
+	}
+	for i := range msgs {
+		if msgs[i].Parts == nil {
+			msgs[i].Parts = []Part{}
+		}
+	}
+	return msgs
+}
+
+// sums adds up calls. Tokens and cost cover only the calls that report them:
 // UntokenedCalls and UnpricedCalls say how many are missing. CostUSD is null
 // when no call has a price.
-type totals struct {
+type sums struct {
 	Calls          int      `json:"calls"`
 	Errors         int      `json:"errors"`
 	ToolCalls      int      `json:"tool_calls"`
@@ -250,11 +281,17 @@ type totals struct {
 	UntokenedCalls int      `json:"untokened_calls"`
 	CostUSD        *float64 `json:"cost_usd"`
 	UnpricedCalls  int      `json:"unpriced_calls"`
+}
+
+type totals struct {
+	sums
+	Chats int `json:"chats"`
 
 	TTFT     percentiles `json:"ttft_ms"`
 	Duration percentiles `json:"duration_ms"`
 
 	ttft, duration []int64
+	chats          map[string]bool
 }
 
 // percentiles are null without measurements.
@@ -269,7 +306,7 @@ type modelTotals struct {
 	totals
 }
 
-func (t *totals) add(c *Call) {
+func (t *sums) add(c *Call) {
 	t.Calls++
 	if c.Error != "" {
 		t.Errors++
@@ -289,13 +326,21 @@ func (t *totals) add(c *Call) {
 	} else {
 		t.UnpricedCalls++
 	}
+}
+
+func (t *totals) add(c *Call) {
+	t.sums.add(c)
+	if t.chats == nil {
+		t.chats = map[string]bool{}
+	}
+	t.chats[c.ChatID] = true
 	if c.TTFTMs != nil {
 		t.ttft = append(t.ttft, *c.TTFTMs)
 	}
 	t.duration = append(t.duration, c.DurationMs)
 }
 
-func (t *totals) cost() float64 {
+func (t *sums) cost() float64 {
 	if t.CostUSD == nil {
 		return 0
 	}
@@ -303,6 +348,7 @@ func (t *totals) cost() float64 {
 }
 
 func (t *totals) finish() {
+	t.Chats = len(t.chats)
 	t.TTFT, t.Duration = percentilesOf(t.ttft), percentilesOf(t.duration)
 }
 
@@ -320,7 +366,14 @@ func stats(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT provider, model, error, input_tokens, output_tokens, cached_tokens,
+	switch q.Get("by") {
+	case "", "call":
+	case "chat": // all calls of the chats, as in the list of chats
+		where = ` WHERE chat_id IN (SELECT chat_id FROM genai_calls` + where + `)`
+	default:
+		return nil, inputError("by must be call or chat")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT chat_id, provider, model, error, input_tokens, output_tokens, cached_tokens,
 		cache_write_tokens, reasoning_tokens, cost_usd, ttft_ms, duration_ms, tool_calls FROM genai_calls`+where, args...)
 	if err != nil {
 		return nil, err
@@ -331,7 +384,7 @@ func stats(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error
 	byModel := map[[2]string]*modelTotals{}
 	for rows.Next() {
 		var c Call
-		if err := rows.Scan(&c.Provider, &c.Model, &c.Error, &c.Input, &c.Output, &c.Cached,
+		if err := rows.Scan(&c.ChatID, &c.Provider, &c.Model, &c.Error, &c.Input, &c.Output, &c.Cached,
 			&c.CacheWrite, &c.Reasoning, &c.CostUSD, &c.TTFTMs, &c.DurationMs, &c.ToolCalls); err != nil {
 			return nil, err
 		}

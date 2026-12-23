@@ -1023,6 +1023,11 @@ paths:
         description: Only calls of this conversation (`gen_ai.conversation.id`).
         schema:
           type: string
+      - name: chat_id
+        in: query
+        description: Only calls of this chat.
+        schema:
+          type: string
       - name: event_uuid
         in: query
         description: The call of this HTTP dump.
@@ -1140,6 +1145,210 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/genai/chats:
+    get:
+      tags:
+      - GenAI
+      operationId: listGenAIChats
+      summary: List chats, the last active first.
+      description: >-
+        A chat is the calls that continue each other. Calls belong together when they carry the same conversation id,
+        when one names the answer of the other (`previous_response_id`), or when the messages of one begin with the
+        messages and the answer of the other. The filters take a chat when one of its calls matches; its numbers cover
+        all its calls.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key. Calls through the HTTP proxy are in `default` unless a span gave them a project.
+        schema:
+          type: string
+      - name: provider
+        in: query
+        description: "`openai`, `anthropic`, `gemini`, `ollama`, `azure`, `openai-compatible`, ..."
+        schema:
+          type: string
+      - name: model
+        in: query
+        description: Exact model name, the requested one or the one that answered.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: "`proxy` (seen by the HTTP proxy, also when a span was joined to it) or `span`."
+        schema:
+          type: string
+          enum:
+          - proxy
+          - span
+      - name: service
+        in: query
+        description: Only chats with calls of this service (known from spans).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only chats with calls of this trace.
+        schema:
+          type: string
+      - name: conversation_id
+        in: query
+        description: Only chats with calls of this conversation (`gen_ai.conversation.id`).
+        schema:
+          type: string
+      - name: chat_id
+        in: query
+        description: Only this chat.
+        schema:
+          type: string
+      - name: event_uuid
+        in: query
+        description: The chat of this HTTP dump.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: Only chats with calls whose conversation or error contains this text, any case for ASCII letters.
+        schema:
+          type: string
+      - name: has_error
+        in: query
+        description: "`true`: only chats with failed calls, `false`: with calls that did not fail."
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: has_tool_calls
+        in: query
+        description: "`true`: only chats with tool calls in an answer, `false`: with answers without them."
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: from
+        in: query
+        description: Lower bound on the start time of a call. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper bound on the start time of a call, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      - name: page
+        in: query
+        description: Page number, starting at 1.
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: limit
+        in: query
+        description: Page size. More than 500 is 500.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 50
+      responses:
+        '200':
+          description: A page of chats.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenAIChatList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/genai/chats/{id}:
+    get:
+      tags:
+      - GenAI
+      operationId: getGenAIChat
+      summary: Get one chat with all its calls, without their messages.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The chat's `id`, or the `id` of any of its calls.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The chat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenAIChatDetail'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/genai/chats/{id}/messages:
+    get:
+      tags:
+      - GenAI
+      operationId: getGenAIChatMessages
+      summary: Get the conversation of a chat, for every call only what is new in it.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The chat's `id`, or the `id` of any of its calls.
+        schema:
+          type: string
+      - name: offset
+        in: query
+        description: The first call to return, by its place in the chat's `turns`.
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: around
+        in: query
+        description: Return the page with this call in its middle, whatever `offset` says.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Calls to return. More than 200 is 200.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: A page of the conversation, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenAIChatMessages'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/genai/stats:
     get:
       tags:
@@ -1187,6 +1396,11 @@ paths:
         description: Only calls of this conversation (`gen_ai.conversation.id`).
         schema:
           type: string
+      - name: chat_id
+        in: query
+        description: Only calls of this chat.
+        schema:
+          type: string
       - name: event_uuid
         in: query
         description: The call of this HTTP dump.
@@ -1228,6 +1442,15 @@ paths:
         description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
         schema:
           type: string
+      - name: by
+        in: query
+        description: "`call`: sum up the calls that match. `chat`: all calls of the chats with a match, as the list of chats shows them."
+        schema:
+          type: string
+          enum:
+          - call
+          - chat
+          default: call
       responses:
         '200':
           description: The totals.
@@ -7542,6 +7765,12 @@ components:
         answer:
           type: string
           description: Start of the answer's text.
+        chat_id:
+          type: string
+          description: The chat the call belongs to. It may change when a call arrives late.
+        parent_id:
+          type: string
+          description: The call this one continues, empty when it is not known.
     GenAICallList:
       type: object
       required:
@@ -7657,7 +7886,7 @@ components:
           type:
           - integer
           - 'null'
-    GenAITotals:
+    GenAISums:
       type: object
       properties:
         calls:
@@ -7687,10 +7916,153 @@ components:
         unpriced_calls:
           type: integer
           description: Calls that are not in `cost_usd`, because their cost is not known.
-        ttft_ms:
-          $ref: '#/components/schemas/GenAIPercentiles'
-        duration_ms:
-          $ref: '#/components/schemas/GenAIPercentiles'
+    GenAITotals:
+      allOf:
+      - $ref: '#/components/schemas/GenAISums'
+      - type: object
+        properties:
+          chats:
+            type: integer
+            description: Chats these calls belong to.
+          ttft_ms:
+            $ref: '#/components/schemas/GenAIPercentiles'
+          duration_ms:
+            $ref: '#/components/schemas/GenAIPercentiles'
+    GenAIChat:
+      allOf:
+      - $ref: '#/components/schemas/GenAISums'
+      - type: object
+        properties:
+          id:
+            type: string
+            description: The id of one of its calls.
+          project:
+            type: string
+          conversation_id:
+            type: string
+          services:
+            type: array
+            items:
+              type: string
+          models:
+            type: array
+            description: In the order of their first call.
+            items:
+              type: object
+              properties:
+                provider:
+                  type: string
+                model:
+                  type: string
+                calls:
+                  type: integer
+          prompt:
+            type: string
+            description: How the chat began.
+          answer:
+            type: string
+            description: Start of the last answer that has a text.
+          last_error:
+            type: string
+            description: Empty when the last call did not fail.
+          started_at:
+            type: string
+            format: date-time
+          last_at:
+            type: string
+            format: date-time
+            description: The end of the last call.
+          duration_ms:
+            type: integer
+            description: From `started_at` to `last_at`.
+          model_ms:
+            type: integer
+            description: The time of the calls alone.
+          matched_calls:
+            type: integer
+            description: Calls the filters take (in the list only).
+          last_call:
+            $ref: '#/components/schemas/GenAICall'
+    GenAIChatList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/GenAIChat'
+        meta:
+          type: object
+          properties:
+            total:
+              type: integer
+              description: Number of chats.
+            page:
+              type: integer
+            limit:
+              type: integer
+    GenAIChatDetail:
+      allOf:
+      - $ref: '#/components/schemas/GenAIChat'
+      - type: object
+        properties:
+          turns:
+            type: array
+            description: All calls of the chat, oldest first.
+            items:
+              allOf:
+              - $ref: '#/components/schemas/GenAICall'
+              - type: object
+                properties:
+                  link:
+                    type: string
+                    enum: [first, next, retry, fork]
+                    description: "`first` begins a conversation, `next` continues it, `retry` is the same request again, `fork` is another continuation of a call that has one."
+    GenAIChatMessages:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              call_id:
+                type: string
+              system:
+                type: array
+                description: The system prompt, only when the call before had another one.
+                items:
+                  $ref: '#/components/schemas/GenAIMessage'
+              new_messages:
+                type: array
+                description: What was sent after the answer of the call it continues.
+                items:
+                  $ref: '#/components/schemas/GenAIMessage'
+              output:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GenAIMessage'
+              omitted_messages:
+                type: integer
+                description: New messages left out of a very long conversation.
+              truncated:
+                type: boolean
+                description: The exchange was larger than what is captured.
+        meta:
+          type: object
+          properties:
+            total:
+              type: integer
+              description: Number of calls in the chat.
+            offset:
+              type: integer
+            limit:
+              type: integer
     GenAIStats:
       type: object
       properties:
