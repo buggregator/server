@@ -79,7 +79,8 @@ paths:
       summary: Whether the app reported errors in a time window
       description: >-
         Failures are Sentry events of any level but debug, info, log and warning (no level counts as error), Monolog records of level ERROR
-        and above, and calls through the HTTP proxy or forwarded by a mock rule that got a 5xx or no answer. A bad
+        and above, and calls through the HTTP proxy or forwarded by a mock rule that got a 5xx or no answer. What a
+        mock or proxy rule answered itself (a 5xx, a reset, a timeout) and replayed requests are no failures. A bad
         parameter, or a source whose module is off, is 400, never "ok". Check project against what the app sends: a
         purely numeric project in a Sentry DSN (`http://key@host:8000/1`) is stored as `default`, and a project without
         events has no errors. The HTTP proxy knows no project, so `proxy_5xx` with a project also checks every proxied
