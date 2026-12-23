@@ -36,8 +36,10 @@ func (p *previewMapper) Failure(payload json.RawMessage) (string, bool) {
 	if json.Unmarshal(payload, &data) != nil {
 		return "", false
 	}
-	// A "pass" rule only delays the call: the real API answered it.
-	byRule := data.ProxyRule.Action != "" && data.ProxyRule.Action != proxy.ActionPass
+	// A "pass" rule only delays the call, so what the real API did counts,
+	// unless the client gave up during the delay: the API was not called then.
+	byRule := data.ProxyRule.Action != "" &&
+		(data.ProxyRule.Action != proxy.ActionPass || data.Error == proxy.ClientLeft)
 	if byRule || data.Replay != "" {
 		return "", false
 	}

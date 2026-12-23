@@ -213,7 +213,7 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 			if !wait(ctx, d.Delay) {
 				if ctx.Err() == nil {
 					s.storeEvent(ctx, captured, nil, float64(time.Since(start).Milliseconds()),
-						"the client left during a proxy rule's delay")
+						ClientLeft)
 				}
 				return false
 			}
