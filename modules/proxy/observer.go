@@ -71,6 +71,20 @@ func finish(ex Exchange, req *capturedRequest, eventUUID, proxyErr string) {
 // servers, Anthropic, Azure, Gemini.
 var keyHeaders = []string{"Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key"}
 
+// MaskKeysLike masks the keys of req when those of the request it repeats, with
+// these headers and this URL, are masked: a replayed model call.
+func MaskKeysLike(req *CapturedRequest, headers http.Header, rawURL string) {
+	masked := strings.Contains(rawURL, "key="+maskMark)
+	for _, name := range keyHeaders {
+		for _, v := range headers[name] {
+			masked = masked || strings.Contains(v, maskMark)
+		}
+	}
+	if masked {
+		maskKeys(req)
+	}
+}
+
 // maskKeys replaces the provider's key in a captured request. The headers are
 // copied first: the transport may still hold the originals.
 func maskKeys(req *capturedRequest) {
@@ -82,6 +96,7 @@ func maskKeys(req *capturedRequest) {
 	}
 	req.Headers = h
 	// Gemini also takes the key in the URL: ?key=…
+	req.URL = maskURLKey(req.URL)
 	if vs := req.Query["key"]; len(vs) > 0 {
 		q := url.Values(req.Query)
 		masked := make([]string, len(vs))
@@ -91,6 +106,30 @@ func maskKeys(req *capturedRequest) {
 		q["key"] = masked
 	}
 }
+
+// maskURLKey masks the values of the query parameter "key"; the rest of the URL
+// stays as it was sent.
+func maskURLKey(raw string) string {
+	base, query, ok := strings.Cut(raw, "?")
+	if !ok {
+		return raw
+	}
+	parts := strings.Split(query, "&")
+	for i, part := range parts {
+		name, value, _ := strings.Cut(part, "=")
+		if n, err := url.QueryUnescape(name); err != nil || n != "key" {
+			continue
+		}
+		if v, err := url.QueryUnescape(value); err == nil {
+			value = v
+		}
+		parts[i] = name + "=" + maskMark + url.QueryEscape(strings.TrimPrefix(maskSecret(value), maskMark))
+	}
+	return base + "?" + strings.Join(parts, "&")
+}
+
+// maskMark stands for the hidden part of a key.
+const maskMark = "***"
 
 // maskSecret keeps the scheme ("Bearer") and the last four characters of a
 // long secret, enough to tell two keys apart.
@@ -102,7 +141,7 @@ func maskSecret(v string) string {
 		scheme += " "
 	}
 	if len(secret) >= 20 {
-		return scheme + "***" + secret[len(secret)-4:]
+		return scheme + maskMark + secret[len(secret)-4:]
 	}
-	return scheme + "***"
+	return scheme + maskMark
 }

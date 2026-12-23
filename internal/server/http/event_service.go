@@ -23,6 +23,7 @@ type EventService struct {
 	registry *module.Registry
 	metrics  *metrics.Collector
 	db       *sql.DB // optional; used to auto-register new project keys
+	waits    subscribers
 }
 
 func NewEventService(store event.Store, hub *ws.Hub, registry *module.Registry, m *metrics.Collector, db *sql.DB) *EventService {
@@ -118,6 +119,7 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 	}
 
 	slog.Info("event stored", "uuid", ev.UUID, "type", ev.Type, "project", ev.Project)
+	s.waits.publish(ev)
 
 	// Build preview and broadcast to project-specific channel.
 	preview := s.registry.Previews().BuildPreview(ev)
@@ -168,6 +170,7 @@ func (s *EventService) replace(ctx context.Context, inc *event.Incoming) (done b
 	inc.UUID = old.UUID
 
 	slog.Info("event replaced", "uuid", old.UUID, "type", old.Type, "project", old.Project, "replace_key", ev.ReplaceKey)
+	s.waits.publish(replaced)
 
 	s.registry.NotifyEventReplaced(*old, replaced)
 	preview := s.registry.Previews().BuildPreview(replaced)
@@ -215,6 +218,7 @@ func (s *EventService) merge(ctx context.Context, stored *event.Event, inc *even
 	}
 	stored.Payload = payload
 	slog.Info("event merged", "uuid", stored.UUID, "type", stored.Type, "project", stored.Project)
+	s.waits.publish(*stored)
 	preview := s.registry.Previews().BuildPreview(*stored)
 	s.hub.Broadcast("events.project."+stored.Project, "event.received", preview)
 	return nil

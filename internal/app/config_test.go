@@ -190,6 +190,7 @@ projects: [{key: shop, name: Shop}]
 mocks: [{path: /users}]
 smtp_mocks: [{}]
 mocks_openapi: [{file: ./api.yaml}]
+proxy_rules: [{host: api.stripe.com, status: 503}]
 modules: {sentry: true}
 metrics: {enabled: true}
 retention: {max_age: 24h}

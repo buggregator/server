@@ -22,8 +22,10 @@ type proxyServer struct {
 	addr         string
 	eventService EventStorer
 	observer     Observer // nil: nobody looks at the exchanges
+	caStore      *caStore
 	ca           *tls.Certificate
-	certCache    sync.Map // host -> *tls.Certificate
+	rules        Interceptor // nil: every request goes upstream
+	certCache    sync.Map    // host -> *tls.Certificate
 	listener     net.Listener
 	// transport is shared by all proxied requests so upstream connections
 	// are reused and bounded instead of leaking one pool per request.
@@ -31,7 +33,7 @@ type proxyServer struct {
 }
 
 func newProxyServer(addr string, es EventStorer) *proxyServer {
-	return &proxyServer{addr: addr, eventService: es, transport: newUpstreamTransport()}
+	return &proxyServer{addr: addr, eventService: es, caStore: &caStore{}, transport: newUpstreamTransport()}
 }
 
 // newUpstreamTransport is the client side of the proxy: no proxy of its
@@ -53,9 +55,9 @@ func newUpstreamTransport() *http.Transport {
 }
 
 func (s *proxyServer) Start(ctx context.Context) error {
-	ca, err := generateCA()
+	ca, err := s.caStore.get()
 	if err != nil {
-		return fmt.Errorf("proxy: generate CA: %w", err)
+		return fmt.Errorf("proxy: CA: %w", err)
 	}
 	s.ca = ca
 
@@ -109,7 +111,7 @@ func (s *proxyServer) handleConn(ctx context.Context, conn net.Conn) {
 	if req.Method == http.MethodConnect {
 		s.handleConnect(ctx, conn, req)
 	} else {
-		s.handleHTTP(ctx, conn, req)
+		s.handleHTTP(ctx, &clientConn{Writer: conn, raw: conn, reader: br}, req)
 	}
 }
 
@@ -144,7 +146,7 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 		return
 	}
 	if head[0] != tlsHandshake {
-		s.serveTunnel(ctx, conn, tunnel, host, "http")
+		s.serveTunnel(ctx, &clientConn{Writer: conn, raw: conn, reader: tunnel}, host, "http")
 		return
 	}
 
@@ -165,14 +167,15 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	}
 	defer tlsConn.Close()
 
-	s.serveTunnel(ctx, tlsConn, bufio.NewReader(tlsConn), host, "https")
+	clientReader := bufio.NewReader(tlsConn)
+	s.serveTunnel(ctx, &clientConn{Writer: tlsConn, raw: conn, reader: clientReader}, host, "https")
 }
 
 // serveTunnel handles the requests of a tunnel to host, one after another
 // (HTTP/1.1 keep-alive).
-func (s *proxyServer) serveTunnel(ctx context.Context, w io.Writer, clientReader *bufio.Reader, host, scheme string) {
+func (s *proxyServer) serveTunnel(ctx context.Context, client *clientConn, host, scheme string) {
 	for {
-		req, err := http.ReadRequest(clientReader)
+		req, err := http.ReadRequest(client.reader)
 		if err != nil {
 			return
 		}
@@ -181,19 +184,19 @@ func (s *proxyServer) serveTunnel(ctx context.Context, w io.Writer, clientReader
 		req.URL.Host = host
 		req.RequestURI = ""
 
-		if !s.proxyAndRecord(ctx, w, req, scheme) {
+		if !s.proxyAndRecord(ctx, client, req, scheme) {
 			return
 		}
 	}
 }
 
 // handleHTTP handles plain HTTP proxy requests.
-func (s *proxyServer) handleHTTP(ctx context.Context, conn net.Conn, req *http.Request) {
+func (s *proxyServer) handleHTTP(ctx context.Context, client *clientConn, req *http.Request) {
 	req.RequestURI = ""
 	if req.URL.Scheme == "" {
 		req.URL.Scheme = "http"
 	}
-	s.proxyAndRecord(ctx, conn, req, "http")
+	s.proxyAndRecord(ctx, client, req, "http")
 }
 
 // proxyAndRecord forwards the request, records the exchange, and writes the
@@ -222,12 +225,38 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 
 	captured := &capturedRequest{
 		Method:  req.Method,
+		URL:     requestURL(req.URL),
 		URI:     req.URL.Path,
 		Host:    req.URL.Host,
 		Scheme:  scheme,
 		Headers: req.Header,
 		Query:   req.URL.Query(),
 		Body:    reqBody,
+	}
+
+	if s.rules != nil {
+		if d := s.rules.Intercept(req, reqBody); d != nil {
+			captured.Rule = d.Info
+			wait := sleep
+			if c, ok := w.(*clientConn); ok {
+				wait = c.wait
+			}
+			if !wait(ctx, d.Delay) {
+				if ctx.Err() == nil {
+					finish(exchange, captured, eventUUID, ClientLeft)
+					s.storeEvent(ctx, eventUUID, captured, nil, float64(time.Since(start).Milliseconds()),
+						ClientLeft)
+				}
+				return false
+			}
+			switch d.Action {
+			case ActionRespond:
+				return s.respond(ctx, w, req, captured, exchange, eventUUID, d, start)
+			case ActionReset, ActionTimeout:
+				s.fault(ctx, w, req, captured, exchange, eventUUID, d, start)
+				return false
+			}
+		}
 	}
 
 	// Forward the request to the real server.

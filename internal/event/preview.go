@@ -101,3 +101,18 @@ func (r *PreviewRegistry) Facets(eventType string, payload json.RawMessage) []Fa
 	}
 	return nil
 }
+
+// FailureDetector is implemented by a PreviewMapper whose events can mean
+// that the app failed (GET /api/assert/no-errors): it reports whether this
+// one does, with a line that names the failure.
+type FailureDetector interface {
+	Failure(payload json.RawMessage) (message string, failed bool)
+}
+
+// Failure reports whether a payload of eventType is a failure of the app.
+func (r *PreviewRegistry) Failure(eventType string, payload json.RawMessage) (string, bool) {
+	if fd, ok := r.Get(eventType).(FailureDetector); ok {
+		return fd.Failure(payload)
+	}
+	return "", false
+}

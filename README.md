@@ -13,7 +13,7 @@
 - **Emails** from a fake SMTP server, with an API to wait for a message and pull links or codes in E2E tests
 - **Logs** from Monolog
 - **Profiles** from XHProf — call graph, flame chart, top functions
-- **HTTP**: catch any request, proxy outgoing calls, or answer with a **mock server** (rules or an OpenAPI spec)
+- **HTTP**: catch any request, proxy outgoing calls (with rules that fake answers, delays and broken connections, HTTPS included), send a captured request again, or answer with a **mock server** (rules or an OpenAPI spec)
 - **Xdebug in the browser**: pause, step, read variables — with or without an IDE
 - **LLM calls** to OpenAI, Anthropic, Gemini and Ollama: prompts, answers, tool calls, tokens, estimated cost
 - **AI agents** read all of it over MCP
@@ -141,20 +141,21 @@ And around it:
 - **Mock server.** Requests to `/mock/...` get the response of the first matching rule: method + path → status, headers, body, delay. Rules from the UI, the API, `buggregator.yaml`, Go templates for dynamic bodies, or one rule per operation from an OpenAPI 3.x spec. [Docs](https://docs.buggregator.dev/config/mock-server.html)
 - **LLM inspector.** Point your app at the HTTP proxy, or send `gen_ai` spans from a Sentry or OpenTelemetry SDK. Each model call is kept with its whole conversation, tool calls, tokens, time to first token and an estimated price. Nothing leaves your machine, and the API keys are masked in the stored requests of these calls.
 - **Email testing API.** `GET /api/smtp/messages/wait` holds the request until the email your test expects arrives; `/links` and `/codes` pull the confirmation link or the one-time code out of it. [Docs](https://docs.buggregator.dev/config/smtp.html)
+- **Testing API for every event.** `GET /api/events/wait` holds the request until the SMS, webhook or log line your test expects arrives; `GET /api/assert/no-errors` tells whether the app reported errors meanwhile. Clients: [TypeScript](sdk/js) for Playwright, [PHP](sdk/php) for PHPUnit and Pest, [Go](testing/bgtest).
 - **Xdebug without an IDE (off by default).** Buggregator sits between Xdebug and your IDE. With no IDE attached, a script pauses at `xdebug_break()` or a saved breakpoint, and you continue or step from the browser. [Docs](https://docs.buggregator.dev/config/xdebug.html)
 - **Projects.** One instance for several apps: each event goes to the project named in its DSN, header or SMTP username. [Docs](https://docs.buggregator.dev/config/projects.html)
 - **Webhooks, SSO, Prometheus metrics** for shared or CI setups. [Webhooks](https://docs.buggregator.dev/config/webhooks.html) · [SSO](https://docs.buggregator.dev/config/sso.html) · [Metrics](https://docs.buggregator.dev/config/metrics.html)
 
 ## For AI agents (MCP)
 
-Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, find the slow calls in an Xdebug trace, see what an LLM agent sent and what it cost, and create mock rules. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
+Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, wait for a mail and take its link or code, see everything that happened around one failed request, find the slow calls in an Xdebug trace, see what an LLM agent sent and what it cost, create mock and proxy rules, and send a captured HTTP request again. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
 
 ```bash
 MCP_ENABLED=true buggregator
 claude mcp add buggregator -- buggregator mcp
 ```
 
-37 tools by default; 49 with the Xdebug proxy, 50 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
+53 tools by default; 65 with the Xdebug proxy, 66 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
 
 ## Configuration
 

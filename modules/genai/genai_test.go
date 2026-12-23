@@ -70,7 +70,7 @@ func (d *dumps) next(t *testing.T) *event.Incoming {
 }
 
 // startProxy runs the real proxy with m watching; the client goes through it.
-func startProxy(t *testing.T, m *Module) (*http.Client, *dumps) {
+func startProxy(t *testing.T, m *Module, setup ...func(*proxy.Module)) (*http.Client, *dumps) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -81,6 +81,9 @@ func startProxy(t *testing.T, m *Module) (*http.Client, *dumps) {
 	d := &dumps{got: make(chan struct{}, 100)}
 	p := proxy.New(addr)
 	m.WatchProxy(p)
+	for _, f := range setup {
+		f(p)
+	}
 	p.SetEventService(d)
 	srv := p.TCPServers()[0].Starter
 	ctx, cancel := context.WithCancel(context.Background())
@@ -429,6 +432,63 @@ func TestProxy_MasksKeysOfModelCallsOnly(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM genai_calls`).Scan(&n); err != nil || n != 2 {
 		t.Errorf("%d calls (%v), want 2", n, err)
+	}
+}
+
+type interceptFunc func() *proxy.Decision
+
+func (f interceptFunc) Intercept(*http.Request, []byte) *proxy.Decision { return f() }
+
+// A call a proxy rule answers, breaks or holds is a call like any other: it is
+// recorded under its dump, and its key is masked, in the URL too.
+func TestProxy_CallsMetByARule(t *testing.T) {
+	const key = "AIzaabcdefghijklmnopqrstuvwxyz"
+	const answer = `{"candidates":[{"content":{"role":"model","parts":[{"text":"Hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2}}`
+	tests := []struct {
+		name      string
+		rule      proxy.Decision
+		leave     bool // the client gives up once the request is with the proxy
+		status    int
+		wantError string
+	}{
+		{"answer", proxy.Decision{Action: proxy.ActionRespond, Status: 200, Body: []byte(answer)}, false, 200, ""},
+		{"error answer", proxy.Decision{Action: proxy.ActionRespond, Status: 429, Body: []byte(`{"error":{"message":"Quota exceeded"}}`)}, false, 429, "Quota exceeded"},
+		{"reset", proxy.Decision{Action: proxy.ActionReset}, false, 0, "connection reset by a proxy rule"},
+		{"timeout", proxy.Decision{Action: proxy.ActionTimeout}, true, 0, "no answer: held by a proxy rule"},
+		{"left during the delay", proxy.Decision{Action: proxy.ActionPass, Delay: 20 * time.Second}, true, 0, proxy.ClientLeft},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, db := newModule(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client, d := startProxy(t, m, func(p *proxy.Module) {
+				p.SetInterceptor(interceptFunc(func() *proxy.Decision {
+					if tt.leave {
+						cancel()
+					}
+					return &tt.rule
+				}))
+			})
+			req, _ := http.NewRequestWithContext(ctx, "POST",
+				"http://gemini.test/v1beta/models/g:generateContent?alt=json&key="+key, strings.NewReader(`{"contents":[]}`))
+			req.Header.Set("X-Goog-Api-Key", key)
+			if resp, err := client.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+			dump := d.next(t)
+			if s := string(dump.Payload); strings.Contains(s, key) || !strings.Contains(s, "generateContent?alt=json\\u0026key=***wxyz") {
+				t.Errorf("the key is not masked: %s", s)
+			}
+			c := onlyCall(t, db)
+			if c.StatusCode != tt.status || c.Error != tt.wantError || c.EventUUID != dump.UUID {
+				t.Errorf("status %d, error %q, event %q (dump %q)", c.StatusCode, c.Error, c.EventUUID, dump.UUID)
+			}
+			if tt.wantError == "" && (c.Usage.Output == nil || *c.Usage.Output != 2) {
+				t.Errorf("output tokens %s, want 2", num(c.Usage.Output))
+			}
+		})
 	}
 }
 
