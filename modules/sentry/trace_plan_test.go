@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -67,6 +69,17 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 
 	const trace = "cccc0000000000000000000000000001"
 	seedProject(t, db, "default", "e1", trace)
+	payload := []byte(`{"event_id": "job", "type": "transaction", "transaction": "SendReport",
+		"start_timestamp": 1.0, "timestamp": 2.0,
+		"contexts": {"trace": {"trace_id": "` + trace + `", "span_id": "job", "op": "queue.process",
+			"data": {"messaging.message.id": "job-1"}}}}`)
+	var job Transaction
+	if err := json.Unmarshal(payload, &job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeTransaction(db, &job, payload, "default"); err != nil {
+		t.Fatal(err)
+	}
 
 	var queries []recordedQuery
 	rec := sql.OpenDB(recordingDriver{db.Driver(), dsn, &queries})
@@ -99,6 +112,9 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 		"/api/traces/" + trace + "/related?project=default",
 		"/api/sentry/logs?project=default&trace_id=" + trace,
 		"/api/logs?project=default&trace_id=" + trace,
+		"/api/sentry/metrics?project=default&trace_id=" + trace,
+		"/api/sentry/metrics/names?project=default&trace_id=" + trace,
+		"/api/sentry/queues/jobs/job-1?project=default",
 	} {
 		calls[url] = func() {
 			if code, body := apiGet(t, rec, url); code != 200 {
@@ -120,7 +136,48 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 				if strings.Contains(step, "(project_id=?") && !(list && strings.HasPrefix(step, "SEARCH t USING")) {
 					t.Errorf("%s: %q reads the whole project in\n%s", name, step, q.sql)
 				}
+				if table := scannedTable(step, q.sql); table != "" && table != "sentry_queue_jobs" {
+					t.Errorf("%s: %q reads all of %s in\n%s", name, step, table, q.sql)
+				}
 			}
+		}
+	}
+}
+
+var sentryTableRef = regexp.MustCompile(`(?i)\b(sentry_\w+)(?:\s+(?:AS\s+)?(\w+))?`)
+
+// scannedTable is the sentry_ table a plan step reads from end to end, by an
+// index or not, or "". A plan names a table by its alias in the query.
+// sentry_queue_jobs has no trace index: a trace reads it whole, and it holds
+// one row per attempt of a job.
+func scannedTable(step, query string) string {
+	rest, ok := strings.CutPrefix(step, "SCAN ")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(rest, " ")
+	if strings.HasPrefix(name, "sentry_") {
+		return name
+	}
+	for _, ref := range sentryTableRef.FindAllStringSubmatch(query, -1) {
+		if ref[2] == name {
+			return ref[1]
+		}
+	}
+	return ""
+}
+
+func TestScannedTable(t *testing.T) {
+	const query = `SELECT 1 FROM sentry_logs l JOIN sentry_spans AS s ON s.trace_id = l.trace_id, j`
+	for step, want := range map[string]string{
+		"SCAN sentry_logs": "sentry_logs",
+		"SCAN l":           "sentry_logs",
+		"SCAN s USING COVERING INDEX idx_sentry_spans_trace": "sentry_spans",
+		"SCAN j": "",
+		"SEARCH l USING INDEX idx_sentry_logs_trace (trace_id=?)": "",
+	} {
+		if got := scannedTable(step, query); got != want {
+			t.Errorf("%s: %q, want %q", step, got, want)
 		}
 	}
 }
