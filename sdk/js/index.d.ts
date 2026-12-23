@@ -54,7 +54,7 @@ export type ErrorSource = 'sentry' | 'monolog_error' | 'proxy_5xx';
 export interface NoErrorsOptions {
   since?: string | number;
   until?: string | number;
-  /** Default any. A numeric project in a Sentry DSN (http://key@host:8000/1) is `default` */
+  /** Default any. A numeric project in a Sentry DSN (http://key@host:8000/1) is `default`; `proxy_5xx` also checks every proxied call in `default` */
   project?: string;
   /** Default ['sentry'] */
   include?: ErrorSource[];

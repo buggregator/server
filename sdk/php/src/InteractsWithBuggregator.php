@@ -19,7 +19,8 @@ trait InteractsWithBuggregator
     /**
      * Fails when the app reported errors.
      *
-     * @param string|null $project default any; a numeric project in a Sentry DSN (http://key@host:8000/1) is "default"
+     * @param string|null $project default any; a numeric project in a Sentry DSN (http://key@host:8000/1) is "default";
+     *                             "proxy_5xx" also checks every proxied call in "default"
      * @param list<string> $include "sentry" (default), "monolog_error", "proxy_5xx"
      * @param float $settle seconds to wait first: an SDK may send an error late
      */
