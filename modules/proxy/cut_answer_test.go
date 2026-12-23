@@ -1,0 +1,138 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// When the upstream cuts its answer in the middle, the client's connection is
+// closed too: the client gets an error and does not wait for the rest. The call
+// is recorded with what had arrived. A whole answer keeps a tunnel open.
+func TestProxy_UpstreamCutsAnswer(t *testing.T) {
+	const part = "data: first\n\n"
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/whole":
+			_, _ = io.WriteString(w, "ok")
+			return
+		case "/length":
+			w.Header().Set("Content-Length", "1000")
+		}
+		_, _ = io.WriteString(w, part)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // drops the connection
+	})
+	plain := httptest.NewServer(upstream)
+	defer plain.Close()
+	secure := httptest.NewTLSServer(upstream)
+	defer secure.Close()
+
+	for _, tc := range []struct {
+		name, path, proto string
+		tunnel, tls       bool
+	}{
+		{name: "plain HTTP, chunked", path: "/chunked", proto: "HTTP/1.1"},
+		{name: "plain HTTP, Content-Length", path: "/length", proto: "HTTP/1.1"},
+		{name: "plain HTTP, ends with the connection", path: "/chunked", proto: "HTTP/1.0"},
+		{name: "HTTP tunnel, chunked", path: "/chunked", proto: "HTTP/1.1", tunnel: true},
+		{name: "HTTP tunnel, Content-Length", path: "/length", proto: "HTTP/1.1", tunnel: true},
+		{name: "HTTPS tunnel, chunked", path: "/chunked", proto: "HTTP/1.1", tunnel: true, tls: true},
+		{name: "HTTPS tunnel, Content-Length", path: "/length", proto: "HTTP/1.1", tunnel: true, tls: true},
+		{name: "HTTPS tunnel, ends with the connection", path: "/chunked", proto: "HTTP/1.0", tunnel: true, tls: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &spyStorer{}
+			s := newProxyServer("127.0.0.1:0", spy)
+			upstreamCAs := x509.NewCertPool()
+			upstreamCAs.AddCert(secure.Certificate())
+			s.transport.TLSClientConfig = &tls.Config{RootCAs: upstreamCAs}
+			ctx, cancel := context.WithCancel(context.Background())
+			if err := s.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop()
+			defer cancel()
+
+			var conn net.Conn
+			conn, err := net.Dial("tcp", s.listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+			up := plain
+			if tc.tls {
+				up = secure
+			}
+			host := up.Listener.Addr().String()
+			br := bufio.NewReader(conn)
+			target := up.URL
+			if tc.tunnel {
+				target = ""
+				fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+				if resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"}); err != nil || resp.StatusCode != 200 {
+					t.Fatalf("CONNECT: %v %v", resp, err)
+				}
+				if tc.tls {
+					proxyCA := x509.NewCertPool()
+					proxyCA.AddCert(s.ca.Leaf)
+					conn = tls.Client(conn, &tls.Config{RootCAs: proxyCA, ServerName: "127.0.0.1"})
+					br = bufio.NewReader(conn)
+				}
+				// The tunnel carries on after a whole answer.
+				for range 2 {
+					fmt.Fprintf(conn, "GET /whole HTTP/1.1\r\nHost: %s\r\n\r\n", host)
+					resp, err := http.ReadResponse(br, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "ok" {
+						t.Fatalf("whole answer: %q %v", body, err)
+					}
+				}
+			}
+
+			fmt.Fprintf(conn, "GET %s%s %s\r\nHost: %s\r\n\r\n", target, tc.path, tc.proto, host)
+			// A reset may drop what the client had not read yet, the header too.
+			resp, err := http.ReadResponse(br, nil)
+			if err == nil {
+				_, err = io.ReadAll(resp.Body)
+			}
+			if err == nil {
+				t.Error("the cut answer looks whole to the client")
+			} else if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
+				t.Error("the client still waits for the rest of the answer")
+			}
+
+			uri := `"uri":"` + tc.path + `"`
+			var stored []byte
+			for i := 0; i < 500 && stored == nil; i++ {
+				spy.mu.Lock()
+				for _, inc := range spy.got {
+					if strings.Contains(string(inc.Payload), uri) {
+						stored = inc.Payload
+					}
+				}
+				spy.mu.Unlock()
+				time.Sleep(10 * time.Millisecond)
+			}
+			if stored == nil {
+				t.Fatal("the cut call is not recorded")
+			}
+			if got := storedBody(t, stored, "response"); got != part {
+				t.Errorf("recorded body %q, want %q", got, part)
+			}
+		})
+	}
+}

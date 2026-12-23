@@ -66,6 +66,17 @@ func (c *clientConn) reset() {
 	_ = c.raw.Close()
 }
 
+// abort ends the connection in the middle of an answer. A missing last chunk or
+// a short Content-Length tells the client that the answer is broken; one that
+// ends with the connection (closeDelimited) looks whole unless it is reset.
+func (c *clientConn) abort(closeDelimited bool) {
+	if closeDelimited {
+		c.reset()
+		return
+	}
+	_ = c.raw.Close()
+}
+
 // hang waits until the client gives up, ctx ends or limit passes.
 func (c *clientConn) hang(ctx context.Context, limit time.Duration) {
 	stop := context.AfterFunc(ctx, func() { _ = c.raw.SetReadDeadline(time.Now()) })

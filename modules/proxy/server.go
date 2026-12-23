@@ -283,7 +283,14 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		io.Reader
 		io.Closer
 	}{io.TeeReader(resp.Body, copies), resp.Body}
-	writeResponse(w, resp, req.ProtoAtLeast(1, 1))
+	writeErr := writeResponse(w, resp, req.ProtoAtLeast(1, 1))
+	if writeErr != nil {
+		slog.Debug("proxy: the response did not reach the client whole", "err", writeErr)
+		if c, ok := w.(*clientConn); ok {
+			// Before the exchange is stored: the client must not wait for it.
+			c.abort(resp.ContentLength < 0 && len(resp.TransferEncoding) == 0)
+		}
+	}
 
 	capturedResp := &capturedResponse{
 		StatusCode: resp.StatusCode,
@@ -293,7 +300,7 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 
 	finish(exchange, captured, eventUUID, "")
 	s.storeEvent(ctx, eventUUID, captured, capturedResp, durationMs, "")
-	return !clientClose && !resp.Close
+	return writeErr == nil && !clientClose && !resp.Close
 }
 
 // writeResponse writes resp to the client with its own framing: its
@@ -301,7 +308,9 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 // connection stays usable for the next request. An HTTP/1.0 client cannot
 // read chunked (RFC 9112 §7.1): an answer of unknown length goes to it
 // close-delimited, and resp.Close tells the caller to end the connection.
-func writeResponse(w io.Writer, resp *http.Response, clientHTTP11 bool) {
+// After an error (the upstream cut its answer, or the client left) the client
+// has a part of the answer: the connection must be closed, or it waits for the rest.
+func writeResponse(w io.Writer, resp *http.Response, clientHTTP11 bool) error {
 	if resp.ContentLength < 0 {
 		switch {
 		case !clientHTTP11:
@@ -311,9 +320,7 @@ func writeResponse(w io.Writer, resp *http.Response, clientHTTP11 bool) {
 			resp.TransferEncoding = []string{"chunked"}
 		}
 	}
-	if err := resp.Write(w); err != nil {
-		slog.Debug("proxy: writing the response to the client failed", "err", err)
-	}
+	return resp.Write(w)
 }
 
 // CappedBuffer keeps the first bytes written (up to its limit) to it and drops the rest,
