@@ -47,10 +47,8 @@ func nearestFirst(isErr, ts string, center float64) string {
 // where rows are kept when a kind has too many, which truncated reports.
 func TraceSignals(ctx context.Context, db *sql.DB, traceID, project string, center float64) (out []Signal, truncated bool, err error) {
 	cond, args := "x.trace_id = ?", []any{traceID}
-	if project != "" {
-		cond += " AND x.project_id = ?"
-		args = append(args, project)
-	}
+	pc, pa := traceProjectClause(project, "x.project_id")
+	cond, args = cond+pc, append(args, pa...)
 	for _, read := range []func(context.Context, *sql.DB, string, []any, float64) ([]Signal, bool, error){
 		readExceptions, readTransactions, readFailedSpans, readLogs,
 	} {

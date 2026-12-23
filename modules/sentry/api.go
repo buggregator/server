@@ -249,13 +249,22 @@ func sourceParam(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// projectClause is " AND <column> = ?" with its argument for ?project, or nothing.
+// projectClause is traceProjectClause for the request's ?project.
 func projectClause(r *http.Request, column string) (string, []any) {
-	conds, args := appendProject(nil, nil, r, column)
-	if len(conds) == 0 {
+	return traceProjectClause(strings.TrimSpace(r.URL.Query().Get("project")), column)
+}
+
+// traceProjectClause is " AND +<column> = ?" with its argument, or nothing
+// without a project. It is for queries that find their rows by trace (or by
+// job) and only then check the project. The unary + keeps the project index
+// out: it and the trace index are both one equality to SQLite, and it picked
+// the project's, so each look-up of one trace read every row of the project.
+// A query that reads a whole project uses appendProject.
+func traceProjectClause(project, column string) (string, []any) {
+	if project == "" {
 		return "", nil
 	}
-	return " AND " + conds[0], args
+	return " AND +" + column + " = ?", []any{project}
 }
 
 // tsUTC wraps a time column so the value leaves the API as an ISO string with

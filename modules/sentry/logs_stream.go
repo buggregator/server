@@ -143,7 +143,11 @@ func (f logFilter) relation(skip string) (string, []any) {
 	}
 	if wants(sourceSentry, sourceOTel) {
 		b := sentryBranchSQL
-		if f.project != "" {
+		switch {
+		case f.project != "" && f.traceID != "":
+			b += " AND +project_id = ?" // by the trace index: see traceProjectClause
+			args = append(args, f.project)
+		case f.project != "":
 			b += " AND project_id = ?"
 			args = append(args, f.project)
 		}

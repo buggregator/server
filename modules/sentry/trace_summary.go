@@ -61,7 +61,7 @@ func (s traceSummary) fields(rootStatus string) map[string]any {
 }
 
 // countTrace counts a trace over the selected project (all when none).
-// projectClause is " AND project_id = ?" or empty, as projectClause builds.
+// projectClause is empty or what traceProjectClause builds for project_id.
 func countTrace(db *sql.DB, traceID, projectClause string, projectArgs []any) traceSummary {
 	tc := strings.Replace(projectClause, "project_id", "t.project_id", 1)
 	sc := strings.Replace(projectClause, "project_id", "s.project_id", 1)
@@ -95,20 +95,17 @@ func countTrace(db *sql.DB, traceID, projectClause string, projectArgs []any) tr
 // trace has a failed span or transaction, an exception or an error log, in
 // the selected project when one is.
 func hasErrorsCondition(project string) (string, []any) {
-	pc := func(alias string) string {
-		if project == "" {
-			return ""
-		}
-		return " AND " + alias + ".project_id = ?"
-	}
 	var args []any
-	if project != "" {
-		args = []any{project, project, project, project}
+	pc := func(alias string) string {
+		clause, a := traceProjectClause(project, alias+".project_id")
+		args = append(args, a...)
+		return clause
 	}
-	return `(EXISTS (SELECT 1 FROM sentry_spans s5 WHERE s5.trace_id = t.trace_id AND s5.is_error <> 0` + pc("s5") + `)
+	cond := `(EXISTS (SELECT 1 FROM sentry_spans s5 WHERE s5.trace_id = t.trace_id AND s5.is_error <> 0` + pc("s5") + `)
 		OR EXISTS (SELECT 1 FROM sentry_transactions t5 WHERE t5.trace_id = t.trace_id AND t5.status IN ` + errorStatusSQL + pc("t5") + `)
 		OR EXISTS (SELECT 1 FROM sentry_error_events e5 WHERE e5.trace_id = t.trace_id` + pc("e5") + `)
-		OR EXISTS (SELECT 1 FROM sentry_logs l5 WHERE l5.trace_id = t.trace_id AND l5.level IN ` + errorLogLevelsSQL + pc("l5") + `))`, args
+		OR EXISTS (SELECT 1 FROM sentry_logs l5 WHERE l5.trace_id = t.trace_id AND l5.level IN ` + errorLogLevelsSQL + pc("l5") + `))`
+	return cond, args
 }
 
 // tracesKnownMax caps the ids of one /api/sentry/traces/known call.
