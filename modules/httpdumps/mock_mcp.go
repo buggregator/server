@@ -16,9 +16,10 @@ import (
 // and read the requests the mock server got. They call the same store as the
 // REST API, so the UI shows the agent's rules at once (source "mcp").
 
-// RegisterMCPTools adds the mock_* tools. The write tools exist only when
-// mcp.mock_write is on (the default).
+// RegisterMCPTools adds the http_* and mock_* tools. The mock write tools
+// exist only when mcp.mock_write is on (the default).
 func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
+	registerHTTPTools(server, m.db)
 	registerMockTools(server, m.mocks, m, m.mcpMockWrite)
 	m.registerProxyTools(server)
 }

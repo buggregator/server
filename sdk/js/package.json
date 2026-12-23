@@ -1,0 +1,14 @@
+{
+  "name": "@buggregator/testing",
+  "version": "0.0.0",
+  "description": "Check in Playwright, Vitest or Jest what your app sent to Buggregator: mails, SMS, HTTP calls, logs, errors",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "files": ["index.js", "index.d.ts"],
+  "engines": { "node": ">=18" },
+  "repository": { "type": "git", "url": "git+https://github.com/buggregator/server.git", "directory": "sdk/js" },
+  "scripts": { "test": "node --test" }
+}

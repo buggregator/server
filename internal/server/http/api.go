@@ -193,6 +193,8 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 		writeJSON(w, map[string]any{"data": events, "meta": listMeta(opts, len(events))})
 	})
 
+	registerTestingAPI(protect, store, previews, es)
+
 	// Facet values with counts for feed filters.
 	protect("GET /api/events/facets", facetsHandler(store, listLimits))
 	protect("GET /api/events/histogram", histogramHandler(store, listLimits))

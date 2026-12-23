@@ -2,9 +2,12 @@ package sentry
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+
+	httpserver "github.com/buggregator/server/v2/internal/server/http"
 )
 
 // The MCP tools sentry_traces_list and sentry_trace_get read the same data
@@ -259,4 +262,35 @@ func traceQueueJobs(db *sql.DB, traceID, projectClause string, projectArgs []any
 		})
 	}
 	return out
+}
+
+// ServiceMapForAgent is the service map without its time buckets, with at
+// most three example traces per edge (failed ones first). window is 15m, 1h,
+// 24h, 7d or all; empty means the last hour.
+func ServiceMapForAgent(db *sql.DB, project, window string) (map[string]any, error) {
+	q := url.Values{}
+	if project != "" {
+		q.Set("project", project)
+	}
+	if window != "" {
+		if _, err := httpserver.ParseWindow(window); err != nil && window != "all" {
+			return nil, fmt.Errorf("window: %w", err)
+		}
+		q.Set("window", window)
+	}
+	res, err := serviceMap(db, &http.Request{URL: &url.URL{RawQuery: q.Encode()}})
+	if err != nil {
+		return nil, err
+	}
+	delete(res, "bucket_seconds")
+	for _, n := range res["nodes"].([]map[string]any) {
+		delete(n, "buckets")
+	}
+	for _, e := range res["edges"].([]map[string]any) {
+		delete(e, "buckets")
+		if traces := e["traces"].([]map[string]any); len(traces) > 3 {
+			e["traces"] = traces[:3]
+		}
+	}
+	return res, nil
 }

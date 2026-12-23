@@ -2,6 +2,7 @@ package event
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -195,4 +196,25 @@ func FacetMap(facets []Facet) map[string][]string {
 		m[f.Key] = append(m[f.Key], f.Value)
 	}
 	return m
+}
+
+// MatchFacets reports whether an event with these facets passes the filters,
+// by the same rules as the feed query.
+func MatchFacets(filters []FacetFilter, facets []Facet) bool {
+	for _, f := range filters {
+		if len(f.Values) == 0 {
+			continue
+		}
+		has := false
+		for _, v := range f.Values {
+			if slices.Contains(facets, Facet{Key: f.Key, Value: NormalizeFacetValue(f.Key, v)}) {
+				has = true
+				break
+			}
+		}
+		if has == f.Not {
+			return false
+		}
+	}
+	return true
 }

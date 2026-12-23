@@ -45,6 +45,8 @@ tags:
   description: Version, settings, health
 - name: Events
   description: Stored events of every type
+- name: Testing
+  description: For end-to-end tests - take a cursor, act, wait for the events, assert there were no errors
 - name: Explain
   description: Talk to the agents of a harnsy project over h2a about an event or a page (only when explain.url and explain.token
     are set)
@@ -69,6 +71,76 @@ tags:
 - name: Ray
   description: Ray pauses (ray()->pause())
 paths:
+  /api/assert/no-errors:
+    get:
+      tags:
+      - Testing
+      operationId: assertNoErrors
+      summary: Whether the app reported errors in a time window
+      description: >-
+        Failures are Sentry events of any level but debug, info, log and warning (no level counts as error), Monolog records of level ERROR
+        and above, and calls through the HTTP proxy or forwarded by a mock rule that got a 5xx or no answer. What a
+        mock or proxy rule answered itself (a 5xx, a reset, a timeout), calls the client gave up during a proxy rule's delay and replayed requests are no failures. A bad
+        parameter, or a source whose module is off, is 400, never "ok". Check project against what the app sends: a
+        purely numeric project in a Sentry DSN (`http://key@host:8000/1`) is stored as `default`, and a project without
+        events has no errors. The HTTP proxy knows no project, so `proxy_5xx` with a project also checks every proxied
+        call in `default`. since in the future or later than until is 400.
+      security:
+      - authToken: []
+      parameters:
+      - name: since
+        in: query
+        required: false
+        description: 'Only events at or after this moment: a cursor, RFC 3339, unix seconds or milliseconds. Anything else is 400.'
+        schema:
+          type: string
+      - name: until
+        in: query
+        required: false
+        description: 'Only events at or before this moment, same formats as since.'
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Project'
+      - name: include
+        in: query
+        required: false
+        description: 'What to check, comma-separated: `sentry`, `monolog_error`, `proxy_5xx`.'
+        schema:
+          type: string
+          default: sentry
+      - name: fail_status
+        in: query
+        required: false
+        description: 'HTTP status to answer with when there are errors, e.g. 417, so `curl -f` fails. Default 200.'
+        schema:
+          type: integer
+          minimum: 400
+          maximum: 599
+      responses:
+        '200':
+          description: The result; with errors too, unless fail_status is set
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoErrorsResult'
+        4XX:
+          description: The result under the status asked for with fail_status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoErrorsResult'
+        5XX:
+          description: The result under the status asked for with fail_status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoErrorsResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/assist:
     get:
       tags:
@@ -617,6 +689,113 @@ paths:
           $ref: '#/components/responses/StatusTrue'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/events/cursor:
+    get:
+      tags:
+      - Testing
+      operationId: eventsCursor
+      summary: The server's time now, as a cursor for since
+      description: Take it before an action, then pass it as `since` to skip older events.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: Cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - cursor
+                - timestamp
+                properties:
+                  cursor:
+                    type: string
+                    description: UTC, RFC 3339 with nanoseconds
+                  timestamp:
+                    type: number
+                    description: The same moment in unix seconds
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/events/wait:
+    get:
+      tags:
+      - Testing
+      operationId: waitForEvents
+      summary: Long-poll until events match
+      description: >-
+        Answers at once with the newest stored events that match, otherwise holds the request until enough arrive or
+        the timeout passes (408). Covers what the feed shows; Sentry and OpenTelemetry traces, logs and metrics have
+        no feed event and are not seen here. An unknown or empty parameter is 400; an unknown type is not, it times out.
+      security:
+      - authToken: []
+      parameters:
+      - name: type
+        in: query
+        required: true
+        description: 'Event type (`sentry`, `smtp`, `monolog`, `http-dump`, `sms`, ...), or `*` for any.'
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Project'
+      - name: since
+        in: query
+        required: false
+        description: 'Only events at or after this moment: a cursor, RFC 3339, unix seconds or milliseconds. Anything else is 400.'
+        schema:
+          type: string
+      - name: q
+        in: query
+        required: false
+        description: Every word must occur in the keys or values of the payload, any case. Unlike the feed search it reads the whole payload of every type.
+        schema:
+          type: string
+      - name: timeout
+        in: query
+        required: false
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: count
+        in: query
+        required: false
+        description: Wait for this many events. With count the answer is `{"data":[...]}`, without it the event itself.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - $ref: '#/components/parameters/FacetHost'
+      - $ref: '#/components/parameters/FacetEnv'
+      - $ref: '#/components/parameters/FacetUser'
+      - $ref: '#/components/parameters/FacetChannel'
+      - $ref: '#/components/parameters/FacetLevel'
+      - $ref: '#/components/parameters/FacetRelease'
+      - $ref: '#/components/parameters/FacetTag'
+      - $ref: '#/components/parameters/FacetTrace'
+      responses:
+        '200':
+          description: The event, or with count the events, oldest first
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/Event'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '408':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
   /api/events/facets:
@@ -4350,6 +4529,122 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/sms/message/{uuid}/codes:
+    get:
+      tags:
+      - Testing
+      operationId: smsGetMessageCodes
+      summary: Extract codes (e.g. OTP) from an SMS with a regex
+      security:
+      - authToken: []
+      parameters:
+      - name: uuid
+        in: path
+        required: true
+        description: UUID of the SMS event.
+        schema:
+          type: string
+      - name: pattern
+        in: query
+        required: false
+        description: Go regular expression. Default matches 4 to 8 digit numbers.
+        schema:
+          type: string
+          default: \b\d{4,8}\b
+      responses:
+        '200':
+          description: Codes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmtpCodeList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/sms/messages/wait:
+    get:
+      tags:
+      - Testing
+      operationId: smsWaitMessage
+      summary: Long-poll until an SMS matches the filter
+      security:
+      - authToken: []
+      parameters:
+      - name: to
+        in: query
+        required: false
+        description: Recipient contains this; + and spaces are ignored.
+        schema:
+          type: string
+      - name: from
+        in: query
+        required: false
+        description: Sender contains this, any case; + and spaces are ignored.
+        schema:
+          type: string
+      - name: message_contains
+        in: query
+        required: false
+        description: Text contains this (case-sensitive).
+        schema:
+          type: string
+      - name: gateway
+        in: query
+        required: false
+        description: 'Gateway name (`twilio`, `vonage`, ...), any case.'
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Project'
+      - name: since
+        in: query
+        required: false
+        description: 'Only events at or after this moment: a cursor, RFC 3339, unix seconds or milliseconds. Anything else is 400.'
+        schema:
+          type: string
+      - name: timeout
+        in: query
+        required: false
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: count
+        in: query
+        required: false
+        description: Wait for this many events. With count the answer is `{"data":[...]}`, without it the event itself.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: The event, or with count the events, oldest first
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/Event'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '408':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/smtp/cursor:
     get:
       tags:
@@ -7451,6 +7746,47 @@ components:
           description: Project key; omitted for the default project in some events
         is_pinned:
           type: boolean
+    NoErrorsResult:
+      type: object
+      required:
+      - ok
+      - error_count
+      - violations
+      properties:
+        ok:
+          type: boolean
+        error_count:
+          type: integer
+          description: All failures found
+        violations:
+          type: array
+          description: The first 100 failures, newest first within a source
+          items:
+            type: object
+            required:
+            - source
+            - uuid
+            - type
+            - project
+            - timestamp
+            - message
+            properties:
+              source:
+                type: string
+                enum:
+                - sentry
+                - monolog_error
+                - proxy_5xx
+              uuid:
+                type: string
+              type:
+                type: string
+              project:
+                type: string
+              timestamp:
+                type: number
+              message:
+                type: string
     EventPreview:
       type: object
       required:
