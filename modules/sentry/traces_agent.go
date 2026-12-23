@@ -54,10 +54,7 @@ func TracesForAgent(db *sql.DB, in TracesQuery) (map[string]any, error) {
 	if in.MinDurationMS > 0 {
 		q.Set("min_duration", strconv.Itoa(in.MinDurationMS))
 	}
-	pc, pa := "", []any(nil)
-	if in.Project != "" {
-		pc, pa = " AND project_id = ?", []any{in.Project}
-	}
+	pc, pa := traceProjectClause(in.Project, "project_id")
 
 	pageSize := limit
 	if in.NPlusOne {
@@ -112,10 +109,9 @@ func TraceForAgent(db *sql.DB, traceID, project string, maxSpans int) (map[strin
 		maxSpans = agentSpansMax
 	}
 	q := url.Values{}
-	pc, pa := "", []any(nil)
+	pc, pa := traceProjectClause(project, "project_id")
 	if project != "" {
 		q.Set("project", project)
-		pc, pa = " AND project_id = ?", []any{project}
 	}
 	res, code, err := traceDetail(db, &http.Request{URL: &url.URL{RawQuery: q.Encode()}}, traceID)
 	if code == http.StatusNotFound {

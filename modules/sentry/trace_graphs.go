@@ -255,8 +255,8 @@ type graphCall struct {
 // service whose entry transaction, or span, names the call as its parent.
 // Databases, caches and queues keep their address.
 func loadGraphCalls(db *sql.DB, r *http.Request, from, to time.Time) ([]graphCall, error) {
-	pc, pa := projectClause(r, "s.project_id")
 	tc, ta := periodConds("s.start_ts", from, to)
+	conds, args := appendProject([]string{"s.peer_address IS NOT NULL" + tc}, ta, r, "s.project_id")
 	rows, err := db.Query(
 		`SELECT
 			COALESCE(s.service_name, 'unknown'),
@@ -273,9 +273,7 @@ func loadGraphCalls(db *sql.DB, r *http.Request, from, to time.Time) ([]graphCal
 						AND sp.service_name <> COALESCE(s.service_name, '') LIMIT 1)
 			) END, s.peer_address),
 			COALESCE(s.peer_type, 'unknown'), s.is_error, s.duration_ms, s.start_ts, s.trace_id
-		FROM sentry_spans s
-		WHERE s.peer_address IS NOT NULL`+tc+pc,
-		append(ta, pa...)...,
+		FROM sentry_spans s`+whereOf(conds), args...,
 	)
 	if err != nil {
 		return nil, err
@@ -307,14 +305,12 @@ type graphEntry struct {
 func (e graphEntry) isError() bool { return txnIsError(e.status) }
 
 func loadGraphEntries(db *sql.DB, r *http.Request, from, to time.Time) ([]graphEntry, error) {
-	pc, pa := projectClause(r, "t.project_id")
 	tc, ta := periodConds("t.start_ts", from, to)
+	conds, args := appendProject([]string{"1 = 1" + tc}, ta, r, "t.project_id")
 	rows, err := db.Query(
 		`SELECT t.id, t.trace_id, COALESCE(t.service_name, ''), COALESCE(t.transaction_name, ''),
 			COALESCE(t.status, ''), t.parent_span_id, t.start_ts, t.end_ts, t.duration_ms
-		FROM sentry_transactions t
-		WHERE 1 = 1`+tc+pc,
-		append(ta, pa...)...,
+		FROM sentry_transactions t`+whereOf(conds), args...,
 	)
 	if err != nil {
 		return nil, err
