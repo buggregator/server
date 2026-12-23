@@ -108,7 +108,8 @@ func trustHelp(goos, path string) string {
 		"  Python requests:  " + env("REQUESTS_CA_BUNDLE") + "\n" +
 		"  PHP:              curl.cainfo and openssl.cafile in php.ini\n" +
 		"  Go (Linux), Ruby:  " + env("SSL_CERT_FILE") + "\n" +
-		"  All but Node.js then trust only this certificate: right for calls through the proxy.\n\n" +
+		"  Python requests then trusts only this certificate, so use it for calls through the proxy;\n" +
+		"  others may still trust the system's too.\n\n" +
 		"Or trust it in the whole system (anyone with this server's CA key could then read your HTTPS traffic):\n" +
 		"  " + system + "\n"
 }
