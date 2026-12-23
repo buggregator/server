@@ -67,7 +67,8 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 }
 
 // StoredEvent is the WebSocket notice that a call was stored, on the
-// project's channel. It names the project only: the list is fetched again.
+// project's channel. It names the call and its chat, not their data: a page
+// fetches what it shows. A stored call may also bring two chats together.
 const StoredEvent = "genai.stored"
 
 // record finishes a call and stores it.
@@ -79,13 +80,13 @@ func (m *Module) record(c *Call) error {
 	if c.CostUSD == nil {
 		c.CostUSD = m.prices.cost(c)
 	}
-	stored, err := store(context.Background(), m.db, c)
+	c, err := store(context.Background(), m.db, c)
 	if err != nil {
 		return err
 	}
-	if stored && m.broadcaster != nil {
+	if c != nil && m.broadcaster != nil {
 		project := first(c.Project, "default")
-		m.broadcaster.Broadcast("events.project."+project, StoredEvent, map[string]any{"project": project})
+		m.broadcaster.Broadcast("events.project."+project, StoredEvent, map[string]any{"project": project, "chat_id": c.ChatID, "call_id": c.ID})
 	}
 	return nil
 }

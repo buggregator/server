@@ -26,7 +26,7 @@ var ReadTools = []string{
 	"proxy_rules_list", "http_dump_export",
 	"smtp_rules_list",
 	"xdebug_sessions", "xdebug_location", "xdebug_stack", "xdebug_variables", "xdebug_property", "xdebug_breakpoints",
-	"genai_calls_list", "genai_call_get", "genai_stats",
+	"genai_calls_list", "genai_call_get", "genai_chats_list", "genai_chat_get", "genai_stats",
 	"xdebug_traces", "xdebug_trace_summary", "xdebug_trace_calls", "xdebug_trace_call",
 }
 

@@ -44,6 +44,11 @@ type Call struct {
 	Prompt string `json:"prompt"` // start of the last user message
 	Answer string `json:"answer"` // start of the answer's text
 
+	// ChatID is the chat the call belongs to, named by one of its calls.
+	ChatID string `json:"chat_id"`
+	// ParentID is the call this one continues, empty when it is not known.
+	ParentID string `json:"parent_id"`
+
 	Detail Detail `json:"-"`
 
 	// serviceTier and fast change the price of the tokens.
@@ -51,6 +56,13 @@ type Call struct {
 	fast        bool
 	// partial: the answer was cut, its token counts are not final.
 	partial bool
+
+	history history
+	// knownMessages is how many of the messages the parent has already.
+	knownMessages int
+	// serverHistory: the provider keeps the chat, the messages are only the new
+	// ones (OpenAI's conversation).
+	serverHistory bool
 }
 
 // Usage counts tokens the way the OpenTelemetry conventions do: Input includes
@@ -162,6 +174,7 @@ func (c *Call) finalize() {
 			break
 		}
 	}
+	c.readHistory()
 	c.Detail.bound()
 }
 

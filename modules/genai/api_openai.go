@@ -294,6 +294,7 @@ func (p *openAIResponses) request(c *Call, body object) {
 	case object:
 		c.ConversationID = str(conv["id"])
 	}
+	c.serverHistory = c.ConversationID != ""
 }
 
 // responseItems reads input or output items. Items of the model that follow
