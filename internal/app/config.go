@@ -64,6 +64,7 @@ type Config struct {
 	UI       UIConfig              `yaml:"ui"`
 	Editor   frontend.EditorConfig `yaml:"editor"`
 	Sentry   SentryConfig          `yaml:"sentry"`
+	OTLP     OTLPConfig            `yaml:"otlp"`
 	Modules  ModulesConfig         `yaml:"modules"`
 	Webhooks []WebhookDef          `yaml:"webhooks"`
 	Projects []ProjectDef          `yaml:"projects"`
@@ -383,6 +384,14 @@ type SentryConfig struct {
 	SourceFetch string `yaml:"source_fetch"`
 }
 
+// OTLPConfig holds the standard OpenTelemetry ports; the HTTP port takes
+// OTLP/HTTP as well. Both are optional: a taken port is a warning. "off" turns
+// one off (empty after LoadConfig). They need the sentry module.
+type OTLPConfig struct {
+	GRPCAddr string `yaml:"grpc_addr"` // OTLP/gRPC. Default: :4317
+	HTTPAddr string `yaml:"http_addr"` // OTLP/HTTP paths only. Default: :4318
+}
+
 // MetricsConfig controls Prometheus metrics.
 type MetricsConfig struct {
 	Enabled bool   `yaml:"enabled"`
@@ -538,6 +547,8 @@ func (c Config) ListenPorts() map[string]int {
 	// VarDumper has no Windows build: main.go never starts its listener there.
 	add("var_dumper", c.TCP.VarDumper.Addr, c.Modules.IsEnabled("var-dump") && runtime.GOOS != "windows")
 	add("proxy", c.TCP.Proxy.Addr, true)
+	add("otlp_grpc", c.OTLP.GRPCAddr, c.Modules.IsEnabled("sentry"))
+	add("otlp_http", c.OTLP.HTTPAddr, c.Modules.IsEnabled("sentry"))
 	add("xdebug", c.Xdebug.Addr, c.Xdebug.Enabled)
 	add("mcp", c.MCP.Addr, c.MCP.Enabled && c.MCP.Transport == "http")
 	return ports
@@ -598,6 +609,8 @@ func LoadConfig() Config {
 	flag.StringVar(&retentionMaxSizeMB, "retention-max-size-mb", "", "Delete the oldest data when the database and attachments take more than this many MB (0 = no limit)")
 	flag.StringVar(&cfg.Update.SelfUpdate, "update-self", "", "Update from the UI: auto (default), on, off")
 	flag.StringVar(&cfg.Sentry.SourceFetch, "sentry-source-fetch", "", "Fetch JS frame sources from: private (default), any, off")
+	flag.StringVar(&cfg.OTLP.GRPCAddr, "otlp-grpc-addr", "", "OpenTelemetry OTLP/gRPC listen address (default :4317), off = none")
+	flag.StringVar(&cfg.OTLP.HTTPAddr, "otlp-http-addr", "", "OpenTelemetry OTLP/HTTP listen address (default :4318), off = none")
 	flag.StringVar(&cfg.MocksOpenAPIFetch, "mocks-openapi-fetch", "", "Import OpenAPI specs by URL from: any (default), public, off")
 	flag.StringVar(&cfg.MocksProxyTo, "mocks-proxy-to", "", "Mock rules with proxy_to may forward to: any (default), public, off")
 	flag.StringVar(&cfg.HTTPReplay, "http-replay", "", "Captured HTTP requests may be sent again to: any (default), public, off")
@@ -725,6 +738,9 @@ func LoadConfig() Config {
 	cfg.Broadcast = broadcastConfig(fileCfg.Broadcast)
 	cfg.Sentry.SourceFetch = sourceFetchMode(coalesce(cfg.Sentry.SourceFetch, os.Getenv("SENTRY_SOURCE_FETCH"), fileCfg.Sentry.SourceFetch, "private"))
 
+	cfg.OTLP.GRPCAddr = addrOrOff(coalesce(cfg.OTLP.GRPCAddr, os.Getenv("OTLP_GRPC_ADDR"), fileCfg.OTLP.GRPCAddr, ":4317"))
+	cfg.OTLP.HTTPAddr = addrOrOff(coalesce(cfg.OTLP.HTTPAddr, os.Getenv("OTLP_HTTP_ADDR"), fileCfg.OTLP.HTTPAddr, ":4318"))
+
 	// CORS origins.
 	cfg.Server.CORSOrigins = corsOrigins(fileCfg.Server.CORSOrigins, os.Getenv("CORS_ORIGINS"))
 	cfg.Server.AllowedHosts = fileCfg.Server.AllowedHosts
@@ -766,6 +782,14 @@ func LoadConfig() Config {
 	cfg.ProxyAddr = cfg.TCP.Proxy.Addr
 
 	return cfg
+}
+
+// addrOrOff is a listen address, empty for "off".
+func addrOrOff(v string) string {
+	if v = strings.TrimSpace(v); strings.EqualFold(v, "off") {
+		return ""
+	}
+	return v
 }
 
 // retentionCap reads retention.max_events and max_size_mb: v (flag or env)

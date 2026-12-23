@@ -28,12 +28,16 @@ type ServerConfig struct {
 	Address string
 	Handler ConnectionHandler // For generic TCP accept loop.
 	Starter Starter           // For self-managed servers (SMTP, etc.).
+	// Optional: a Starter that cannot start (its port is taken) is logged and
+	// left off instead of stopping the whole server.
+	Optional bool
 }
 
 // Manager starts and stops TCP servers.
 type Manager struct {
 	servers  []ServerConfig
 	starters []Starter
+	off      map[string]bool // optional servers that could not start, by name
 	wg       sync.WaitGroup
 	metrics  *metrics.Collector
 }
@@ -47,6 +51,14 @@ func (m *Manager) Start(ctx context.Context) error {
 	for _, sc := range m.servers {
 		if sc.Starter != nil {
 			if err := sc.Starter.Start(ctx); err != nil {
+				if sc.Optional {
+					slog.Warn("optional server is off: it could not start", "name", sc.Name, "addr", sc.Address, "err", err)
+					if m.off == nil {
+						m.off = map[string]bool{}
+					}
+					m.off[sc.Name] = true
+					continue
+				}
 				return err
 			}
 			m.starters = append(m.starters, sc.Starter)
@@ -99,6 +111,9 @@ func (m *Manager) acceptLoop(ctx context.Context, ln net.Listener, sc ServerConf
 		}(conn)
 	}
 }
+
+// Off reports whether an optional server could not start. Call it after Start.
+func (m *Manager) Off(name string) bool { return m.off[name] }
 
 // Wait blocks until all accept loops exit and stops starters.
 func (m *Manager) Wait() {

@@ -3336,15 +3336,26 @@ paths:
       tags:
       - Sentry
       operationId: sentryListMetrics
-      summary: List Sentry trace metrics, newest first.
+      summary: List Sentry and OpenTelemetry metrics, newest first.
       security:
       - authToken: []
       parameters:
       - name: name
         in: query
-        description: Exact metric name.
+        description: Exact metric name; may repeat, up to 100.
         schema:
-          type: string
+          type: array
+          items:
+            type: string
+      - name: attributes
+        in: query
+        description: "`attr.<key>=<value>` for any attribute key, for example `attr.http.route=/checkout`; several must all match."
+        style: form
+        explode: true
+        schema:
+          type: object
+          additionalProperties:
+            type: string
       - name: type
         in: query
         description: Exact metric type, for example `counter`, `gauge`, `distribution`.
@@ -3353,6 +3364,17 @@ paths:
       - name: trace_id
         in: query
         description: Only metrics of this trace.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only metrics from a Sentry SDK (`sentry`) or OpenTelemetry (`otel`).
+        schema:
+          type: string
+          enum: [sentry, otel]
+      - name: service
+        in: query
+        description: Exact service name.
         schema:
           type: string
       - name: search
@@ -3402,6 +3424,192 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryMetricList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/sentry/metrics/names:
+    get:
+      tags:
+      - Sentry
+      operationId: sentryListMetricNames
+      summary: The metrics of a period, one entry per name, type, unit and source.
+      security:
+      - authToken: []
+      parameters:
+      - name: name
+        in: query
+        description: Exact metric name; may repeat, up to 100.
+        schema:
+          type: array
+          items:
+            type: string
+      - name: search
+        in: query
+        description: Part of the metric name (SQL LIKE, case-insensitive for ASCII).
+        schema:
+          type: string
+      - name: type
+        in: query
+        description: "Exact metric type: `counter`, `gauge` or `distribution`."
+        schema:
+          type: string
+      - name: unit
+        in: query
+        description: Exact unit.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only metrics from a Sentry SDK (`sentry`) or OpenTelemetry (`otel`).
+        schema:
+          type: string
+          enum: [sentry, otel]
+      - name: service
+        in: query
+        description: Exact service name.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      - name: from
+        in: query
+        description: Lower time bound. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper time bound, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Used when `from` and `to` are both absent. `15m`, `24h`, `7d`, or `all`. Absent too, the last 60 minutes.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The metrics, by name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SentryMetricNames'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/sentry/metrics/series:
+    get:
+      tags:
+      - Sentry
+      operationId: sentryGetMetricSeries
+      summary: Chart lines of the named metrics.
+      description: |-
+        Points are put together per step of the period. OpenTelemetry sends counters and histograms as running totals by default; a line holds what each step added, computed per series, so a restart of the process gives no negative value. The first total of a series whose past is unknown adds nothing.
+        Percentiles are estimated from the histogram buckets (values taken as evenly spread over a bucket), exact for Sentry distributions, and null for a histogram without buckets. An OpenTelemetry Summary has the percentiles its SDK sent, for a line of one series only.
+      security:
+      - authToken: []
+      parameters:
+      - name: name
+        in: query
+        required: true
+        description: Exact metric name; may repeat, up to 100.
+        schema:
+          type: array
+          items:
+            type: string
+      - name: type
+        in: query
+        description: "Exact metric type: `counter`, `gauge` or `distribution`."
+        schema:
+          type: string
+      - name: unit
+        in: query
+        description: Exact unit.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only metrics from a Sentry SDK (`sentry`) or OpenTelemetry (`otel`).
+        schema:
+          type: string
+          enum: [sentry, otel]
+      - name: service
+        in: query
+        description: Exact service name.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key. Without it every project is read.
+        schema:
+          type: string
+      - name: from
+        in: query
+        description: Lower time bound. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper time bound, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Used when `from` and `to` are both absent. `15m`, `24h`, `7d`, or `all`. Absent too, the last 60 minutes.
+        schema:
+          type: string
+      - name: attributes
+        in: query
+        description: "`attr.<key>=<value>` for any attribute key, for example `attr.http.route=/checkout`; several must all match."
+        style: form
+        explode: true
+        schema:
+          type: object
+          additionalProperties:
+            type: string
+      - name: by
+        in: query
+        description: One line per value of this attribute, or per service (`service`). Without it, one line.
+        schema:
+          type: string
+      - name: step
+        in: query
+        description: Step in seconds. Without it chosen per metric, for about 120 steps and at least two exports a step. Widened to keep to 1440 steps.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 31622400
+      - name: limit
+        in: query
+        description: Lines per metric, the biggest first. The rest of a counter is summed up in one line with `other`, for the other types it is left out.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 8
+      - name: buckets
+        in: query
+        description: Adds the measurements per bucket and step of a distribution, for a heatmap.
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: Per metric its lines; a name without points is left out.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SentryMetricCharts'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
@@ -9205,6 +9413,176 @@ components:
         trace_exists:
           type: boolean
           description: True when the referenced trace is stored.
+    SentryMetricNames:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SentryMetricName'
+    SentryMetricName:
+      type: object
+      required: [name, type, unit, source, services, points, series, last_value, last_ts, temporality, has_buckets, has_traces, attributes]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum: [counter, gauge, distribution]
+        unit:
+          type: string
+          description: Empty when none.
+        source:
+          type: string
+          enum: [sentry, otel]
+        services:
+          type: array
+          items:
+            type: string
+        points:
+          type: integer
+          description: Points stored in the period.
+        series:
+          type: integer
+          description: Distinct attribute sets.
+        last_value:
+          type: number
+          description: The last point as sent, for a cumulative counter its running total.
+        last_ts:
+          type: string
+        temporality:
+          type: string
+          description: "`cumulative` or `delta` (OpenTelemetry); empty when none or mixed."
+        has_buckets:
+          type: boolean
+          description: Percentiles and a heatmap can be drawn.
+        has_traces:
+          type: boolean
+          description: Some points name a trace.
+        attributes:
+          type: object
+          description: Attribute keys with their values, at most 50 per key.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+    SentryMetricCharts:
+      type: object
+      required: [metrics]
+      properties:
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/SentryMetricChart'
+    SentryMetricChart:
+      type: object
+      required: [name, type, unit, source, from, step, steps, partial, by, series_total, series, resets, exemplars]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+        unit:
+          type: string
+        source:
+          type: string
+        from:
+          type: integer
+          description: Start of the first step, Unix seconds; step i starts at `from + i * step`.
+        step:
+          type: integer
+          description: Seconds.
+        steps:
+          type: integer
+          description: Length of every array of values.
+        partial:
+          type: boolean
+          description: The last step reaches past the end of the period and is still filling.
+        by:
+          type: string
+        series_total:
+          type: integer
+          description: Lines before `limit`.
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/SentryMetricLine'
+        resets:
+          type: array
+          description: When a running total was seen to start again (the process restarted), Unix seconds; the newest 100.
+          items:
+            type: integer
+        exemplars:
+          type: array
+          description: Single measurements with their trace, newest first, at most 100.
+          items:
+            type: object
+            required: [t, value, trace_id, span_id, label]
+            properties:
+              t:
+                type: integer
+              value:
+                type: number
+              trace_id:
+                type: string
+              span_id:
+                type: string
+              label:
+                type: string
+                description: Label of its line.
+    SentryMetricValues:
+      type: array
+      description: One value per step, null for a step without points.
+      items:
+        type: [number, 'null']
+    SentryMetricLine:
+      type: object
+      description: >-
+        A counter has `increase` and `rate`; a gauge `avg`, `min`, `max` and `last`; a distribution `increase` (the
+        number of measurements), `rate`, `avg`, `p50`, `p95`, `p99` and, when asked for, `buckets`.
+      required: [label, other]
+      properties:
+        label:
+          type: string
+          description: Value of the `by` attribute; empty without a split or for series that lack it.
+        other:
+          type: boolean
+          description: The lines beyond `limit`, summed up (counters).
+        increase:
+          $ref: '#/components/schemas/SentryMetricValues'
+        rate:
+          $ref: '#/components/schemas/SentryMetricValues'
+        avg:
+          $ref: '#/components/schemas/SentryMetricValues'
+        min:
+          $ref: '#/components/schemas/SentryMetricValues'
+        max:
+          $ref: '#/components/schemas/SentryMetricValues'
+        last:
+          $ref: '#/components/schemas/SentryMetricValues'
+        p50:
+          $ref: '#/components/schemas/SentryMetricValues'
+        p95:
+          $ref: '#/components/schemas/SentryMetricValues'
+        p99:
+          $ref: '#/components/schemas/SentryMetricValues'
+        buckets:
+          type: object
+          required: [bounds, counts]
+          properties:
+            bounds:
+              type: array
+              description: Upper bounds, inclusive; the last bucket is open.
+              items:
+                type: number
+            counts:
+              type: array
+              description: Per step the measurements per bucket, one more than bounds; null for a step without points.
+              items:
+                type: [array, 'null']
+                items:
+                  type: number
     SentryMetricList:
       type: object
       required:
@@ -9229,6 +9607,9 @@ components:
       - span_id
       - metric_ts
       - attributes
+      - source
+      - service_name
+      - exemplars
       properties:
         id:
           type: string
@@ -9251,8 +9632,29 @@ components:
         metric_ts:
           type: string
           description: Metric time, ISO; empty when unknown.
+        exemplars:
+          type: array
+          description: Measurements behind the point with their trace (OpenTelemetry).
+          items:
+            type: object
+            required: [value, ts, trace_id, span_id]
+            properties:
+              value:
+                type: number
+              ts:
+                type: string
+              trace_id:
+                type: string
+              span_id:
+                type: string
         attributes:
           description: Metric attributes JSON as stored; null when absent.
+        source:
+          type: string
+          enum: [sentry, otel]
+        service_name:
+          type: string
+          description: Service that sent the metric; empty when unknown.
     SentryServiceMap:
       type: object
       required:

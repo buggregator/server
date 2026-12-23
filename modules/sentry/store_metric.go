@@ -23,8 +23,8 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 
 	stmt, err := tx.Prepare(
 		`INSERT INTO sentry_metrics
-			(id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, project_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, project_id, source, service_name, series, start_ts, exemplars)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("prepare sentry_metrics: %w", err)
@@ -42,6 +42,11 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 			s := string(b)
 			attrs = &s
 		}
+		var exemplars string
+		if len(m.Exemplars) > 0 {
+			b, _ := json.Marshal(m.Exemplars)
+			exemplars = string(b)
+		}
 
 		_, err = stmt.Exec(
 			event.GenerateUUID(),
@@ -54,6 +59,11 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 			attrs,
 			parseLogTimestamp(m.Timestamp.Number()),
 			project,
+			spanSource(m.Source),
+			nullIfEmpty(firstNonEmpty(m.ServiceName, sentryLogService(m.Attributes))),
+			newMetricSeries(m.Attributes, m.Source).key(),
+			nullIfEmpty(m.StartTS),
+			nullIfEmpty(exemplars),
 		)
 		if err != nil {
 			return fmt.Errorf("insert sentry_metrics: %w", err)

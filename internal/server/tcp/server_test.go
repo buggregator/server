@@ -140,3 +140,19 @@ func TestManager_StartErrors(t *testing.T) {
 		t.Error("no error for a port already in use")
 	}
 }
+
+// A busy port of an optional server leaves it off and starts the rest.
+func TestManager_OptionalStarter(t *testing.T) {
+	failed, next := &fakeStarter{err: errors.New("address already in use")}, &fakeStarter{}
+	m := NewManager([]ServerConfig{{Name: "a", Starter: failed, Optional: true}, {Name: "b", Starter: next}}, nil)
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("optional server stopped the start: %v", err)
+	}
+	if !m.Off("a") || m.Off("b") {
+		t.Errorf("Off: a=%v b=%v, want only a", m.Off("a"), m.Off("b"))
+	}
+	waitStopped(t, m)
+	if failed.stopped || !next.started || !next.stopped {
+		t.Errorf("failed %+v, next %+v: want only next started and stopped", failed, next)
+	}
+}

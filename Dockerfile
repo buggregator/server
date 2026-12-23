@@ -62,6 +62,6 @@ LABEL io.modelcontextprotocol.server.name="io.github.buggregator/server"
 RUN apk add --no-cache ca-certificates
 COPY --from=go-builder /build/buggregator /usr/local/bin/buggregator
 
-EXPOSE 8000 1025 9912 9913
+EXPOSE 8000 1025 9912 9913 4317 4318
 
 ENTRYPOINT ["buggregator"]

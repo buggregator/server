@@ -57,6 +57,8 @@ docker run --pull always \
   -p 127.0.0.1:1025:1025 \
   -p 127.0.0.1:9912:9912 \
   -p 127.0.0.1:9913:9913 \
+  -p 127.0.0.1:4317:4317 \
+  -p 127.0.0.1:4318:4318 \
   ghcr.io/buggregator/server:latest
 ```
 
@@ -120,12 +122,15 @@ More setups (Spiral, WordPress, Magento, Docker Compose, Kubernetes): [Getting s
 | `9912` | VarDumper (not on Windows) |
 | `9913` | Monolog |
 | `8080` | HTTP proxy |
+| `4317` | OpenTelemetry (OTLP/gRPC) |
+| `4318` | OpenTelemetry (OTLP/HTTP; port `8000` takes it too) |
 
 ## What it catches
 
 | | Send from | Docs |
 |---|---|---|
 | Sentry: exceptions, traces, logs, metrics | Sentry SDK (DSN) | [Sentry](https://docs.buggregator.dev/config/sentry.html) |
+| OpenTelemetry: traces, logs, metrics | OTel SDK or Collector (OTLP) | [OpenTelemetry](https://docs.buggregator.dev/config/opentelemetry.html) |
 | Emails | any SMTP client | [SMTP](https://docs.buggregator.dev/config/smtp.html) |
 | Dumps | Symfony VarDumper, Spatie Ray | [VarDumper](https://docs.buggregator.dev/config/var-dumper.html), [Ray](https://docs.buggregator.dev/config/ray.html) |
 | Logs | Monolog (JSON over TCP) | [Monolog](https://docs.buggregator.dev/config/monolog.html) |

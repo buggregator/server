@@ -169,6 +169,7 @@ func run() bool {
 		}
 		sentryMod.SetSourceFetch(cfg.Sentry.SourceFetch)
 		sentryMod.SetProfiles(enabled.IsEnabled("profiler"))
+		sentryMod.SetOTLPGRPC(cfg.OTLP.GRPCAddr)
 		registry.Register(sentryMod)
 	}
 	if enabled.IsEnabled("ray") {

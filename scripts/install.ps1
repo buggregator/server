@@ -108,7 +108,7 @@
     Write-Host "  & '$q'"
     Write-Host ''
     Write-Host 'Only on this machine (no other hosts on the network):'
-    Write-Host "  `$env:HTTP_ADDR='127.0.0.1:8000'; `$env:SMTP_ADDR='127.0.0.1:1025'; `$env:MONOLOG_ADDR='127.0.0.1:9913'; `$env:PROXY_ADDR='127.0.0.1:8080'; & '$q'"
+    Write-Host "  `$env:HTTP_ADDR='127.0.0.1:8000'; `$env:SMTP_ADDR='127.0.0.1:1025'; `$env:MONOLOG_ADDR='127.0.0.1:9913'; `$env:PROXY_ADDR='127.0.0.1:8080'; `$env:OTLP_GRPC_ADDR='127.0.0.1:4317'; `$env:OTLP_HTTP_ADDR='127.0.0.1:4318'; & '$q'"
     Write-Host ''
     Write-Host 'With the MCP server for AI agents (HTTP, this machine only), then connect Claude Code:'
     Write-Host "  `$env:MCP_ENABLED='true'; `$env:MCP_TRANSPORT='http'; `$env:MCP_ADDR='127.0.0.1:8001'; & '$q'"

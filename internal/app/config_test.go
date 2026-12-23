@@ -198,6 +198,7 @@ smtp_relay: {host: 127.0.0.1}
 broadcast: {apps: [{key: a, secret: b}], forward: "http://127.0.0.1:6001"}
 explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
 editor: {name: vscode}
+otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
 `), 0o600)
 	args, flags := os.Args, flag.CommandLine
 	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
@@ -210,6 +211,10 @@ editor: {name: vscode}
 		if name := v.Type().Field(i).Tag.Get("yaml"); name != "-" && v.Field(i).IsZero() {
 			t.Errorf("section %q of the file is lost (a new one: add it here and to LoadConfig)", name)
 		}
+	}
+	// Sections with defaults are never zero: compare the values.
+	if cfg.OTLP != (OTLPConfig{GRPCAddr: "127.0.0.1:14317"}) {
+		t.Errorf("otlp = %+v", cfg.OTLP)
 	}
 	if p := cfg.GenAI.Prices; len(p) != 1 || p[0].Model != "my-model*" || p[0].Output != 1.5 || p[0].CacheRead == nil || p[0].CacheWrite != nil {
 		t.Errorf("genai.prices = %+v", p)
@@ -439,6 +444,7 @@ func TestConfig_ListenPorts(t *testing.T) {
 		c.TCP.Proxy.Addr = ":8080"
 		c.Xdebug.Addr = "127.0.0.1:9003"
 		c.MCP.Addr = ":8001"
+		c.OTLP.HTTPAddr = ":4318" // grpc_addr: off
 		c.MCP.Transport = "socket"
 		return c
 	}
@@ -448,15 +454,17 @@ func TestConfig_ListenPorts(t *testing.T) {
 		want map[string]int
 	}{
 		{"defaults: xdebug and mcp off", func(*Config) {},
-			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080}},
+			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "otlp_http": 4318}},
 		{"xdebug on, mcp over http", func(c *Config) { c.Xdebug.Enabled = true; c.MCP.Enabled = true; c.MCP.Transport = "http" },
-			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "xdebug": 9003, "mcp": 8001}},
+			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "otlp_http": 4318, "xdebug": 9003, "mcp": 8001}},
 		{"mcp over socket has no port", func(c *Config) { c.MCP.Enabled = true },
-			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080}},
+			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "otlp_http": 4318}},
 		{"modules off", func(c *Config) { c.Modules.SMTP = &off; c.Modules.Monolog = &off; c.Modules.VarDump = &off },
-			map[string]int{"http": 8000, "proxy": 8080}},
+			map[string]int{"http": 8000, "proxy": 8080, "otlp_http": 4318}},
+		{"sentry off takes the OTLP ports with it", func(c *Config) { c.Modules.Sentry = &off; c.OTLP.GRPCAddr = ":4317" },
+			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080}},
 		{"no fixed port", func(c *Config) { c.Server.Addr = ":0"; c.TCP.SMTP.Addr = "bad"; c.TCP.Proxy.Addr = ":http" },
-			map[string]int{"monolog": 9913, "var_dumper": 9912}},
+			map[string]int{"monolog": 9913, "var_dumper": 9912, "otlp_http": 4318}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -536,5 +544,13 @@ func TestEnvList(t *testing.T) {
 	t.Setenv("BUGGREGATOR_TEST_LIST", " a@x.com, ,acme.com ")
 	if got := envList("BUGGREGATOR_TEST_LIST", file); len(got) != 2 || got[0] != "a@x.com" || got[1] != "acme.com" {
 		t.Fatalf("env: %v", got)
+	}
+}
+
+func TestAddrOrOff(t *testing.T) {
+	for in, want := range map[string]string{":4317": ":4317", " 127.0.0.1:4317 ": "127.0.0.1:4317", "off": "", "OFF": ""} {
+		if got := addrOrOff(in); got != want {
+			t.Errorf("addrOrOff(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

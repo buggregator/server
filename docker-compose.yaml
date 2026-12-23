@@ -8,6 +8,8 @@ services:
       - "${SMTP_PORT:-1025}:1025"       # SMTP
       - "${VAR_DUMPER_PORT:-9912}:9912" # VarDumper
       - "${MONOLOG_PORT:-9913}:9913"    # Monolog
+      - "${OTLP_GRPC_PORT:-4317}:4317"  # OpenTelemetry OTLP/gRPC
+      - "${OTLP_HTTP_PORT:-4318}:4318"  # OpenTelemetry OTLP/HTTP
     volumes:
       - ../frontend/dist:/app/frontend/dist:ro  # Mount local frontend build for development
     environment:
