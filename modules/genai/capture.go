@@ -102,13 +102,22 @@ var providerHosts = []struct{ suffix, provider string }{
 	{"ollama.com", "ollama"},
 }
 
-func providerOf(apiName string, u *url.URL) string {
+// knownProvider is the provider whose own host u names, "" for any other host.
+func knownProvider(u *url.URL) string {
 	host := strings.ToLower(u.Hostname())
 	for _, h := range providerHosts {
 		if host == h.suffix || strings.HasSuffix(host, "."+h.suffix) {
 			return h.provider
 		}
 	}
+	return ""
+}
+
+func providerOf(apiName string, u *url.URL) string {
+	if p := knownProvider(u); p != "" {
+		return p
+	}
+	host := strings.ToLower(u.Hostname())
 	if u.Port() == "11434" || strings.Contains(host, "ollama") {
 		return "ollama"
 	}
@@ -131,7 +140,7 @@ func (m *Module) Observe(r *http.Request) proxy.Exchange {
 	if a == nil {
 		return nil
 	}
-	ex := &exchange{m: m, name: name, api: a, start: time.Now()}
+	ex := &exchange{m: m, name: name, api: a, start: time.Now(), atProvider: knownProvider(r.URL) != ""}
 	host := r.URL.Host
 	if h, port, err := net.SplitHostPort(host); err == nil && (port == "443" || port == "80") {
 		host = h // CONNECT adds the default port
@@ -163,6 +172,7 @@ type exchange struct {
 	resHeaders http.Header
 	req, res   captured
 	hasAnswer  bool
+	atProvider bool // sent to a provider's own host
 }
 
 var _ proxy.Exchange = (*exchange)(nil)
@@ -193,7 +203,9 @@ func (e *exchange) Done(eventUUID, proxyErr string) (maskKeys bool) {
 			return true
 		}
 		c.Detail.Truncated = true
-	case !looksLikeCall(e.name, body, c.RequestModel != ""):
+	case !e.atProvider && !looksLikeCall(e.name, body, c.RequestModel != ""):
+		// At a provider's own host it is a call, if a wrong one: the provider
+		// refuses it, and its key must not stay in the dump.
 		return false
 	default:
 		c.RequestModel = first(str(body["model"]), c.RequestModel)
