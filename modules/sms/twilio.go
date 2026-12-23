@@ -81,7 +81,7 @@ func handleTwilioSend(accountSID string, body map[string]any) *event.Incoming {
 				"body":         msg.Message,
 				"status":       "queued",
 				"direction":    "outbound-api",
-				"num_segments": "1",
+				"num_segments": strconv.Itoa(segments(msg.Message)),
 				"api_version":  "2010-04-01",
 				"date_created": now,
 				"date_updated": now,

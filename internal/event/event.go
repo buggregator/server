@@ -50,6 +50,11 @@ type Incoming struct {
 	// and logs in their own tables) and wants no events row; the pipeline
 	// only answers, with Respond when set.
 	NoEvent bool
+
+	// More holds the further events of the same request, for a provider API
+	// that takes several messages in one call (SMS batches). The HTTP pipeline
+	// stores them after this one.
+	More []*Incoming
 }
 
 // ErrNotFound: the event is not stored (e.g. deleted meanwhile).
