@@ -12,12 +12,6 @@ import (
 // MCP tools for the SMTP mock rules (#531): the same store as the REST API,
 // so the UI shows an agent's rules at once (source "mcp").
 
-// RegisterMCPTools adds the smtp_rule* tools. The write tools exist only
-// when mcp.mock_write is on (the default).
-func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
-	registerRuleTools(server, m.rules, m.mcpRuleWrite)
-}
-
 const smtpRuleHelp = "An SMTP mock rule answers one step of an SMTP session sent to Buggregator's SMTP port: " +
 	"stage auth (AUTH), mail (MAIL FROM), rcpt (RCPT TO, once per recipient) or data (after the message). " +
 	"Rules are tried in order; the first enabled one whose stage, project and conditions match and that fires decides. probability (1-100 %, default 100) says how often a matching rule fires; when it does not, the next rules are tried, and with none the step goes as usual. " +

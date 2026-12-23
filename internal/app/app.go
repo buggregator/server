@@ -28,6 +28,7 @@ import (
 	"github.com/buggregator/server/v2/internal/server/ws"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/internal/updates"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -72,6 +73,12 @@ func (a *App) Run() bool {
 	if err := a.registry.Init(a.db, mux, store); err != nil {
 		slog.Error("failed to initialize modules", "err", err)
 		return false
+	}
+
+	// Before anything stores or deletes events: the watcher joins the registry.
+	var mcpSrv *sdkmcp.Server
+	if a.cfg.MCP.Enabled {
+		mcpSrv = a.newMCPServer(ctx, store)
 	}
 
 	// Feed filters: the facets cleanup trigger, then index the events stored
@@ -282,17 +289,7 @@ func (a *App) Run() bool {
 	mux.Handle("/", pipeline)
 
 	// Start MCP server if enabled.
-	if a.cfg.MCP.Enabled {
-		var providers []mcpserver.ToolProvider
-		for _, m := range a.registry.Modules() {
-			if tp, ok := m.(mcpserver.ToolProvider); ok {
-				providers = append(providers, tp)
-			}
-		}
-		mcpSrv := mcpserver.NewServer(a.db, store, providers...)
-		if a.cfg.MCP.ReadOnly {
-			mcpserver.MakeReadOnly(mcpSrv)
-		}
+	if mcpSrv != nil {
 		switch a.cfg.MCP.Transport {
 		case "http":
 			go func() {
@@ -370,6 +367,25 @@ func (a *App) wireEventService() (event.Store, *httpserver.EventService) {
 	es := httpserver.NewEventService(store, a.hub, a.registry, a.metrics, a.db)
 	a.registry.WireEventService(es)
 	return store, es
+}
+
+// newMCPServer builds the MCP server with the modules' tools and starts the
+// notices to clients subscribed to its resources.
+func (a *App) newMCPServer(ctx context.Context, store event.Store) *sdkmcp.Server {
+	var providers []mcpserver.ToolProvider
+	for _, m := range a.registry.Modules() {
+		if tp, ok := m.(mcpserver.ToolProvider); ok {
+			providers = append(providers, tp)
+		}
+	}
+	server := mcpserver.NewServer(a.db, store, providers...)
+	if a.cfg.MCP.ReadOnly {
+		mcpserver.MakeReadOnly(server)
+	}
+	watcher := mcpserver.NewWatcher(server)
+	a.registry.Register(watcher)
+	go watcher.Run(ctx)
+	return server
 }
 
 // readHeaderTimeout bounds how long a client may take to send its request

@@ -3,6 +3,7 @@ package smtp
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/mcptool"
 )
 
 // MessageFilter holds filter criteria for SMTP message queries.
@@ -132,32 +134,41 @@ func handleMessagesWait(store event.Store, mod *Module) http.HandlerFunc {
 			}
 		}
 
-		// Subscribe BEFORE checking existing events to avoid the race where a
-		// matching event arrives between the check and the wait.
-		ch, unsub := mod.subscribe(f)
-		defer unsub()
-
-		// Check for an already-stored matching event.
-		events, err := store.FindAll(r.Context(), event.FindOptions{Type: "smtp", Project: f.Project})
-		if err != nil {
+		ev, err := mod.waitMessage(r.Context(), store, f, timeout)
+		switch {
+		case err != nil:
 			smtpError(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if matched := applyFilter(events, f); len(matched) > 0 {
-			smtpJSON(w, matched[0])
-			return
-		}
-
-		// Wait for a new matching event.
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
-		defer cancel()
-
-		select {
-		case ev := <-ch:
-			smtpJSON(w, ev)
-		case <-ctx.Done():
+		case ev == nil:
 			smtpError(w, "timeout waiting for message", http.StatusRequestTimeout)
+		default:
+			smtpJSON(w, *ev)
 		}
+	}
+}
+
+// waitMessage returns the newest stored message that matches f, or waits for
+// one until the timeout; nil when none came.
+func (m *Module) waitMessage(ctx context.Context, store event.Store, f MessageFilter, timeout time.Duration) (*event.Event, error) {
+	// Subscribe BEFORE checking existing events to avoid the race where a
+	// matching event arrives between the check and the wait.
+	ch, unsub := m.subscribe(f)
+	defer unsub()
+
+	events, err := store.FindAll(ctx, event.FindOptions{Type: "smtp", Project: f.Project, From: f.Since})
+	if err != nil {
+		return nil, err
+	}
+	if matched := applyFilter(events, f); len(matched) > 0 {
+		return &matched[0], nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case ev := <-ch:
+		return &ev, nil
+	case <-ctx.Done():
+		return nil, nil
 	}
 }
 
@@ -254,7 +265,7 @@ func handleCodes(store event.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pattern := r.URL.Query().Get("pattern")
 		if pattern == "" {
-			pattern = `\b\d{4,8}\b`
+			pattern = defaultCodePattern
 		}
 
 		re, err := regexp.Compile(pattern)
@@ -280,22 +291,28 @@ func handleCodes(store event.Store) http.HandlerFunc {
 			return
 		}
 
-		seen := make(map[string]bool)
-		var codes []string
-		for _, s := range []string{email.Text, stripHTMLTags(email.HTML)} {
-			for _, m := range re.FindAllString(s, -1) {
-				if !seen[m] {
-					seen[m] = true
-					codes = append(codes, m)
-				}
-			}
-		}
-		if codes == nil {
-			codes = []string{}
-		}
-
+		codes := extractCodes(&email, re)
 		smtpJSON(w, map[string]any{"data": codes, "pattern": pattern})
 	}
+}
+
+// defaultCodePattern finds one-time codes: 4 to 8 digits in a row.
+const defaultCodePattern = `\b\d{4,8}\b`
+
+// extractCodes returns the unique matches of re in the message's text and in
+// the visible text of its HTML (a colour in a stylesheet is no code).
+func extractCodes(email *ParsedEmail, re *regexp.Regexp) []string {
+	seen := make(map[string]bool)
+	codes := []string{}
+	for _, s := range []string{email.Text, mcptool.PlainText(email.HTML, " ")} {
+		for _, m := range re.FindAllString(s, -1) {
+			if !seen[m] {
+				seen[m] = true
+				codes = append(codes, m)
+			}
+		}
+	}
+	return codes
 }
 
 // parseFilter extracts MessageFilter fields from query parameters.
@@ -461,7 +478,7 @@ var (
 func extractHTMLLinks(htmlContent string) []Link {
 	var links []Link
 	for _, m := range reHTMLLink.FindAllStringSubmatch(htmlContent, -1) {
-		href := m[1]
+		href := html.UnescapeString(m[1]) // "&amp;" in the source is "&" in the URL
 		text := strings.TrimSpace(reHTMLTag.ReplaceAllString(m[2], ""))
 		links = append(links, Link{URL: href, Text: text, Source: "html"})
 	}
@@ -474,10 +491,6 @@ func extractTextLinks(text string) []Link {
 		links = append(links, Link{URL: m, Source: "text"})
 	}
 	return links
-}
-
-func stripHTMLTags(s string) string {
-	return reHTMLTag.ReplaceAllString(s, " ")
 }
 
 func smtpJSON(w http.ResponseWriter, v any) {

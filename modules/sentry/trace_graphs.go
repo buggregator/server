@@ -396,125 +396,133 @@ const edgeTracesInline = 20
 // buckets; per edge the traces through it.
 func handleServiceMap(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		from, to := graphPeriod(r)
-		calls, err := loadGraphCalls(db, r, from, to)
+		res, err := serviceMap(db, r)
 		if err != nil {
 			apiError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		entries, err := loadGraphEntries(db, r, from, to)
-		if err != nil {
-			apiError(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		var seen []time.Time
-		for _, c := range calls {
-			seen = append(seen, c.start)
-		}
-		for _, e := range entries {
-			seen = append(seen, e.start)
-		}
-		from, to = resolveBounds(from, to, seen)
-		b := newBuckets(from, to)
-		minutes := to.Sub(from).Minutes()
-
-		// Services: whoever served a request or made a call.
-		services := map[string]*stats{}
-		service := func(name string) *stats {
-			s, ok := services[name]
-			if !ok {
-				s = &stats{}
-				services[name] = s
-			}
-			return s
-		}
-		// A transaction without a service name (stored before 000036) is no
-		// node of its own: its spans still draw its calls.
-		for _, e := range entries {
-			if e.service != "" {
-				service(e.service).add(b, e.start, e.duration, e.isError())
-			}
-		}
-		for _, c := range calls {
-			service(c.source)
-		}
-
-		type edgeKey struct{ source, target, opType string }
-		edgeStats := map[edgeKey]*stats{}
-		edgeCalls := map[edgeKey][]graphCall{}
-		var keys []edgeKey
-		for _, c := range calls {
-			k := edgeKey{c.source, c.target, c.opType}
-			s, ok := edgeStats[k]
-			if !ok {
-				s = &stats{}
-				edgeStats[k] = s
-				keys = append(keys, k)
-			}
-			s.add(b, c.start, c.duration, c.isError)
-			edgeCalls[k] = append(edgeCalls[k], c)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			ci, cj := edgeStats[keys[i]].count, edgeStats[keys[j]].count
-			if ci != cj {
-				return ci > cj
-			}
-			if keys[i].source != keys[j].source {
-				return keys[i].source < keys[j].source
-			}
-			return keys[i].target < keys[j].target
-		})
-
-		// External nodes: targets that are not services, measured by the
-		// calls into them.
-		externals := map[string]*stats{}
-		externalType := map[string]string{}
-		edges := make([]map[string]any, 0, len(keys))
-		for _, k := range keys {
-			if _, ok := services[k.target]; !ok {
-				s, ok := externals[k.target]
-				if !ok {
-					s = &stats{}
-					externals[k.target] = s
-					externalType[k.target] = k.opType
-				}
-				for _, c := range edgeCalls[k] {
-					s.add(b, c.start, c.duration, c.isError)
-				}
-			}
-			e := edgeStats[k].json(b, minutes)
-			e["source"], e["target"], e["op_type"] = k.source, k.target, k.opType
-			traces := edgeTraces(edgeCalls[k])
-			e["trace_count"] = len(traces)
-			if len(traces) > edgeTracesInline {
-				traces = traces[:edgeTracesInline]
-			}
-			e["traces"] = edgeTracesJSON(traces)
-			edges = append(edges, e)
-		}
-
-		nodes := make([]map[string]any, 0, len(services)+len(externals))
-		for _, name := range sortedKeys(services) {
-			n := services[name].json(b, minutes)
-			n["id"], n["label"], n["kind"] = name, name, "service"
-			nodes = append(nodes, n)
-		}
-		for _, name := range sortedKeys(externals) {
-			n := externals[name].json(b, minutes)
-			n["id"], n["label"], n["kind"] = name, labelForNode(name, externalType[name]), "external"
-			nodes = append(nodes, n)
-		}
-
-		apiJSON(w, map[string]any{
-			"from":           formatTS(from),
-			"to":             formatTS(to),
-			"bucket_seconds": int(b.step / time.Second),
-			"window_minutes": int(minutes + 0.5),
-			"nodes":          nodes,
-			"edges":          edges,
-		})
+		apiJSON(w, res)
 	}
+}
+
+// serviceMap reads the map of the request's period and project.
+func serviceMap(db *sql.DB, r *http.Request) (map[string]any, error) {
+	from, to := graphPeriod(r)
+	calls, err := loadGraphCalls(db, r, from, to)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := loadGraphEntries(db, r, from, to)
+	if err != nil {
+		return nil, err
+	}
+
+	var seen []time.Time
+	for _, c := range calls {
+		seen = append(seen, c.start)
+	}
+	for _, e := range entries {
+		seen = append(seen, e.start)
+	}
+	from, to = resolveBounds(from, to, seen)
+	b := newBuckets(from, to)
+	minutes := to.Sub(from).Minutes()
+
+	// Services: whoever served a request or made a call.
+	services := map[string]*stats{}
+	service := func(name string) *stats {
+		s, ok := services[name]
+		if !ok {
+			s = &stats{}
+			services[name] = s
+		}
+		return s
+	}
+	// A transaction without a service name (stored before 000036) is no
+	// node of its own: its spans still draw its calls.
+	for _, e := range entries {
+		if e.service != "" {
+			service(e.service).add(b, e.start, e.duration, e.isError())
+		}
+	}
+	for _, c := range calls {
+		service(c.source)
+	}
+
+	type edgeKey struct{ source, target, opType string }
+	edgeStats := map[edgeKey]*stats{}
+	edgeCalls := map[edgeKey][]graphCall{}
+	var keys []edgeKey
+	for _, c := range calls {
+		k := edgeKey{c.source, c.target, c.opType}
+		s, ok := edgeStats[k]
+		if !ok {
+			s = &stats{}
+			edgeStats[k] = s
+			keys = append(keys, k)
+		}
+		s.add(b, c.start, c.duration, c.isError)
+		edgeCalls[k] = append(edgeCalls[k], c)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		ci, cj := edgeStats[keys[i]].count, edgeStats[keys[j]].count
+		if ci != cj {
+			return ci > cj
+		}
+		if keys[i].source != keys[j].source {
+			return keys[i].source < keys[j].source
+		}
+		return keys[i].target < keys[j].target
+	})
+
+	// External nodes: targets that are not services, measured by the
+	// calls into them.
+	externals := map[string]*stats{}
+	externalType := map[string]string{}
+	edges := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		if _, ok := services[k.target]; !ok {
+			s, ok := externals[k.target]
+			if !ok {
+				s = &stats{}
+				externals[k.target] = s
+				externalType[k.target] = k.opType
+			}
+			for _, c := range edgeCalls[k] {
+				s.add(b, c.start, c.duration, c.isError)
+			}
+		}
+		e := edgeStats[k].json(b, minutes)
+		e["source"], e["target"], e["op_type"] = k.source, k.target, k.opType
+		traces := edgeTraces(edgeCalls[k])
+		e["trace_count"] = len(traces)
+		if len(traces) > edgeTracesInline {
+			traces = traces[:edgeTracesInline]
+		}
+		e["traces"] = edgeTracesJSON(traces)
+		edges = append(edges, e)
+	}
+
+	nodes := make([]map[string]any, 0, len(services)+len(externals))
+	for _, name := range sortedKeys(services) {
+		n := services[name].json(b, minutes)
+		n["id"], n["label"], n["kind"] = name, name, "service"
+		nodes = append(nodes, n)
+	}
+	for _, name := range sortedKeys(externals) {
+		n := externals[name].json(b, minutes)
+		n["id"], n["label"], n["kind"] = name, labelForNode(name, externalType[name]), "external"
+		nodes = append(nodes, n)
+	}
+
+	return map[string]any{
+		"from":           formatTS(from),
+		"to":             formatTS(to),
+		"bucket_seconds": int(b.step / time.Second),
+		"window_minutes": int(minutes + 0.5),
+		"nodes":          nodes,
+		"edges":          edges,
+	}, nil
 }
 
 // handleServiceMapEdge lists the traces through one edge, errors first.

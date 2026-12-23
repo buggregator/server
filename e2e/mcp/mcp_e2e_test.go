@@ -120,6 +120,9 @@ func TestE2E_MCP_ToolsList(t *testing.T) {
 		"events_list", "event_get", "event_delete",
 		"profiler_summary", "profiler_top", "profiler_call_graph",
 		"sentry_event", "vardump_get",
+		"smtp_list", "smtp_get", "smtp_wait", "smtp_extract",
+		"http_list", "http_get", "ray_list", "sms_list",
+		"service_map_get", "debug_correlate",
 	}
 
 	found := make(map[string]bool)
@@ -357,4 +360,41 @@ func TestE2E_MCP_EventFiltering(t *testing.T) {
 	}
 
 	t.Logf("Total: %d, Profilers: %d, Sentries: %d", len(all), len(profilers), len(sentries))
+}
+
+// One failed request seen from three sides: the Sentry error, the HTTP call
+// it made and an SMS sent at the same time. debug_correlate ties the first
+// two by trace id and the SMS by time.
+func TestE2E_MCP_Correlate(t *testing.T) {
+	clearEvents(t)
+	session := connectMCPClient(t)
+	trace := fmt.Sprintf("%032x", time.Now().UnixNano())
+
+	sendHTTPEvent(t, "/api/default/store", nil, fmt.Sprintf(
+		`{"event_id":"e2e-corr-%s","level":"error","platform":"php","timestamp":%d,"exception":{"values":[{"type":"CheckoutFailed","value":"no payment"}]},"contexts":{"trace":{"trace_id":"%s"}}}`,
+		trace, time.Now().Unix(), trace))
+	sendHTTPEvent(t, "/api/payments", map[string]string{"X-Buggregator-Event": "http-dump", "traceparent": "00-" + trace + "-b7ad6b7169203331-01"}, `{"sum":5}`)
+	sendHTTPEvent(t, "/sms", nil, `{"MessageSid":"SM1","From":"+100","To":"+200","Body":"Payment failed"}`)
+	time.Sleep(500 * time.Millisecond)
+
+	var res struct {
+		Timeline []struct {
+			Kind      string `json:"kind"`
+			MatchedBy string `json:"matched_by"`
+		} `json:"timeline"`
+		Cause struct {
+			Kind string `json:"kind"`
+		} `json:"likely_cause"`
+	}
+	text := callTool(t, session, "debug_correlate", map[string]any{"trace_id": trace})
+	if err := json.Unmarshal([]byte(text), &res); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, it := range res.Timeline {
+		got[it.Kind] = it.MatchedBy
+	}
+	if got["exception"] != "trace" || got["http"] != "trace" || got["sms"] != "time" || res.Cause.Kind != "exception" {
+		t.Errorf("got %s", text)
+	}
 }

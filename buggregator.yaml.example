@@ -322,6 +322,38 @@ mocks_openapi_fetch: ${MOCKS_OPENAPI_FETCH:any}  # any (local + public) | public
 # addresses are refused in every mode; off skips proxy_to rules.
 mocks_proxy_to: ${MOCKS_PROXY_TO:any}  # any (local + public) | public | off
 
+# HTTP proxy rules: answer, slow down or break the calls an application sends
+# through the proxy (HTTP_PROXY / HTTPS_PROXY, port 8080), HTTPS included. The
+# first rule that matches decides; other calls reach the real API. These rules
+# are read-only in the UI; more can be added there, by API and by MCP.
+# proxy_rules:
+#   - name: Stripe is overloaded
+#     host: api.stripe.com         # * is any text: *.stripe.com; empty = every host
+#     method: POST                 # default ANY
+#     path: /v1/charges            # as in mocks; default /*
+#     status: 429                  # action respond (default): the API is not called
+#     headers: { Retry-After: "30", Content-Type: application/json }
+#     body: '{"error": {"type": "rate_limit_error"}}'   # template, seed and conditions work as in mocks
+#   - name: slow GitHub
+#     host: "*.github.com"
+#     action: pass                 # the real API answers, after the delay
+#     delay: 2s                    # at most 60s
+#     jitter: 1s                   # plus a random wait up to this
+#   - name: flaky payments
+#     host: payments.example.com
+#     action: reset                # reset = drop the connection, timeout = never answer (closed after 5 minutes)
+#     probability: 20              # percent of matching calls, default 100
+
+# The proxy's CA certificate, which clients must trust for HTTPS (get it with
+# "buggregator proxy trust" or GET /api/proxy/ca.crt). Empty: kept next to the
+# database file, else in the user's config directory. memory = a new CA on
+# every start. The directory holds a private key: do not share it.
+proxy_ca_dir: ${PROXY_CA_DIR:}
+
+# Where a captured HTTP request may be sent again to (replay). Cloud metadata
+# and link-local addresses are refused in every mode.
+http_replay: ${HTTP_REPLAY:any}  # any (local + public) | public | off
+
 # Pre-defined projects. The "default" project always exists.
 # Additional projects can be defined here.
 # projects:

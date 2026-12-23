@@ -10,7 +10,7 @@ import (
 
 type Module struct {
 	module.BaseModule
-	store  event.Store    // set in RegisterRoutes, used by the protected API
+	store  event.Store    // set in RegisterRoutes, used by the protected API and the MCP tool
 	waiter waitapi.Waiter // the event service, for the wait endpoint
 }
 
