@@ -2,6 +2,7 @@ package event
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -34,12 +35,32 @@ func FlattenJSON(raw json.RawMessage) string {
 		return ""
 	}
 	var b strings.Builder
-	flatten(&b, v)
+	flatten(&b, v, MaxSearchTextLen)
 	return strings.TrimSpace(b.String())
 }
 
-func flatten(b *strings.Builder, v any) {
-	if b.Len() > MaxSearchTextLen {
+// PayloadContains reports whether every word of search occurs in the keys and
+// values of a JSON payload, case-insensitive. It reads the whole payload of
+// any type, unlike the full-text index.
+func PayloadContains(payload json.RawMessage, search string) bool {
+	var v any
+	if json.Unmarshal(payload, &v) != nil {
+		return false
+	}
+	var b strings.Builder
+	flatten(&b, v, math.MaxInt)
+	text := strings.ToLower(b.String())
+	for _, w := range strings.Fields(strings.ToLower(search)) {
+		if !strings.Contains(text, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// flatten stops once b holds more than limit bytes.
+func flatten(b *strings.Builder, v any, limit int) {
+	if b.Len() > limit {
 		return
 	}
 	switch t := v.(type) {
@@ -52,11 +73,11 @@ func flatten(b *strings.Builder, v any) {
 		for _, k := range keys {
 			b.WriteString(k)
 			b.WriteByte(' ')
-			flatten(b, t[k])
+			flatten(b, t[k], limit)
 		}
 	case []any:
 		for _, item := range t {
-			flatten(b, item)
+			flatten(b, item, limit)
 		}
 	default:
 		if s := ScalarString(t); s != "" {

@@ -21,6 +21,10 @@ const (
 	ActionTimeout = "timeout" // never answer
 )
 
+// ClientLeft is the stored "error" of a call whose client gave up while a
+// rule's delay held it: the real API was not called.
+const ClientLeft = "the client left during a proxy rule's delay"
+
 // maxHang is how long a "timeout" rule keeps a client waiting before the
 // connection is closed.
 const maxHang = 5 * time.Minute

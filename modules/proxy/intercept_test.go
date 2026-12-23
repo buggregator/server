@@ -321,7 +321,7 @@ func TestProxyRules_DelayEndsWhenTheClientLeaves(t *testing.T) {
 	if _, err := client.Do(req); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if p := spy.payload(t, 0); p["error"] == nil {
+	if p := spy.payload(t, 0); p["error"] != ClientLeft {
 		t.Fatalf("stored %v", p)
 	}
 	time.Sleep(700 * time.Millisecond)
