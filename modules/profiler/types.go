@@ -44,8 +44,8 @@ type Edge struct {
 // tags as [], and tags without names (["prod"]) as a list.
 type IncomingProfile struct {
 	Profile  phpjson.Map[Metrics] `json:"profile"`
-	AppName  string             `json:"app_name"`
-	Hostname string             `json:"hostname"`
-	Date     int64              `json:"date"`
-	Tags     phpjson.Map[any] `json:"tags,omitempty"`
+	AppName  string               `json:"app_name"`
+	Hostname string               `json:"hostname"`
+	Date     int64                `json:"date"`
+	Tags     phpjson.Map[any]     `json:"tags,omitempty"`
 }

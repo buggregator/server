@@ -95,9 +95,9 @@ func allDigits(s string) bool {
 // FlexibleMessage handles Sentry "message" which can be a plain string
 // or an object {"message":"...", "params":[...], "formatted":"..."}.
 type FlexibleMessage struct {
-	Text      string   // plain message or the "formatted" / "message" fallback
-	Template  string   // the original template (message field from object form)
-	Params    []string // interpolation parameters
+	Text     string   // plain message or the "formatted" / "message" fallback
+	Template string   // the original template (message field from object form)
+	Params   []string // interpolation parameters
 }
 
 func (m *FlexibleMessage) UnmarshalJSON(data []byte) error {
@@ -299,12 +299,12 @@ func (c *Contexts) UnmarshalJSON(data []byte) error {
 }
 
 type TraceContext struct {
-	TraceID string `json:"trace_id"`
-	SpanID  string `json:"span_id"`
-	ParentSpanID string `json:"parent_span_id"`
-	Op      string `json:"op"`
-	Status  string `json:"status"`
-	Data    phpjson.Map[any] `json:"data"`
+	TraceID      string           `json:"trace_id"`
+	SpanID       string           `json:"span_id"`
+	ParentSpanID string           `json:"parent_span_id"`
+	Op           string           `json:"op"`
+	Status       string           `json:"status"`
+	Data         phpjson.Map[any] `json:"data"`
 }
 
 // UnmarshalJSON takes [] (an empty PHP array) as an empty trace context.
@@ -371,8 +371,8 @@ func (s *RawSpan) UnmarshalJSON(data []byte) error {
 	type rawSpan RawSpan
 	var v struct {
 		rawSpan
-		Name         string                     `json:"name"`
-		EndTimestamp FlexibleTS                 `json:"end_timestamp"`
+		Name         string                       `json:"name"`
+		EndTimestamp FlexibleTS                   `json:"end_timestamp"`
 		Attributes   phpjson.Map[json.RawMessage] `json:"attributes"`
 	}
 	if err := json.Unmarshal(data, &v); err != nil {
@@ -425,12 +425,12 @@ type LogEnvelope struct {
 
 // LogRecord represents a single Sentry native log entry.
 type LogRecord struct {
-	TraceID        string         `json:"trace_id"`
-	SpanID         string         `json:"span_id"`
-	Level          string         `json:"level"`
-	SeverityNumber int            `json:"severity_number"`
-	Body           string         `json:"body"`
-	Timestamp      FlexibleTS     `json:"timestamp"`
+	TraceID        string           `json:"trace_id"`
+	SpanID         string           `json:"span_id"`
+	Level          string           `json:"level"`
+	SeverityNumber int              `json:"severity_number"`
+	Body           string           `json:"body"`
+	Timestamp      FlexibleTS       `json:"timestamp"`
 	Attributes     phpjson.Map[any] `json:"attributes"`
 
 	// Set by the OTLP receiver only: "otel" (empty = "sentry") and the
@@ -447,13 +447,13 @@ type MetricEnvelope struct {
 // MetricRecord represents a single Sentry trace metric: a counter, gauge or
 // distribution value, linked to the trace and span it was recorded in.
 type MetricRecord struct {
-	TraceID    string         `json:"trace_id"`
-	SpanID     string         `json:"span_id"`
-	Name       string         `json:"name"`
-	Type       string         `json:"type"`
-	Value      float64        `json:"value"`
-	Unit       string         `json:"unit"`
-	Timestamp  FlexibleTS     `json:"timestamp"` // epoch seconds, or RFC 3339 from sentry-go (time.Time)
+	TraceID    string           `json:"trace_id"`
+	SpanID     string           `json:"span_id"`
+	Name       string           `json:"name"`
+	Type       string           `json:"type"`
+	Value      float64          `json:"value"`
+	Unit       string           `json:"unit"`
+	Timestamp  FlexibleTS       `json:"timestamp"` // epoch seconds, or RFC 3339 from sentry-go (time.Time)
 	Attributes phpjson.Map[any] `json:"attributes"`
 
 	Source      string `json:"-"` // "otel" for OTLP metrics; empty = sentry
