@@ -1,6 +1,9 @@
 package sms
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // gateway defines how to detect and parse SMS from a specific provider.
 //
@@ -71,6 +74,11 @@ func (g *gateway) parse(body map[string]any) SmsMessage {
 	}
 }
 
+// takesBatch: the provider's requests carry independent SMS in "messages".
+func (g *gateway) takesBatch() bool {
+	return slices.ContainsFunc(g.ToFields, func(f string) bool { return strings.HasPrefix(f, "messages.") })
+}
+
 // allGateways returns all 41+ gateways in detection priority order.
 // Most unique detection fields first, generic last.
 func allGateways() []*gateway {
@@ -87,7 +95,7 @@ func allGateways() []*gateway {
 		{Name: "brevo", DetectFields: []string{"sender", "recipient", "content"}, FromFields: []string{"sender"}, ToFields: []string{"recipient"}, MsgFields: []string{"content"}},
 		{Name: "termii", DetectFields: []string{"api_key", "sms"}, FromFields: []string{"from"}, ToFields: []string{"to"}, MsgFields: []string{"sms"}},
 		{Name: "smsfactor", DetectFields: []string{"gsmsmsid"}, FromFields: []string{"sender"}, ToFields: []string{"to"}, MsgFields: []string{"text"}},
-		{Name: "messagemedia", DetectFields: []string{"messages.destination_number|destination_number"}, Required: []string{}, FromFields: []string{"messages.source_number", "source_number"}, ToFields: []string{"messages.destination_number", "destination_number"}, MsgFields: []string{"messages.content", "content"}},
+		{Name: "messagemedia", DetectFields: []string{"messages.destination_number|source_number", "messages.destination_number|destination_number"}, Required: []string{}, FromFields: []string{"messages.source_number", "source_number"}, ToFields: []string{"messages.destination_number", "destination_number"}, MsgFields: []string{"messages.content", "content"}},
 		{Name: "lox24", DetectFields: []string{"sender_id", "phone"}, FromFields: []string{"sender_id"}, ToFields: []string{"phone"}, MsgFields: []string{"text"}},
 		{Name: "unifonic", DetectFields: []string{"AppSid", "Body", "Recipient"}, FromFields: []string{"SenderID"}, ToFields: []string{"Recipient"}, MsgFields: []string{"Body"}},
 		{Name: "smsc", DetectFields: []string{"login", "psw", "phones"}, FromFields: []string{"sender"}, ToFields: []string{"phones"}, MsgFields: []string{"mes"}},

@@ -3,6 +3,7 @@ package sms
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -72,23 +73,23 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 // handleExplicitGateway validates and always stores (even with warnings).
 func handleExplicitGateway(gw *gateway, body map[string]any, project string) (*event.Incoming, error) {
 	var list []SmsMessage
-	for _, b := range splitMessages(body) {
+	eachMessage(gw, body, func(b map[string]any) {
 		msg := gw.parse(b)
 		msg.Warnings = gw.validate(b)
 		list = append(list, msg)
-	}
+	})
 	return incoming(list, project), nil
 }
 
 // handleAutoDetect finds matching gateway and only stores if to or message is non-empty.
 func handleAutoDetect(body map[string]any, project string) (*event.Incoming, error) {
+	gw := detectGatewayFromBody(body)
 	var list []SmsMessage
-	for _, b := range splitMessages(body) {
-		msg := detectGatewayFromBody(b).parse(b)
-		if msg.To != "" || msg.Message != "" {
+	eachMessage(gw, body, func(b map[string]any) {
+		if msg := gw.parse(b); msg.To != "" || msg.Message != "" {
 			list = append(list, msg)
 		}
-	}
+	})
 	return incoming(list, project), nil
 }
 
@@ -107,20 +108,37 @@ func incoming(list []SmsMessage, project string) *event.Incoming {
 	return first
 }
 
-// splitMessages: a batch request (Infobip, ClickSend, MessageMedia) carries
-// independent SMS in "messages"; each becomes a body with that one alone.
-func splitMessages(body map[string]any) []map[string]any {
-	messages, _ := body["messages"].([]any)
-	if len(messages) < 2 {
-		return []map[string]any{body}
+// maxBatch is how many messages of one request are stored; ClickSend takes
+// 1000 in a call.
+const maxBatch = 1000
+
+// eachMessage calls fn with a body that holds one message. A batch request
+// (Infobip, ClickSend, MessageMedia, iqsms) carries independent SMS in
+// "messages"; any other body is one message as it is. fn must not keep the
+// body: it is reused for the next message.
+func eachMessage(gw *gateway, body map[string]any, fn func(map[string]any)) {
+	var messages []any
+	if gw.takesBatch() {
+		list, _ := body["messages"].([]any)
+		for _, m := range list {
+			if _, ok := m.(map[string]any); ok {
+				messages = append(messages, m)
+			}
+		}
 	}
-	list := make([]map[string]any, len(messages))
-	for i, m := range messages {
-		one := maps.Clone(body)
+	if len(messages) == 0 {
+		fn(body)
+		return
+	}
+	if len(messages) > maxBatch {
+		slog.Warn("sms: batch too large, the rest is not stored", "messages", len(messages), "stored", maxBatch)
+		messages = messages[:maxBatch]
+	}
+	one := maps.Clone(body)
+	for _, m := range messages {
 		one["messages"] = []any{m}
-		list[i] = one
+		fn(one)
 	}
-	return list
 }
 
 // SmsMessage is the stored payload matching PHP SmsMessage.

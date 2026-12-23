@@ -2,6 +2,7 @@ package sms
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -70,6 +71,12 @@ var providerBodies = []struct {
 	{name: "Clickatell", gateway: "clickatell",
 		body: `{"from":"Shop","to":["+15551234567"],"text":"Code 4821"}`,
 		want: SmsMessage{From: "Shop", To: "+15551234567", Message: "Code 4821"}},
+	{name: "MessageMedia fields without its sender are generic", gateway: "generic",
+		body: `{"destination_number":"+1555","message":"Hi","from":"Shop"}`,
+		want: SmsMessage{From: "Shop", To: "+1555", Message: "Hi"}},
+	{name: "flat MessageMedia", gateway: "messagemedia",
+		body: `{"source_number":"Shop","destination_number":"+1555","content":"Hi"}`,
+		want: SmsMessage{From: "Shop", To: "+1555", Message: "Hi"}},
 	{name: "flat fields still work", gateway: "infobip", auto: "clickatell",
 		body: `{"from":"Shop","to":"+15551234567","text":"Code 4821"}`,
 		want: SmsMessage{From: "Shop", To: "+15551234567", Message: "Code 4821"}},
@@ -137,4 +144,51 @@ func TestHandler_BatchIsOneEventPerMessage(t *testing.T) {
 			t.Errorf("event %d: %+v (project %q), want %+v", i, got, inc.Project, want[i])
 		}
 	}
+}
+
+func TestHandler_Batch(t *testing.T) {
+	count := func(path, body string) int { return 1 + len(handleBody(t, path, body).More) }
+
+	t.Run("detected once: an incomplete message is kept", func(t *testing.T) {
+		if n := count("/sms", `{"messages":[{"to":"+111","body":"One"},{"to":"+222"}]}`); n != 2 {
+			t.Errorf("%d events, want 2", n)
+		}
+	})
+	t.Run("a provider without batches gets one event", func(t *testing.T) {
+		if n := count("/sms/vonage", `{"api_key":"a","api_secret":"b","from":"a","to":"+1","text":"hi","messages":[{},{}]}`); n != 1 {
+			t.Errorf("%d events, want 1", n)
+		}
+	})
+	t.Run("only objects are messages", func(t *testing.T) {
+		if n := count("/sms/clicksend", `{"messages":[1,2,{"to":"+111","body":"One"}]}`); n != 1 {
+			t.Errorf("%d events, want 1", n)
+		}
+	})
+	t.Run("capped", func(t *testing.T) {
+		body := `{"messages":[{}` + strings.Repeat(",{}", 2*maxBatch) + `]}`
+		if n := count("/sms/clicksend", body); n != maxBatch {
+			t.Errorf("%d events, want %d", n, maxBatch)
+		}
+	})
+	t.Run("the body is not copied per message", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`{"messages":[{}` + strings.Repeat(",{}", maxBatch-1) + "]")
+		for i := range 8000 {
+			fmt.Fprintf(&b, `,"k%d":1`, i)
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(b.String()+"}"), &body); err != nil {
+			t.Fatal(err)
+		}
+		gw := findByName("clicksend")
+		res := testing.Benchmark(func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				eachMessage(gw, body, func(map[string]any) {})
+			}
+		})
+		if got := res.AllocedBytesPerOp(); got > 4<<20 {
+			t.Errorf("%d bytes for one request", got)
+		}
+	})
 }
