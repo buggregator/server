@@ -55,6 +55,14 @@ type clientConn struct {
 	io.Writer               // plain or TLS
 	raw       net.Conn      // the TCP connection under it
 	reader    *bufio.Reader // what the client sends (decrypted)
+	once      bool          // the connection ends after one answer
+}
+
+// closesAfter reports whether the client's connection ends after the answer to
+// req: the client asked for it, or the proxy does it.
+func closesAfter(w io.Writer, req *http.Request) bool {
+	c, ok := w.(*clientConn)
+	return req.Close || (ok && c.once)
 }
 
 // reset closes the TCP connection with RST, without a TLS goodbye: the client
@@ -62,6 +70,17 @@ type clientConn struct {
 func (c *clientConn) reset() {
 	if tcp, ok := c.raw.(*net.TCPConn); ok {
 		_ = tcp.SetLinger(0)
+	}
+	_ = c.raw.Close()
+}
+
+// abort ends the connection in the middle of an answer. A missing last chunk or
+// a short Content-Length tells the client that the answer is broken; one that
+// ends with the connection (closeDelimited) looks whole unless it is reset.
+func (c *clientConn) abort(closeDelimited bool) {
+	if closeDelimited {
+		c.reset()
+		return
 	}
 	_ = c.raw.Close()
 }
@@ -171,7 +190,7 @@ func ruleResponse(req *http.Request, d *Decision) *http.Response {
 
 // respond answers the client from the rule and records the exchange.
 func (s *proxyServer) respond(ctx context.Context, w io.Writer, req *http.Request, captured *capturedRequest, exchange Exchange, eventUUID string, d *Decision, start time.Time) (keepAlive bool) {
-	clientClose := req.Close
+	clientClose := closesAfter(w, req)
 	// The rest of the body must be read before the next request.
 	if req.Body != nil {
 		_, _ = io.Copy(io.Discard, req.Body)
