@@ -492,6 +492,37 @@ func TestProxy_CallsMetByARule(t *testing.T) {
 	}
 }
 
+// A request without a required field, sent to a provider's own host, is a call
+// the provider refuses: it is recorded, and its key is masked.
+func TestProxy_RefusedCallAtAProvider(t *testing.T) {
+	const key = "sk-ant-abcdefghijklmnopqrstuvwxyz"
+	for host, recorded := range map[string]bool{"api.anthropic.com": true, "app.test": false} {
+		t.Run(host, func(t *testing.T) {
+			m, db := newModule(t)
+			client, d := startProxy(t, m, func(p *proxy.Module) {
+				p.SetInterceptor(interceptFunc(func() *proxy.Decision {
+					return &proxy.Decision{Action: proxy.ActionRespond, Status: 400, Body: []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: Field required"}}`)}
+				}))
+			})
+			req, _ := http.NewRequest("POST", "http://"+host+"/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"Hi"}]}`))
+			req.Header.Set("X-Api-Key", key)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if masked := !strings.Contains(string(d.next(t).Payload), key); masked != recorded {
+				t.Errorf("key masked: %v, want %v", masked, recorded)
+			}
+			if recorded {
+				if c := onlyCall(t, db); c.Error != "max_tokens: Field required" || c.StatusCode != 400 {
+					t.Errorf("error %q, status %d", c.Error, c.StatusCode)
+				}
+			}
+		})
+	}
+}
+
 func TestDetectAndProvider(t *testing.T) {
 	tests := []struct{ url, api, provider string }{
 		{"https://api.openai.com:443/v1/chat/completions", "chat", "openai"},
