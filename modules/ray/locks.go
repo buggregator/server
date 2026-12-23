@@ -90,10 +90,8 @@ func (l *locks) release(name string, stop bool) (uuid, state string, changed boo
 func lockNames(body []byte) []string {
 	var req struct {
 		Payloads []struct {
-			Type    string `json:"type"`
-			Content struct {
-				Name string `json:"name"`
-			} `json:"content"`
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"` // [] for hide(), separator()…
 		} `json:"payloads"`
 	}
 	if json.Unmarshal(body, &req) != nil {
@@ -101,8 +99,11 @@ func lockNames(body []byte) []string {
 	}
 	var names []string
 	for _, p := range req.Payloads {
-		if p.Type == "create_lock" && p.Content.Name != "" {
-			names = append(names, p.Content.Name)
+		if p.Type != "create_lock" {
+			continue
+		}
+		if name, _ := event.Object(p.Content)["name"].(string); name != "" {
+			names = append(names, name)
 		}
 	}
 	return names

@@ -32,11 +32,7 @@ type sentryCheckIn struct {
 		MaxRuntime    *float64 `json:"max_runtime"`
 		Timezone      *string  `json:"timezone"`
 	} `json:"monitor_config"`
-	Contexts struct {
-		Trace struct {
-			TraceID string `json:"trace_id"`
-		} `json:"trace"`
-	} `json:"contexts"`
+	Contexts Contexts `json:"contexts"`
 }
 
 func (s sentryCheckIn) checkIn(project, envEnvironment string) cronCheckIn {
@@ -46,9 +42,11 @@ func (s sentryCheckIn) checkIn(project, envEnvironment string) cronCheckIn {
 		CheckInID:   strings.ReplaceAll(s.CheckInID, "-", ""),
 		Status:      s.Status,
 		Environment: s.Environment,
-		TraceID:     s.Contexts.Trace.TraceID,
 		Source:      cronSourceSentry,
 		Duration:    s.Duration,
+	}
+	if s.Contexts.Trace != nil {
+		c.TraceID = s.Contexts.Trace.TraceID
 	}
 	if c.Environment == "" {
 		c.Environment = envEnvironment

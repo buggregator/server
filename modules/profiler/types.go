@@ -1,5 +1,7 @@
 package profiler
 
+import "github.com/buggregator/server/v2/internal/phpjson"
+
 // Metrics holds XHProf metric values.
 type Metrics struct {
 	WallTime int64 `json:"wt"`
@@ -38,11 +40,12 @@ type Edge struct {
 	Parent   *string     `json:"parent"`
 }
 
-// IncomingProfile is the raw XHProf payload.
+// IncomingProfile is the raw XHProf payload. PHP sends an empty profile or no
+// tags as [], and tags without names (["prod"]) as a list.
 type IncomingProfile struct {
-	Profile  map[string]Metrics `json:"profile"`
+	Profile  phpjson.Map[Metrics] `json:"profile"`
 	AppName  string             `json:"app_name"`
 	Hostname string             `json:"hostname"`
 	Date     int64              `json:"date"`
-	Tags     map[string]any     `json:"tags,omitempty"`
+	Tags     phpjson.Map[any] `json:"tags,omitempty"`
 }

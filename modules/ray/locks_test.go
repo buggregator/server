@@ -150,6 +150,7 @@ func TestLockNames(t *testing.T) {
 		{"pause", pauseBody, []string{lockName}},
 		{"other payload", `{"uuid":"x","payloads":[{"type":"log","content":{"values":["a"]}}]}`, nil},
 		{"no name", `{"uuid":"x","payloads":[{"type":"create_lock","content":{}}]}`, nil},
+		{"pause next to an empty content", `{"uuid":"x","payloads":[{"type":"separator","content":[]},{"type":"create_lock","content":{"name":"a"}}]}`, []string{"a"}},
 		{"not json", `nope`, nil},
 	}
 	for _, tt := range tests {
