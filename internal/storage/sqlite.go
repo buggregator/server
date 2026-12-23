@@ -37,9 +37,7 @@ func Open(dsn string) (*sql.DB, error) {
 // with SQLITE_BUSY instead of waiting. Both that and _txlock=immediate are
 // added when absent.
 func OpenPooled(dsn string, maxOpen int) (*sql.DB, error) {
-	if dsn == ":memory:" {
-		dsn = "file::memory:?cache=shared&_pragma=journal_mode(WAL)"
-	}
+	dsn = ownMemoryDSN(dsn)
 	if maxOpen < 1 {
 		maxOpen = 1
 	}
