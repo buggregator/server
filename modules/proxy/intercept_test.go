@@ -181,14 +181,16 @@ func TestProxyRules_Reset(t *testing.T) {
 }
 
 func TestProxyRules_TimeoutHoldsUntilTheClientLeaves(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	client, upstream, _, spy := startProxy(t, interceptFunc(func(*http.Request, []byte) *Decision {
+		// From here, not from the start: the handshake takes its own time.
+		time.AfterFunc(300*time.Millisecond, cancel)
 		return &Decision{Action: ActionTimeout}
 	}))
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", upstream, nil)
-	if _, err := client.Do(req); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the client's own timeout", err)
+	if _, err := client.Do(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the client's own cancel", err)
 	}
 	if p := spy.payload(t, 0); p["error"] == nil {
 		t.Fatalf("stored %v", p)

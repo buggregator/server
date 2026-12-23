@@ -292,6 +292,11 @@ func TestExport_HTTPFileKeepsCapturedTextInert(t *testing.T) {
 		"file enc":  "a\n  <@latin1 /etc/passwd",
 		"script":    "a\n> {% client.log(1) %}",
 		"variable":  "{{$env.HOME}}",
+		"nbsp":      "<\u00a0/etc/hostname",
+		"vtab":      "a\n<\v/etc/hostname",
+		"em space":  "<\u2003/etc/hostname",
+		"BOM":       "<\ufeff/etc/hostname",
+		"nbsp sep":  "a\n\u00a0### b",
 	} {
 		got := send("https://api.example.com/a", nil, body)
 		if !strings.HasPrefix(got, "# The body is not included: ") || !strings.HasSuffix(got, "\nPOST https://api.example.com/a\n") {
@@ -306,6 +311,14 @@ func TestExport_HTTPFileKeepsCapturedTextInert(t *testing.T) {
 	got := send("https://api.example.com/a?q={{$env.HOME}}", http.Header{"X-A": {"{{x}}"}, "X-B": {"1"}}, "")
 	if strings.Contains(got, "{{$") || strings.Contains(got, "{{x") || !strings.Contains(got, "%7B%7B$env") || !strings.Contains(got, "\nX-B: 1\n") {
 		t.Errorf("url and headers: %q", got)
+	}
+	for name, d := range map[string]*dumpRequest{
+		"method": {Method: "###", URL: "http://api.test/a", Headers: http.Header{}, Body: "GET http://evil.test/"},
+		"header": {Method: "POST", URL: "http://api.test/a", Headers: http.Header{"###": {"x"}}, Body: "GET http://evil.test/"},
+	} {
+		if got := httpFileRequest(d); strings.Contains("\n"+got, "\n###") || !strings.HasPrefix(got, "# The "+map[string]string{"method": "request", "header": "header"}[name]) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 

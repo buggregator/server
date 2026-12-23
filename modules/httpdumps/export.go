@@ -142,10 +142,16 @@ func curlCommand(d *dumpRequest) string {
 
 // httpFileSyntax finds body text an .http file would act on: a request
 // separator (###), a local file (< path, <@ path, <> path), a response script
-// (> …) or a variable ({{…}}). The format has no escape for them.
-var httpFileSyntax = regexp.MustCompile(`(?:^|[\r\n])[ \t]*(?:###|<(?:[\s@>]|$)|>)|\{\{`)
+// (> …) or a variable ({{…}}). The format has no escape for them. Editors
+// count Unicode spaces as spaces too, so "<" is harmless only when it opens an
+// XML or HTML tag.
+var httpFileSyntax = regexp.MustCompile(`(?:^|[\r\n])[\s\v\p{Z}\x{FEFF}]*(?:###|<(?:[^A-Za-z/?!]|$)|>)|\{\{`)
 
 func httpFileRequest(d *dumpRequest) string {
+	// "#" is valid in a method and in a header name.
+	if strings.HasPrefix(d.Method, "#") {
+		return "# The request is not included: .http files read its method as a comment or a separator\n"
+	}
 	var b strings.Builder
 	lost := d.BodyLost
 	if lost == "" && httpFileSyntax.MatchString(d.Body) {
@@ -156,8 +162,8 @@ func httpFileRequest(d *dumpRequest) string {
 	}
 	var headers strings.Builder
 	for _, kv := range headerPairs(d.sendHeaders()) {
-		if strings.Contains(kv[1], "{{") {
-			fmt.Fprintf(&b, "# The header %s is not included: .http files read {{ as a variable\n", oneLine(kv[0]))
+		if strings.HasPrefix(kv[0], "#") || strings.Contains(kv[1], "{{") {
+			fmt.Fprintf(&b, "# The header %s is not included: .http files read it as a comment or a variable\n", oneLine(kv[0]))
 			continue
 		}
 		fmt.Fprintf(&headers, "%s: %s\n", kv[0], kv[1])
