@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -83,6 +84,16 @@ type Config struct {
 	// no forwarding. Cloud metadata and link-local addresses are refused in
 	// every mode.
 	MocksProxyTo string `yaml:"mocks_proxy_to"`
+	// ProxyRules are read-only rules of the HTTP proxy: answers, pauses and
+	// broken connections for requests that go through it.
+	ProxyRules []ProxyRuleDef `yaml:"proxy_rules"`
+	// ProxyCADir keeps the HTTP proxy's CA between runs. Empty: next to the
+	// database file, else in the user's config directory; "memory": a new CA
+	// on every start.
+	ProxyCADir string `yaml:"proxy_ca_dir"`
+	// HTTPReplay: where a captured request may be sent again to: "any"
+	// (default), "public" or "off", as for MocksProxyTo.
+	HTTPReplay string `yaml:"http_replay"`
 	// UpdateCheck asks GitHub for the latest release so the UI can say a new
 	// version is out.
 	UpdateCheck UpdateCheckConfig `yaml:"update_check"`
@@ -183,6 +194,24 @@ type MockDef struct {
 	Conditions []MockConditionDef `yaml:"conditions"`
 	// ProxyTo forwards the request to this API instead of answering (#530).
 	ProxyTo string `yaml:"proxy_to"`
+}
+
+// ProxyRuleDef is one HTTP proxy rule of buggregator.yaml.
+type ProxyRuleDef struct {
+	Name        string             `yaml:"name"`
+	Host        string             `yaml:"host"`   // api.stripe.com, *.stripe.com; empty = every host
+	Method      string             `yaml:"method"` // GET, POST, … or ANY (default)
+	Path        string             `yaml:"path"`   // default /*
+	Conditions  []MockConditionDef `yaml:"conditions"`
+	Action      string             `yaml:"action"` // respond (default), pass, reset or timeout
+	Status      int                `yaml:"status"` // default 200
+	Headers     map[string]string  `yaml:"headers"`
+	Body        string             `yaml:"body"`
+	Template    bool               `yaml:"template"`
+	Seed        int64              `yaml:"seed"`
+	Delay       string             `yaml:"delay"`       // e.g. "2s", at most 60s
+	Jitter      string             `yaml:"jitter"`      // plus a random wait up to this
+	Probability *int               `yaml:"probability"` // percent, default 100
 }
 
 // SMTPMockDef is one SMTP mock rule of buggregator.yaml:
@@ -561,6 +590,8 @@ func LoadConfig() Config {
 	flag.StringVar(&cfg.OTLP.HTTPAddr, "otlp-http-addr", "", "OpenTelemetry OTLP/HTTP listen address (default :4318), off = none")
 	flag.StringVar(&cfg.MocksOpenAPIFetch, "mocks-openapi-fetch", "", "Import OpenAPI specs by URL from: any (default), public, off")
 	flag.StringVar(&cfg.MocksProxyTo, "mocks-proxy-to", "", "Mock rules with proxy_to may forward to: any (default), public, off")
+	flag.StringVar(&cfg.HTTPReplay, "http-replay", "", "Captured HTTP requests may be sent again to: any (default), public, off")
+	flag.StringVar(&cfg.ProxyCADir, "proxy-ca-dir", "", "Directory of the HTTP proxy's CA (memory = a new CA on every start)")
 	flag.Parse()
 
 	fileCfg := loadConfigFile(configFile)
@@ -712,6 +743,9 @@ func LoadConfig() Config {
 	cfg.MocksOpenAPI = fileCfg.MocksOpenAPI
 	cfg.MocksOpenAPIFetch = netMode("mocks_openapi_fetch", coalesce(cfg.MocksOpenAPIFetch, os.Getenv("MOCKS_OPENAPI_FETCH"), fileCfg.MocksOpenAPIFetch, "any"))
 	cfg.MocksProxyTo = netMode("mocks_proxy_to", coalesce(cfg.MocksProxyTo, os.Getenv("MOCKS_PROXY_TO"), fileCfg.MocksProxyTo, "any"))
+	cfg.ProxyRules = fileCfg.ProxyRules
+	cfg.HTTPReplay = netMode("http_replay", coalesce(cfg.HTTPReplay, os.Getenv("HTTP_REPLAY"), fileCfg.HTTPReplay, "any"))
+	cfg.ProxyCADir = proxyCADir(coalesce(cfg.ProxyCADir, os.Getenv("PROXY_CA_DIR"), fileCfg.ProxyCADir), cfg.Database.DSN)
 
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
@@ -792,6 +826,27 @@ func netMode(option, v string) string {
 		slog.Warn(option+" must be any, public or off; using public", "value", v)
 		return "public"
 	}
+}
+
+// proxyCADir picks where the HTTP proxy keeps its CA; "" = memory only.
+// A database file means the user keeps that directory (a Docker volume, say),
+// so the CA goes next to it.
+func proxyCADir(option, dsn string) string {
+	switch {
+	case strings.EqualFold(option, "memory"):
+		return ""
+	case option != "":
+		return option
+	}
+	file, _, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
+	if file != "" && !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
+		return filepath.Join(filepath.Dir(file), "proxy-ca")
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "buggregator", "proxy-ca")
 }
 
 // parseIdleTimeout reads xdebug.idle_timeout: a Go duration ("10m", "90s");
