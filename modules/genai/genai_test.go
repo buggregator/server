@@ -351,6 +351,8 @@ func TestProxy_Errors(t *testing.T) {
 		{"gemini error in a list", "/v1beta/models/g:streamGenerateContent", `{"contents":[]}`, "application/json",
 			`[{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}]`, "Quota exceeded", 429},
 		{"html error", "/v1/chat/completions", `{"model":"m","messages":[]}`, "text/html", `<h1>Bad gateway</h1>`, "<h1>Bad gateway</h1>", 502},
+		{"empty body", "/v1/chat/completions", `{"model":"m","messages":[]}`, "application/json", "", "Bad Gateway", 502},
+		{"empty body, status without a name", "/v1/chat/completions", `{"model":"m","messages":[]}`, "application/json", "", "HTTP 529", 529},
 		{"error inside a stream", "/v1/messages", `{"model":"m","max_tokens":1,"messages":[]}`, "text/event-stream",
 			"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", "Overloaded", 200},
 		{"cut stream", "/v1/chat/completions", `{"model":"m","messages":[]}`, "text/event-stream",

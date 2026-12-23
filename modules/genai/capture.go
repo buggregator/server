@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -234,7 +235,8 @@ func (e *exchange) readAnswer(chunks []chunk, cut bool) bool {
 			c.Error = preview(string(raw))
 		}
 		if c.Error == "" {
-			c.Error = http.StatusText(c.StatusCode)
+			// 529 has no text in Go; an empty error would pass for success.
+			c.Error = first(http.StatusText(c.StatusCode), "HTTP "+strconv.Itoa(c.StatusCode))
 		}
 		return true
 	}
