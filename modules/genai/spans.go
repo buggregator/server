@@ -106,11 +106,13 @@ func spanCall(s *sentry.ObservedSpan) *Call {
 		Project: s.Project, Service: s.Service, StartedAt: s.Start,
 		ConversationID: a.text("gen_ai.conversation.id"),
 		ResponseID:     a.text("gen_ai.response.id"),
-		Host:           a.text("server.address"),
 		RequestModel:   a.text("gen_ai.request.model"),
 		Model:          a.text("gen_ai.response.model"),
 		Stream:         boolean(a.get("gen_ai.request.stream", "gen_ai.response.streaming", "gen_ai.is_streaming", "llm.is_streaming")),
-		serviceTier:    a.text("gen_ai.response.service_tier", "openai.response.service_tier", "gen_ai.openai.response.service_tier"),
+		serviceTier:    a.text("gen_ai.response.service_tier", "openai.response.service_tier", "gen_ai.openai.response.service_tier", "anthropic.response.service_tier"),
+	}
+	if a.get("otel.kind") != nil { // Sentry SDKs put the app's own machine here
+		c.Host = a.text("server.address")
 	}
 	c.Provider = strings.ToLower(a.text("gen_ai.provider.name", "gen_ai.system"))
 	if short, ok := spanProviders[c.Provider]; ok {
@@ -133,6 +135,7 @@ func spanCall(s *sentry.ObservedSpan) *Call {
 	c.CacheWrite = count(a.get("gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.cache_creation.input_tokens",
 		"gen_ai.usage.cache_creation_input_tokens", "gen_ai.usage.input_tokens.cache_write"))
 	c.Reasoning = count(a.get("gen_ai.usage.reasoning.output_tokens", "gen_ai.usage.output_tokens.reasoning"))
+	c.cacheWrite1h = val(count(a.get("anthropic.usage.cache_creation.ephemeral_1h_input_tokens")))
 	// Some SDKs still report Anthropic's own input count, without the cache.
 	if cache := val(c.Cached) + val(c.CacheWrite); c.Input != nil && *c.Input < cache {
 		c.Input = sum(c.Input, c.Cached, c.CacheWrite)
@@ -141,7 +144,7 @@ func spanCall(s *sentry.ObservedSpan) *Call {
 		c.CostUSD = &usd
 	}
 
-	switch r := a.value("gen_ai.response.finish_reasons", "gen_ai.response.finish_reason").(type) {
+	switch r := a.value("gen_ai.response.finish_reasons", "gen_ai.response.finish_reason", "anthropic.message.stop_reason").(type) {
 	case string:
 		c.FinishReason = r
 	case []any:
@@ -244,6 +247,10 @@ func sentryOutput(a attributes) []Message {
 	switch t := a.content("gen_ai.response.text").(type) {
 	case string:
 		m.Parts = append(m.Parts, Part{Type: PartText, Content: t})
+	case object: // the Python SDK sends OpenAI's message, its nulls as "None"
+		if t["content"] != "None" {
+			m.Parts = spanMessages([]any{t}, m.Role)[0].Parts
+		}
 	case []any:
 		for _, e := range t {
 			m.Parts = append(m.Parts, Part{Type: PartText, Content: first(str(e), str(obj(e)["text"]), str(obj(e)["content"]))})

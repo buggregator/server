@@ -15,6 +15,7 @@
 - **Profiles** from XHProf — call graph, flame chart, top functions
 - **HTTP**: catch any request, proxy outgoing calls, or answer with a **mock server** (rules or an OpenAPI spec)
 - **Xdebug in the browser**: pause, step, read variables — with or without an IDE
+- **LLM calls** to OpenAI, Anthropic, Gemini and Ollama: prompts, answers, tool calls, tokens, estimated cost
 - **AI agents** read all of it over MCP
 
 Mail, HTTP dumps, the proxy, mocks and MCP work with any language. Sentry errors, traces and logs are tested with the official SDKs for PHP, JavaScript (browser and Node.js), Python and Go.
@@ -138,6 +139,7 @@ More setups (Spiral, WordPress, Magento, Docker Compose, Kubernetes): [Getting s
 And around it:
 
 - **Mock server.** Requests to `/mock/...` get the response of the first matching rule: method + path → status, headers, body, delay. Rules from the UI, the API, `buggregator.yaml`, Go templates for dynamic bodies, or one rule per operation from an OpenAPI 3.x spec. [Docs](https://docs.buggregator.dev/config/mock-server.html)
+- **LLM inspector.** Point your app at the HTTP proxy, or send `gen_ai` spans from a Sentry or OpenTelemetry SDK. Each model call is kept with its whole conversation, tool calls, tokens, time to first token and an estimated price. Nothing leaves your machine, and API keys are masked in the stored requests.
 - **Email testing API.** `GET /api/smtp/messages/wait` holds the request until the email your test expects arrives; `/links` and `/codes` pull the confirmation link or the one-time code out of it. [Docs](https://docs.buggregator.dev/config/smtp.html)
 - **Xdebug without an IDE (off by default).** Buggregator sits between Xdebug and your IDE. With no IDE attached, a script pauses at `xdebug_break()` or a saved breakpoint, and you continue or step from the browser. [Docs](https://docs.buggregator.dev/config/xdebug.html)
 - **Projects.** One instance for several apps: each event goes to the project named in its DSN, header or SMTP username. [Docs](https://docs.buggregator.dev/config/projects.html)
@@ -145,14 +147,14 @@ And around it:
 
 ## For AI agents (MCP)
 
-Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, find the slow calls in an Xdebug trace, and create mock rules. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
+Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, find the slow calls in an Xdebug trace, see what an LLM agent sent and what it cost, and create mock rules. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
 
 ```bash
 MCP_ENABLED=true buggregator
 claude mcp add buggregator -- buggregator mcp
 ```
 
-23 tools by default; 35 with the Xdebug proxy, 36 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
+26 tools by default; 38 with the Xdebug proxy, 39 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
 
 ## Configuration
 

@@ -53,6 +53,8 @@ tags:
 - name: Metrics
 - name: Traces
   description: Traces from Sentry and OpenTelemetry under a neutral address
+- name: GenAI
+  description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs
   description: One log stream - Monolog, Sentry and OpenTelemetry
 - name: Sentry
@@ -787,6 +789,274 @@ paths:
                     $ref: '#/components/schemas/ListMeta'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/genai/calls:
+    get:
+      tags:
+      - GenAI
+      operationId: listGenAICalls
+      summary: List calls to language models, newest first.
+      description: >-
+        Calls seen by the HTTP proxy (OpenAI Chat Completions and Responses and compatible servers, Anthropic Messages,
+        Gemini, Ollama) or sent as `gen_ai.*` spans by Sentry and OpenTelemetry SDKs. A call seen by both is one row.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key. Calls through the HTTP proxy are in `default` unless a span gave them a project.
+        schema:
+          type: string
+      - name: provider
+        in: query
+        description: "`openai`, `anthropic`, `gemini`, `ollama`, `azure`, `openai-compatible`, ..."
+        schema:
+          type: string
+      - name: model
+        in: query
+        description: Exact model name, the requested one or the one that answered.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: "`proxy` (seen by the HTTP proxy, also when a span was joined to it) or `span`."
+        schema:
+          type: string
+          enum:
+          - proxy
+          - span
+      - name: service
+        in: query
+        description: Only calls of this service (known from spans).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only calls of this trace.
+        schema:
+          type: string
+      - name: conversation_id
+        in: query
+        description: Only calls of this conversation (`gen_ai.conversation.id`).
+        schema:
+          type: string
+      - name: event_uuid
+        in: query
+        description: The call of this HTTP dump.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: Only calls whose conversation or error contains this text, any case for ASCII letters.
+        schema:
+          type: string
+      - name: has_error
+        in: query
+        description: "`true`: only failed calls, `false`: only the others."
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: has_tool_calls
+        in: query
+        description: "`true`: only answers with tool calls, `false`: only the others."
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: from
+        in: query
+        description: Lower bound on the start time. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper bound on the start time, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      - name: page
+        in: query
+        description: Page number, starting at 1.
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: limit
+        in: query
+        description: Page size. More than 500 is 500.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 50
+      responses:
+        '200':
+          description: A page of calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenAICallList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags:
+      - GenAI
+      operationId: deleteGenAICalls
+      summary: Delete the stored calls. The HTTP dumps and traces they came from stay.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Only this project's calls.
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/genai/calls/{id}:
+    get:
+      tags:
+      - GenAI
+      operationId: getGenAICall
+      summary: Get one call with its conversation.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The call's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenAICallDetail'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/genai/stats:
+    get:
+      tags:
+      - GenAI
+      operationId: genAIStats
+      summary: Totals of the calls, overall and by model.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key. Calls through the HTTP proxy are in `default` unless a span gave them a project.
+        schema:
+          type: string
+      - name: provider
+        in: query
+        description: "`openai`, `anthropic`, `gemini`, `ollama`, `azure`, `openai-compatible`, ..."
+        schema:
+          type: string
+      - name: model
+        in: query
+        description: Exact model name, the requested one or the one that answered.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: "`proxy` (seen by the HTTP proxy, also when a span was joined to it) or `span`."
+        schema:
+          type: string
+          enum:
+          - proxy
+          - span
+      - name: service
+        in: query
+        description: Only calls of this service (known from spans).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only calls of this trace.
+        schema:
+          type: string
+      - name: conversation_id
+        in: query
+        description: Only calls of this conversation (`gen_ai.conversation.id`).
+        schema:
+          type: string
+      - name: event_uuid
+        in: query
+        description: The call of this HTTP dump.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: Only calls whose conversation or error contains this text, any case for ASCII letters.
+        schema:
+          type: string
+      - name: has_error
+        in: query
+        description: "`true`: only failed calls, `false`: only the others."
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: has_tool_calls
+        in: query
+        description: "`true`: only answers with tool calls, `false`: only the others."
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: from
+        in: query
+        description: Lower bound on the start time. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper bound on the start time, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: Period back from now, like `15m`, `24h`, `7d`. Used only when `from` and `to` are both absent.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenAIStats'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
   /api/http-dump/attachments/{eventUuid}/preview/{uuid}:
@@ -6382,6 +6652,257 @@ components:
                 type: string
                 description: The event id (empty for envelopes without one)
   schemas:
+    GenAICall:
+      type: object
+      properties:
+        id:
+          type: string
+        source:
+          type: string
+          description: "`proxy` or `span`."
+        event_uuid:
+          type: string
+          description: The HTTP dump of a proxied call, else empty.
+        trace_id:
+          type: string
+        span_id:
+          type: string
+        conversation_id:
+          type: string
+        response_id:
+          type: string
+          description: The provider's id of the answer; joins a span with its proxied call.
+        project:
+          type: string
+        service:
+          type: string
+        provider:
+          type: string
+        api:
+          type: string
+          description: "`chat`, `responses`, `messages`, `generate_content`, `ollama`; of a span, its operation name."
+        host:
+          type: string
+        model:
+          type: string
+          description: The model that answered, else the requested one.
+        request_model:
+          type: string
+        stream:
+          type: boolean
+        status_code:
+          type: integer
+          description: HTTP status, 0 when there was no answer or it is not known.
+        error:
+          type: string
+          description: Empty when the call did not fail.
+        finish_reason:
+          type: string
+        input_tokens:
+          type:
+          - integer
+          - 'null'
+          description: Cached and cache write tokens included. Null when not reported.
+        output_tokens:
+          type:
+          - integer
+          - 'null'
+          description: Reasoning tokens included.
+        cached_tokens:
+          type:
+          - integer
+          - 'null'
+          description: Input tokens read from the cache.
+        cache_write_tokens:
+          type:
+          - integer
+          - 'null'
+          description: Input tokens written to the cache.
+        reasoning_tokens:
+          type:
+          - integer
+          - 'null'
+          description: Output tokens spent on reasoning.
+        cost_usd:
+          type:
+          - number
+          - 'null'
+          description: Estimate from the price list. Null when the price or the token counts are not known.
+        started_at:
+          type: string
+          format: date-time
+        duration_ms:
+          type: integer
+        ttft_ms:
+          type:
+          - integer
+          - 'null'
+          description: Time to the first output of a streamed answer.
+        tool_calls:
+          type: integer
+          description: Tool calls in the answer.
+        prompt:
+          type: string
+          description: Start of the last user message.
+        answer:
+          type: string
+          description: Start of the answer's text.
+    GenAICallList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/GenAICall'
+        meta:
+          type: object
+          properties:
+            total:
+              type: integer
+            page:
+              type: integer
+            limit:
+              type: integer
+    GenAICallDetail:
+      allOf:
+      - $ref: '#/components/schemas/GenAICall'
+      - type: object
+        properties:
+          messages:
+            type: array
+            description: What was sent, the system prompt first.
+            items:
+              $ref: '#/components/schemas/GenAIMessage'
+          output:
+            type: array
+            items:
+              $ref: '#/components/schemas/GenAIMessage'
+          tools:
+            type: array
+            description: The tools the model could call.
+            items:
+              type: object
+              properties:
+                type:
+                  type: string
+                name:
+                  type: string
+                description:
+                  type: string
+                parameters:
+                  description: JSON Schema of the arguments.
+          params:
+            type: object
+            description: The request's other settings, like temperature.
+            additionalProperties: true
+          omitted_messages:
+            type: integer
+            description: Messages left out of a very long conversation, after the system prompt.
+          truncated:
+            type: boolean
+            description: The exchange was larger than what is captured.
+    GenAIMessage:
+      type: object
+      description: A message in the format of the OpenTelemetry GenAI conventions.
+      properties:
+        role:
+          type: string
+          description: "`system`, `user`, `assistant` or `tool`."
+        finish_reason:
+          type: string
+        parts:
+          type: array
+          items:
+            type: object
+            required:
+            - type
+            properties:
+              type:
+                type: string
+                description: "`text`, `reasoning`, `tool_call`, `tool_call_response`, `blob`, `uri`, `file`, or a provider's own type."
+              content:
+                type: string
+                description: Text of `text` and `reasoning`.
+              id:
+                type: string
+                description: Id of the tool call.
+              name:
+                type: string
+                description: Name of the tool.
+              arguments:
+                description: Arguments of a `tool_call`, any JSON.
+              response:
+                description: Result in a `tool_call_response`, any JSON.
+              modality:
+                type: string
+                description: "`image`, `audio`, `video` or `document`."
+              mime_type:
+                type: string
+              uri:
+                type: string
+              file_id:
+                type: string
+              size:
+                type: integer
+                description: Bytes of a `blob`; the bytes themselves are not kept.
+              truncated:
+                type: boolean
+    GenAIPercentiles:
+      type: object
+      description: Milliseconds, null without measurements.
+      properties:
+        p50:
+          type:
+          - integer
+          - 'null'
+        p95:
+          type:
+          - integer
+          - 'null'
+    GenAITotals:
+      type: object
+      properties:
+        calls:
+          type: integer
+        errors:
+          type: integer
+        tool_calls:
+          type: integer
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        cached_tokens:
+          type: integer
+        cost_usd:
+          type: number
+        unpriced_calls:
+          type: integer
+          description: Calls that are not in `cost_usd`, because their cost is not known.
+        ttft_ms:
+          $ref: '#/components/schemas/GenAIPercentiles'
+        duration_ms:
+          $ref: '#/components/schemas/GenAIPercentiles'
+    GenAIStats:
+      type: object
+      properties:
+        total:
+          $ref: '#/components/schemas/GenAITotals'
+        models:
+          type: array
+          description: By model, the most expensive first.
+          items:
+            allOf:
+            - $ref: '#/components/schemas/GenAITotals'
+            - type: object
+              properties:
+                provider:
+                  type: string
+                model:
+                  type: string
     ExplainText:
       type: object
       properties:

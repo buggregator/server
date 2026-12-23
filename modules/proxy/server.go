@@ -113,7 +113,19 @@ func (s *proxyServer) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// handleConnect handles HTTPS CONNECT tunneling with MITM.
+// tlsHandshake is the first byte of a TLS connection.
+const tlsHandshake = 0x16
+
+// peekedConn is a connection whose first bytes were read into r.
+type peekedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c peekedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// handleConnect handles CONNECT tunneling: HTTPS with MITM, and plain HTTP,
+// which some clients (Node's fetch) tunnel too.
 func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectReq *http.Request) {
 	host := connectReq.Host
 	if !strings.Contains(host, ":") {
@@ -126,6 +138,16 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 		return
 	}
 
+	tunnel := bufio.NewReader(conn)
+	head, err := tunnel.Peek(1)
+	if err != nil {
+		return
+	}
+	if head[0] != tlsHandshake {
+		s.serveTunnel(ctx, conn, tunnel, host, "http")
+		return
+	}
+
 	// Get or create a TLS certificate for this host.
 	cert, err := s.certForHost(hostname)
 	if err != nil {
@@ -134,7 +156,7 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	}
 
 	// TLS handshake with the client.
-	tlsConn := tls.Server(conn, &tls.Config{
+	tlsConn := tls.Server(peekedConn{conn, tunnel}, &tls.Config{
 		Certificates: []tls.Certificate{*cert},
 	})
 	if err := tlsConn.Handshake(); err != nil {
@@ -143,20 +165,23 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	}
 	defer tlsConn.Close()
 
-	clientReader := bufio.NewReader(tlsConn)
+	s.serveTunnel(ctx, tlsConn, bufio.NewReader(tlsConn), host, "https")
+}
 
-	// Handle multiple requests over the same connection (HTTP/1.1 keep-alive).
+// serveTunnel handles the requests of a tunnel to host, one after another
+// (HTTP/1.1 keep-alive).
+func (s *proxyServer) serveTunnel(ctx context.Context, w io.Writer, clientReader *bufio.Reader, host, scheme string) {
 	for {
 		req, err := http.ReadRequest(clientReader)
 		if err != nil {
 			return
 		}
 
-		req.URL.Scheme = "https"
+		req.URL.Scheme = scheme
 		req.URL.Host = host
 		req.RequestURI = ""
 
-		if !s.proxyAndRecord(ctx, tlsConn, req, "https") {
+		if !s.proxyAndRecord(ctx, w, req, scheme) {
 			return
 		}
 	}

@@ -374,6 +374,110 @@ func TestJoin_RepeatedResponseID(t *testing.T) {
 	}
 }
 
+// An SDK with tracing of its own under an instrumentation: two spans, one call.
+func TestJoin_TwoSpansOfOneCall(t *testing.T) {
+	outer := func() *Call {
+		c := testCall("outer", SourceSpan, start)
+		c.Detail.Output = []Message{{Role: "assistant", Parts: []Part{{Type: PartText, Content: "Rain."}}}}
+		return c
+	}
+	inner := func() *Call {
+		c := testCall("inner", SourceSpan, start.Add(time.Millisecond))
+		c.Host, c.StatusCode, c.TTFTMs, c.DurationMs, c.Detail = "api.anthropic.com", 200, ptr(5), 98, Detail{}
+		return c
+	}
+	proxied := func() *Call { return testCall("proxy-id", SourceProxy, start.Add(2*time.Millisecond)) }
+	for name, calls := range map[string][]*Call{
+		"outer first":       {outer(), inner(), outer(), inner()},
+		"inner first":       {inner(), outer(), inner(), outer()},
+		"the proxy first":   {proxied(), inner(), outer(), inner()},
+		"the proxy between": {inner(), proxied(), outer()},
+		"the proxy last":    {inner(), outer(), proxied()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, db := newModule(t)
+			record(t, m, calls...)
+			c := onlyCall(t, db)
+			if c.Answer != "Rain." || c.Host != "api.anthropic.com" || c.StatusCode != 200 || num(c.TTFTMs) != "5" || c.Prompt == "" || val(c.Input) != 7 {
+				t.Errorf("%+v", c.Call)
+			}
+			if want := strings.Contains(name, "proxy"); (c.EventUUID != "") != want {
+				t.Errorf("event_uuid %q", c.EventUUID)
+			}
+		})
+	}
+	// The same id one after another, or in another trace, is another call.
+	m, db := newModule(t)
+	other := testCall("s3", SourceSpan, start)
+	other.TraceID = "t2"
+	record(t, m, testCall("s1", SourceSpan, start), testCall("s2", SourceSpan, start.Add(100*time.Millisecond)), other)
+	if n := rowCount(t, db); n != 3 {
+		t.Errorf("%d rows, want 3", n)
+	}
+}
+
+// Sentry's OpenAI spans of Python carry no id of the answer.
+func TestJoin_WithoutResponseID(t *testing.T) {
+	span := func(id string, at time.Duration, prompt string) *Call {
+		c := testCall(id, SourceSpan, start.Add(at))
+		c.ResponseID, c.RequestModel = "", "gpt-4o"
+		c.Detail.Messages[0].Parts[0].Content = prompt
+		return c
+	}
+	proxied := func(id string, at time.Duration, prompt string) *Call {
+		c := testCall(id, SourceProxy, start.Add(at))
+		c.RequestModel, c.Input, c.Output = "gpt-4o", ptr(7), ptr(3)
+		c.Detail.Messages[0].Parts[0].Content = prompt
+		return c
+	}
+	otherModel := proxied("p", 0, "a")
+	otherModel.RequestModel = "o3"
+	otherTrace := proxied("p", 0, "a")
+	otherTrace.TraceID = "t2"
+	otherCounts := proxied("p", 0, "b")
+	otherCounts.Input = ptr(8)
+	noCounts := proxied("p", 0, "a")
+	noCounts.Usage = Usage{}
+	tests := []struct {
+		name  string
+		calls []*Call
+		want  string // event_uuid:span_id of the rows
+	}{
+		{"proxy first", []*Call{proxied("p", 5*time.Millisecond, "a"), span("s", 0, "a"), span("s", 0, "a")}, "p:s"},
+		{"span first", []*Call{span("s", 0, "a"), proxied("p", 5*time.Millisecond, "a")}, "p:s"},
+		{"prompt without counts", []*Call{noCounts, span("s", 0, "a")}, "p:s"},
+		{"counts without prompt", []*Call{proxied("p", 0, "a"), span("s", 0, "")}, "p:s"},
+		{"parallel calls", []*Call{proxied("p1", 0, "a"), proxied("p2", time.Millisecond, "b"), span("s2", 0, "b"), span("s1", time.Millisecond, "a")}, "p1:s1 p2:s2"},
+		{"another model", []*Call{otherModel, span("s", 0, "a")}, ":s p:"},
+		{"another trace", []*Call{otherTrace, span("s", 0, "a")}, ":s p:"},
+		{"nothing in common", []*Call{otherCounts, span("s", 0, "a")}, ":s p:"},
+		{"another time", []*Call{proxied("p", 5*time.Second, "a"), span("s", 0, "a")}, ":s p:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, db := newModule(t)
+			record(t, m, tt.calls...)
+			var got string
+			if err := db.QueryRow(`SELECT group_concat(v, ' ') FROM (SELECT event_uuid || ':' || span_id AS v FROM genai_calls ORDER BY v)`).Scan(&got); err != nil || got != tt.want {
+				t.Errorf("rows %q (%v), want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// The Python SDK sends OpenAI's message as the text of the answer.
+func TestSpans_SentryPythonMessage(t *testing.T) {
+	for text, want := range map[string]string{
+		`{"content":"Rain, 14C.","refusal":"None","role":"assistant","tool_calls":"None"}`: "assistant text Rain, 14C.",
+		`{"content":"None","refusal":"None","role":"assistant","tool_calls":"[...]"}`:      "",
+		`{"city":"Paris"}`: `assistant text {"city":"Paris"}`,
+	} {
+		if got := outline(sentryOutput(attributes{"gen_ai.response.text": text})); got != want {
+			t.Errorf("%s: %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestRetention(t *testing.T) {
 	ctx := context.Background()
 	m, db := newModule(t)

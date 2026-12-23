@@ -119,7 +119,7 @@ func TestE2E_MCP_ToolsList(t *testing.T) {
 	expected := []string{
 		"events_list", "event_get", "event_delete",
 		"profiler_summary", "profiler_top", "profiler_call_graph",
-		"sentry_event", "vardump_get",
+		"sentry_event", "vardump_get", "genai_calls_list", "genai_call_get", "genai_stats",
 	}
 
 	found := make(map[string]bool)

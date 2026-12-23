@@ -36,10 +36,9 @@ func scanCall(row interface{ Scan(...any) error }, extra ...any) (*Call, error) 
 	return &c, nil
 }
 
-// store saves a call. An app with tracing that also goes through the proxy
-// shows one call twice; the provider's response id joins them into one row,
-// with the proxy's view of the exchange and the span's place in the trace. It
-// reports whether anything was written.
+// store saves a call. One call may be seen twice, by the proxy and by a span or
+// by two spans: it is one row (findSame), with the proxy's view of the exchange
+// and the span's place in the trace. It reports whether anything was written.
 func store(ctx context.Context, db *sql.DB, c *Call) (bool, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -47,29 +46,24 @@ func store(ctx context.Context, db *sql.DB, c *Call) (bool, error) {
 	}
 	defer tx.Rollback()
 
-	if c.ResponseID != "" {
-		other := SourceSpan
-		if c.Source == SourceSpan {
-			other = SourceProxy
+	seen, err := findSame(ctx, tx, c)
+	if err != nil {
+		return false, err
+	}
+	if seen != nil {
+		if c.Source == SourceProxy {
+			c.ID = seen.ID
+			fill(c, seen)
+			place(c, seen)
+		} else {
+			if seen.SpanID == "" {
+				place(seen, c)
+			}
+			fill(seen, c)
+			c = seen
 		}
-		twin, detail, err := findTwin(ctx, tx, c, other)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM genai_calls WHERE id = ?`, seen.ID); err != nil {
 			return false, err
-		}
-		if twin != nil {
-			if c.Source == SourceSpan {
-				c.ID, c.Detail = twin.ID, detail
-				placed := *twin
-				place(&placed, c)
-				placed.Detail = detail
-				c = &placed
-			} else {
-				c.ID = twin.ID
-				place(c, twin)
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM genai_calls WHERE id = ?`, twin.ID); err != nil {
-				return false, err
-			}
 		}
 	}
 	if c.ID == "" {
@@ -107,39 +101,110 @@ func searchableJSON(v any) (string, error) {
 	return strings.TrimSpace(b.String()), err
 }
 
-// place gives a proxied call what only its span knows.
+// place gives a proxied call the span's place in the trace.
 func place(proxied, span *Call) {
-	proxied.TraceID = first(span.TraceID, proxied.TraceID)
-	proxied.SpanID = span.SpanID
-	proxied.ConversationID = first(span.ConversationID, proxied.ConversationID)
+	proxied.TraceID, proxied.SpanID = first(span.TraceID, proxied.TraceID), span.SpanID
 	proxied.Project = first(span.Project, proxied.Project)
-	proxied.Service = first(span.Service, proxied.Service)
+}
+
+// fill adds what only the other view of the same call knows.
+func fill(c, other *Call) {
+	c.ConversationID = first(c.ConversationID, other.ConversationID)
+	c.Service = first(c.Service, other.Service)
+	c.Host = first(c.Host, other.Host)
+	c.FinishReason = first(c.FinishReason, other.FinishReason)
+	c.Error = first(c.Error, other.Error)
+	c.Stream = c.Stream || other.Stream
+	if c.StatusCode == 0 {
+		c.StatusCode = other.StatusCode
+	}
+	if c.TTFTMs == nil {
+		c.TTFTMs = other.TTFTMs
+	}
 	// OpenAI streams carry no usage unless asked; the SDK may know it.
-	if proxied.Input == nil && proxied.Output == nil {
-		proxied.Usage, proxied.CostUSD = span.Usage, span.CostUSD
+	if c.Input == nil && c.Output == nil {
+		c.Usage, c.CostUSD = other.Usage, other.CostUSD
+	}
+	if len(c.Detail.Messages) == 0 {
+		c.Detail.Messages, c.Detail.OmittedMessages, c.Prompt = other.Detail.Messages, other.Detail.OmittedMessages, other.Prompt
+	}
+	if len(c.Detail.Output) == 0 {
+		c.Detail.Output, c.Answer, c.ToolCalls = other.Detail.Output, other.Answer, other.ToolCalls
+	}
+	if len(c.Detail.Tools) == 0 {
+		c.Detail.Tools = other.Detail.Tools
 	}
 }
 
-// twinWithin is how far apart the two sources may see one call start. Test
-// servers often give every answer the same id.
-const twinWithin = 5 * time.Minute
+// joinWithin is how far apart the proxy and a span may see one call start.
+// Test servers often give every answer the same id.
+const joinWithin = 5 * time.Minute
 
-// findTwin is the same answer seen by the other source and not joined yet, the
-// closest in time.
-func findTwin(ctx context.Context, tx *sql.Tx, c *Call, source string) (*Call, Detail, error) {
+// findSame finds the stored call that c is another view of.
+func findSame(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
+	if c.ResponseID != "" {
+		if same, err := findByResponse(ctx, tx, c); same != nil || err != nil {
+			return same, err
+		}
+	}
+	return findAlike(ctx, tx, c)
+}
+
+// oneCall reads the single row of a query for callColumns and detail, nil when
+// there is none.
+func oneCall(row *sql.Row) (*Call, error) {
 	var raw string
-	var d Detail
-	started := c.StartedAt.UnixMilli()
-	twin, err := scanCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls
-		WHERE response_id = ? AND source = ? AND (event_uuid = '' OR span_id = '') AND ABS(started_at - ?) <= ?
-		ORDER BY ABS(started_at - ?) LIMIT 1`, c.ResponseID, source, started, twinWithin.Milliseconds(), started), &raw)
+	c, err := scanCall(row, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, d, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, d, err
+		return nil, err
 	}
-	return twin, d, json.Unmarshal([]byte(raw), &d)
+	return c, json.Unmarshal([]byte(raw), &c.Detail)
+}
+
+// alikeSlack covers the clocks of an app and of Buggregator in a container.
+const alikeSlack = time.Second
+
+// findAlike joins a proxied call and a span when one of them has no id of the
+// answer (Sentry's OpenAI integration for Python, Ollama): the request went
+// through the proxy while the span was open, to the same model, with the same
+// token counts or the same prompt.
+func findAlike(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
+	if c.RequestModel == "" {
+		return nil, nil
+	}
+	started, slack := c.StartedAt.UnixMilli(), alikeSlack.Milliseconds()
+	cond := `source = 'proxy' AND span_id = '' AND started_at BETWEEN ? AND ?`
+	args := []any{started - slack, started + c.DurationMs + slack}
+	if c.Source == SourceProxy {
+		cond = `source = 'span' AND started_at BETWEEN ? AND ? AND started_at + duration_ms >= ?`
+		args = []any{started - time.Hour.Milliseconds(), started + slack, started - slack}
+	}
+	args = append(args, c.RequestModel, c.ResponseID, c.TraceID, c.TraceID, c.Input, c.Output, c.Prompt, c.Prompt, started)
+	return oneCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls
+		WHERE `+cond+` AND request_model = ? AND (response_id = '' OR ? = '') AND (trace_id IN ('', ?) OR ? = '')
+			AND ((input_tokens = ? AND output_tokens = ?) OR (prompt != '' AND prompt = ?))
+		ORDER BY prompt = ? DESC, ABS(started_at - ?) LIMIT 1`, args...))
+}
+
+// findByResponse finds the same call by the provider's
+// id of the answer: a proxied call and a span not joined yet, the closest in
+// time, or two overlapping spans of one trace. Those come from an SDK that has
+// tracing built in and an instrumentation on top of it.
+func findByResponse(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
+	started := c.StartedAt.UnixMilli()
+	cond, args := `source = 'span' AND event_uuid = ''`, []any{}
+	if c.Source == SourceSpan {
+		cond = `((source = 'proxy' AND span_id = '')
+			OR (trace_id = ? AND span_id NOT IN ('', ?) AND started_at < ? AND started_at + duration_ms > ?))`
+		args = append(args, c.TraceID, c.SpanID, started+c.DurationMs, started)
+	}
+	args = append(append([]any{c.ResponseID}, args...), started, joinWithin.Milliseconds(), c.TraceID, started)
+	return oneCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls
+		WHERE response_id = ? AND `+cond+` AND ABS(started_at - ?) <= ?
+		ORDER BY span_id != '' AND trace_id = ? DESC, ABS(started_at - ?) LIMIT 1`, args...))
 }
 
 // deleteBatch bounds the UUIDs of one statement (SQL parameters).
