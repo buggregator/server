@@ -100,6 +100,9 @@ func drawChats(t *testing.T, db *sql.DB) string {
 		b.WriteString("chat\n")
 		for i, m := range msgs["data"].([]chatMessages) {
 			c := ch.Turns[i]
+			if own, err := getChat(ctx, db, c.ID); err != nil || own.ID != ch.ID {
+				t.Errorf("the id of %s does not open its chat: %v", c.SpanID, err)
+			}
 			parent := ""
 			if j, ok := ch.index[c.ParentID]; ok {
 				parent = "<" + ch.Turns[j].SpanID
@@ -190,6 +193,25 @@ chat
 chat
   5 first: u other => a B
 `},
+		{"a new chat soon after a failure that was retried", []*Call{
+			failed(trace("", turnCall("a0", 0, "", "u hi"))),
+			failed(trace("", turnCall("a1", 1, "", "u hi"))),
+			trace("", turnCall("a2", 2, "a hello", "u hi")),
+			trace("", turnCall("a3", 10, "a A", "u hi", "a hello", "u from a")),
+			trace("", turnCall("b1", 60, "a hello", "u hi")),
+			trace("", turnCall("b2", 70, "a B", "u hi", "a hello", "u from b")),
+			trace("", turnCall("c1", 80, "a good day", "u hi")),
+		}, `chat
+  a0 first: u hi => 
+  a1 retry: u hi => 
+  a2 retry: u hi => a hello
+  a3<a2 next: u from a => a A
+chat
+  b1 first: u hi => a hello
+  b2<b1 next: u from b => a B
+chat
+  c1 first: u hi => a good day
+`},
 		{"going on after a failure", []*Call{
 			failed(turnCall("1", 0, "", "u A")),
 			turnCall("2", 10, "a B", "u A", "u again"),
@@ -251,6 +273,34 @@ chat
   b1 first: u hi => a hello
   b2<b1 next: u from b => a B
   b3<b2 next: u more => a B3
+`},
+		{"a late twin takes the retries too", []*Call{
+			turnCall("a1", 0, "a hello", "u hi"),
+			trace("", turnCall("a2", 10, "a A", "u hi", "a hello", "u from a")),
+			failed(trace("", turnCall("b2", 11, "", "u hi", "a hello", "u from b"))),
+			trace("", turnCall("b3", 13, "a B", "u hi", "a hello", "u from b")),
+			trace("", turnCall("b1", 1, "a hello", "u hi")),
+			turnCall("b4", 20, "a B4", "u hi", "a hello", "u from b", "a B", "u more"),
+		}, `chat
+  a1 first: u hi => a hello
+  a2<a1 next: u from a => a A
+chat
+  b1 first: u hi => a hello
+  b2<b1 next: u from b => 
+  b3<b1 retry: u from b => a B
+  b4<b3 next: u more => a B4
+`},
+		{"a chat loses the call it is named after", []*Call{
+			trace("", turnCall("b2", 11, "a B", "u hi", "a hello", "u from b")),
+			trace("", turnCall("a1", 0, "a hello", "u hi")),
+			trace("", turnCall("a2", 10, "a A", "u hi", "a hello", "u from a")),
+			trace("", turnCall("b1", 1, "a hello", "u hi")),
+		}, `chat
+  a1 first: u hi => a hello
+  a2<a1 next: u from a => a A
+chat
+  b1 first: u hi => a hello
+  b2<b1 next: u from b => a B
 `},
 		{"a new chat does not take a fork of an older one", []*Call{
 			trace("", turnCall("1", 0, "a hello", "u hi")),

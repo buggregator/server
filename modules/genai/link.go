@@ -16,7 +16,7 @@ import (
 //     beginning of its own messages, the longest such beginning. A request that
 //     failed has no answer, its messages alone are the beginning;
 //  4. a history that lost its beginning: an answer in it, with the message
-//     before it, when no other chat can have both.
+//     before it, when another chat is unlikely to have both.
 //
 // Anything else starts a chat of its own: a call left alone does less harm than
 // two chats mixed. Sharing a trace is no rule, one trace may hold several chats.
@@ -179,15 +179,18 @@ func (l *linker) place(known int, query string, args ...any) (*chatPlace, error)
 }
 
 // retried finds the failed call that this one repeats: its place is this one's.
+// Once a retry got its answer, the same question is asked anew.
 func (l *linker) retried() (*chatPlace, error) {
 	c, started := l.c, l.c.StartedAt.UnixMilli()
-	return l.place(0, `SELECT chat_id, parent_id, known_messages FROM genai_calls
+	return l.place(0, `SELECT chat_id, parent_id, known_messages FROM genai_calls f
 		WHERE request_hash = ? AND request_hash != 0 AND error != '' AND project = ? AND id != ? AND system_hash = ?
 			AND started_at < ? AND started_at + duration_ms >= ?
 			AND (trace_id IN ('', ?) OR ? = '') AND (conversation_id IN ('', ?) OR ? = '')
+			AND NOT EXISTS (SELECT 1 FROM genai_calls r WHERE r.chat_id = f.chat_id AND r.request_hash = f.request_hash
+				AND r.error = '' AND r.started_at > f.started_at AND r.started_at < ? AND r.id != ?)
 		ORDER BY started_at DESC LIMIT 1`,
 		c.history.request, c.Project, c.ID, c.history.system, started, started-retryWithin.Milliseconds(),
-		c.TraceID, c.TraceID, c.ConversationID, c.ConversationID)
+		c.TraceID, c.TraceID, c.ConversationID, c.ConversationID, started, c.ID)
 }
 
 // before is the condition for a call that this one may continue. It ended before
@@ -246,7 +249,8 @@ func (l *linker) continued(column, cond string, p point) (*chatPlace, error) {
 }
 
 // move takes a call that has left the chat old, and what continues it, to
-// another chat.
+// another chat. A chat is named after one of its calls: when that one leaves,
+// the rest takes the name of its first call.
 func (l *linker) move(old, id string, all bool, chat string) error {
 	if all {
 		_, err := l.tx.ExecContext(l.ctx, `UPDATE genai_calls SET chat_id = ? WHERE chat_id = ?`, chat, old)
@@ -255,7 +259,37 @@ func (l *linker) move(old, id string, all bool, chat string) error {
 	_, err := l.tx.ExecContext(l.ctx, `WITH RECURSIVE tree(id) AS (
 			VALUES (?) UNION SELECT k.id FROM genai_calls k JOIN tree ON k.parent_id = tree.id AND k.parent_id != '')
 		UPDATE genai_calls SET chat_id = ? WHERE id IN (SELECT id FROM tree) AND chat_id = ?`, id, chat, old)
+	if err != nil {
+		return err
+	}
+	_, err = l.tx.ExecContext(l.ctx, `UPDATE genai_calls
+		SET chat_id = (SELECT id FROM genai_calls WHERE chat_id = ? ORDER BY started_at, id LIMIT 1)
+		WHERE chat_id = ? AND (? OR EXISTS (SELECT 1 FROM genai_calls WHERE id = ? AND chat_id != ?))`,
+		old, old, old == id, old, old)
 	return err
+}
+
+// currentChat rereads the chat of a stored call, which a move may have changed.
+func (l *linker) currentChat(k *Call) error {
+	return l.tx.QueryRowContext(l.ctx, `SELECT chat_id FROM genai_calls WHERE id = ?`, k.ID).Scan(&k.ChatID)
+}
+
+// stored reads calls with their history and detail.
+func (l *linker) stored(where string, args ...any) ([]*Call, error) {
+	rows, err := l.tx.QueryContext(l.ctx, `SELECT `+callColumns+`, `+historyColumns+`, detail FROM genai_calls k WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var calls []*Call
+	for rows.Next() {
+		k, err := scanStored(rows)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, k)
+	}
+	return calls, rows.Err()
 }
 
 // adopt links the calls that arrived before the one they continue: spans come
@@ -266,8 +300,7 @@ func (l *linker) adopt() error {
 	if c.history.chain == 0 && c.ResponseID == "" {
 		return nil
 	}
-	rows, err := l.tx.QueryContext(l.ctx, `SELECT `+callColumns+`, `+historyColumns+`, detail FROM genai_calls
-		WHERE history_hash IN (?, ?) AND history_hash != 0 AND (parent_id = '' OR known_messages < history_messages)
+	children, err := l.stored(`history_hash IN (?, ?) AND history_hash != 0 AND (parent_id = '' OR known_messages < history_messages)
 			AND project = ? AND id != ? AND started_at >= ? AND (conversation_id IN ('', ?) OR ? = '')
 		ORDER BY trace_id != '' AND trace_id = ? DESC, started_at LIMIT 50`,
 		c.history.chain, responseHash(c.ResponseID), c.Project, c.ID,
@@ -275,24 +308,14 @@ func (l *linker) adopt() error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var children []*Call
-	for rows.Next() {
-		k, err := scanStored(rows)
-		if err != nil {
-			return err
-		}
-		children = append(children, k)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
 	if len(children) == 0 {
 		return l.adoptFromTwin()
 	}
 
 	for i, k := range children {
+		if err := l.currentChat(k); err != nil {
+			return err
+		}
 		// The others may continue a call just like this one.
 		if i > 0 && k.ChatID != c.ChatID && (c.TraceID == "" || k.TraceID != c.TraceID) {
 			continue
@@ -343,8 +366,7 @@ func (l *linker) adoptFromTwin() error {
 	if c.history.chain == 0 {
 		return nil
 	}
-	k, err := oneCall(l.tx.QueryRowContext(l.ctx, `SELECT `+callColumns+`, `+historyColumns+`, detail FROM genai_calls k
-		WHERE history_hash = ? AND history_hash != 0 AND known_messages = history_messages AND project = ? AND id != ?
+	found, err := l.stored(`history_hash = ? AND history_hash != 0 AND known_messages = history_messages AND project = ? AND id != ?
 			AND started_at BETWEEN ? AND ? AND trace_id IN ('', ?) AND conversation_id IN ('', ?)
 			AND NOT EXISTS (SELECT 1 FROM genai_calls WHERE parent_id = ? AND parent_id != '')
 			AND EXISTS (SELECT 1 FROM genai_calls o WHERE o.parent_id = k.parent_id AND o.parent_id != ''
@@ -354,19 +376,35 @@ func (l *linker) adoptFromTwin() error {
 		ORDER BY started_at LIMIT 1`,
 		c.history.chain, c.Project, c.ID,
 		c.StartedAt.UnixMilli()+max(c.DurationMs-alikeSlack.Milliseconds(), 0), c.StartedAt.Add(twinsWithin).UnixMilli(), c.TraceID, c.ConversationID,
-		c.ID, c.history.system, c.StartedAt.Add(-twinsWithin).UnixMilli(), c.StartedAt.Add(twinsWithin).UnixMilli()))
-	if k == nil || err != nil {
+		c.ID, c.history.system, c.StartedAt.Add(-twinsWithin).UnixMilli(), c.StartedAt.Add(twinsWithin).UnixMilli())
+	if len(found) == 0 || err != nil {
+		return err
+	}
+	// With its retries.
+	k := found[0]
+	found, err = l.stored(`parent_id = ? AND parent_id != '' AND request_hash = ? AND system_hash = ? AND project = ?
+			AND trace_id = ? AND conversation_id = ? AND started_at >= ? ORDER BY started_at`,
+		k.ParentID, k.history.request, k.history.system, k.Project, k.TraceID, k.ConversationID, k.StartedAt.UnixMilli())
+	if err != nil {
 		return err
 	}
 	if c.ChatID == "" {
 		c.ChatID = c.ID
 	}
-	if c.ChatID != k.ChatID {
-		if err := l.move(k.ChatID, k.ID, false, c.ChatID); err != nil {
+	for _, k := range found {
+		if err := l.currentChat(k); err != nil {
+			return err
+		}
+		if c.ChatID != k.ChatID {
+			if err := l.move(k.ChatID, k.ID, false, c.ChatID); err != nil {
+				return err
+			}
+		}
+		if err := l.setParent(k); err != nil {
 			return err
 		}
 	}
-	return l.setParent(k)
+	return nil
 }
 
 // turn is what a call adds to the chat: its messages after the parent's answer,
