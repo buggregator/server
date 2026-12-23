@@ -504,6 +504,70 @@ func TestJoin_WithoutResponseID(t *testing.T) {
 }
 
 // The Python SDK sends OpenAI's message as the text of the answer.
+func TestJoin_ByTraceWhenTokensAndPromptAreMissing(t *testing.T) {
+	// A streamed call without usage, and its span without prompts.
+	views := func(n int) (proxied, span *Call) {
+		at := start.Add(time.Duration(n) * 200 * time.Millisecond)
+		proxied, span = testCall(fmt.Sprint("p", n), SourceProxy, at.Add(5*time.Millisecond)), testCall(fmt.Sprint("s", n), SourceSpan, at)
+		proxied.TraceID, proxied.RequestModel, span.RequestModel = traceID, "gpt-4o", "gpt-4o"
+		proxied.ResponseID, proxied.StatusCode = fmt.Sprint("resp", n), 200
+		span.ResponseID, span.Detail.Messages = "", nil
+		return proxied, span
+	}
+	tests := []struct {
+		name string
+		edit func(proxied, span *Call)
+		want int
+	}{
+		{"stream without usage", func(_, _ *Call) {}, 1},
+		{"refused", func(p, s *Call) {
+			p.StatusCode, p.Error, s.Error, s.Input, s.Output = 401, "bad key", "AuthenticationError", nil, nil
+		}, 1},
+		{"other trace", func(p, _ *Call) { p.TraceID = "11111111111111111111111111111111" }, 2},
+		{"no trace on the request", func(p, _ *Call) { p.TraceID = "" }, 2},
+		{"other model", func(p, _ *Call) { p.RequestModel = "gpt-4o-mini" }, 2},
+		{"other tokens", func(p, _ *Call) { p.Input, p.Output = ptr(9), ptr(9) }, 2},
+		{"other prompt", func(_, s *Call) {
+			s.Detail.Messages = []Message{{Role: "user", Parts: []Part{{Type: PartText, Content: "else"}}}}
+		}, 2},
+		{"refused, then answered in one span", func(p, _ *Call) { p.StatusCode, p.Error = 429, "slow down" }, 2},
+	}
+	for _, tt := range tests {
+		for _, proxyFirst := range []bool{true, false} {
+			t.Run(fmt.Sprint(tt.name, ", proxy first ", proxyFirst), func(t *testing.T) {
+				m, db := newModule(t)
+				p, s := views(0)
+				tt.edit(p, s)
+				if proxyFirst {
+					record(t, m, p, s)
+				} else {
+					record(t, m, s, p)
+				}
+				if n := rowCount(t, db); n != tt.want {
+					t.Errorf("%d rows, want %d", n, tt.want)
+				}
+			})
+		}
+	}
+
+	// An agent's calls one after the other, the spans sent together at the end.
+	m, db := newModule(t)
+	var spans []*Call
+	for n := range 4 {
+		p, s := views(n)
+		record(t, m, p)
+		spans = append(spans, s)
+	}
+	record(t, m, spans...)
+	var pairs string
+	if err := db.QueryRow(`SELECT group_concat(event_uuid || span_id, ' ') FROM (SELECT * FROM genai_calls ORDER BY started_at)`).Scan(&pairs); err != nil {
+		t.Fatal(err)
+	}
+	if pairs != "p0s0 p1s1 p2s2 p3s3" {
+		t.Errorf("joined %s", pairs)
+	}
+}
+
 func TestSpans_SentryPythonMessage(t *testing.T) {
 	for text, want := range map[string]string{
 		`{"content":"Rain, 14C.","refusal":"None","role":"assistant","tool_calls":"None"}`: "assistant text Rain, 14C.",

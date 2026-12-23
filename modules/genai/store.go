@@ -170,7 +170,9 @@ const alikeSlack = time.Second
 // findAlike joins a proxied call and a span when one of them has no id of the
 // answer (Sentry's OpenAI integration for Python, Ollama): the request went
 // through the proxy while the span was open, to the same model, with the same
-// token counts or the same prompt. An SDK retries inside one span: a span that
+// token counts or the same prompt. In one trace the model and the time are
+// enough when a view lacks its tokens and a view lacks its prompt (Sentry sends
+// no prompts by default, a stream or a refusal has no usage). An SDK retries inside one span: a span that
 // ended well is not the request that was refused.
 func findAlike(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
 	if c.RequestModel == "" {
@@ -186,10 +188,12 @@ func findAlike(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
 		answered := c.Error == "" || c.StatusCode >= 200 && c.StatusCode < 300
 		args = []any{started - time.Hour.Milliseconds(), started + slack, started - slack, answered}
 	}
-	args = append(args, c.RequestModel, c.ResponseID, c.TraceID, c.TraceID, c.Input, c.Output, c.Prompt, c.Error == "", c.Prompt, started)
+	args = append(args, c.RequestModel, c.ResponseID, c.TraceID, c.TraceID, c.Input, c.Output, c.Prompt,
+		c.TraceID, c.Input == nil && c.Output == nil, c.Prompt == "", c.Error == "", c.Prompt, started)
 	return oneCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls
 		WHERE `+cond+` AND request_model = ? AND (response_id = '' OR ? = '') AND (trace_id IN ('', ?) OR ? = '')
-			AND ((input_tokens = ? AND output_tokens = ?) OR (prompt != '' AND prompt = ?))
+			AND ((input_tokens = ? AND output_tokens = ?) OR (prompt != '' AND prompt = ?)
+				OR (trace_id != '' AND trace_id = ? AND (? OR (input_tokens IS NULL AND output_tokens IS NULL)) AND (? OR prompt = '')))
 		ORDER BY (error = '') = ? DESC, prompt = ? DESC, ABS(started_at - ?) LIMIT 1`, args...))
 }
 
