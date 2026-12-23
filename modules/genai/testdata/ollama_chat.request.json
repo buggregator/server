@@ -1,0 +1,1 @@
+{"model":"llama3.2","messages":[{"role":"system","content":"You are terse."},{"role":"user","content":"Weather in Paris?","images":["iVBORw0KGgo="]}],"tools":[{"type":"function","function":{"name":"get_weather","description":"Current weather","parameters":{"type":"object"}}}],"options":{"temperature":0.2}}

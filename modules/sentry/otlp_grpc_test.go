@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -236,5 +238,40 @@ func TestModule_OTLPGRPCOptional(t *testing.T) {
 	cfgs := m.TCPServers()
 	if len(cfgs) != 1 || !cfgs[0].Optional || !strings.HasSuffix(cfgs[0].Address, ":4317") {
 		t.Errorf("got %+v", cfgs)
+	}
+}
+
+// The gRPC port tells the span observer (the LLM inspector) of AI spans, as
+// OTLP/HTTP does: both take their handler from newHandler.
+func TestOTLPGRPC_ObservesAISpans(t *testing.T) {
+	seen := make(chan []ObservedSpan, 1)
+	m := New()
+	m.db = setupTestDB(t)
+	m.SetSpanObserver(func(spans []ObservedSpan) { seen <- spans })
+	url, client := startOTLPGRPC(t, m.newHandler())
+
+	str := func(v string) *commonpb.AnyValue {
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v}}
+	}
+	body, err := proto.Marshal(&tracepb.TracesData{ResourceSpans: []*tracepb.ResourceSpans{{
+		ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{{
+			TraceId: bytes.Repeat([]byte{1}, 16), SpanId: bytes.Repeat([]byte{2}, 8), Name: "chat gpt-4o",
+			StartTimeUnixNano: 1766466000000000000, EndTimeUnixNano: 1766466001000000000,
+			Attributes: []*commonpb.KeyValue{{Key: "gen_ai.request.model", Value: str("gpt-4o")}},
+		}}}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status, text := callGRPC(t, client, url+grpcTraces, grpcFrame(0, body), nil); status != "0" {
+		t.Fatalf("status %s %q", status, text)
+	}
+	select {
+	case spans := <-seen:
+		if len(spans) != 1 || spans[0].Attrs["gen_ai.request.model"] != "gpt-4o" {
+			t.Errorf("observed %+v", spans)
+		}
+	default:
+		t.Error("the observer was not told")
 	}
 }

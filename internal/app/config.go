@@ -112,7 +112,9 @@ type Config struct {
 	// Explain sends a Sentry error to a harnsy project's agents over h2a
 	// and shows their answers; off unless url and token are set.
 	Explain ExplainConfig `yaml:"explain"`
-	Version string        `yaml:"-"`
+	// GenAI sets the prices of models the built-in list lacks or has wrong.
+	GenAI   GenAIConfig `yaml:"genai"`
+	Version string      `yaml:"-"`
 
 	// Shortcuts.
 	HTTPAddr      string `yaml:"-"`
@@ -121,6 +123,22 @@ type Config struct {
 	MonologAddr   string `yaml:"-"`
 	VarDumperAddr string `yaml:"-"`
 	ProxyAddr     string `yaml:"-"`
+}
+
+// GenAIConfig configures the LLM inspector (module genai).
+type GenAIConfig struct {
+	Prices []GenAIPriceDef `yaml:"prices"`
+}
+
+// GenAIPriceDef is what a model's tokens cost, in USD per million tokens. It
+// goes before the built-in price list.
+type GenAIPriceDef struct {
+	Model      string   `yaml:"model"`    // exact name, or with * for any text
+	Provider   string   `yaml:"provider"` // optional: only calls to this provider
+	Input      float64  `yaml:"input"`
+	Output     float64  `yaml:"output"`
+	CacheRead  *float64 `yaml:"cache_read"`  // default: input
+	CacheWrite *float64 `yaml:"cache_write"` // default: input
 }
 
 // ExplainConfig is the h2a connection of «Explain this error» (a concept).
@@ -436,6 +454,9 @@ type ModulesConfig struct {
 	Profiler  *bool `yaml:"profiler"`
 	// XdebugTrace is the Xdebug function trace upload (type xdebug-trace).
 	XdebugTrace *bool `yaml:"xdebug-trace"`
+	// GenAI is the LLM inspector: model calls from the HTTP proxy and gen_ai
+	// spans. It is no event type of its own.
+	GenAI *bool `yaml:"genai"`
 }
 
 // field is the setting of a module type; nil for an unknown type.
@@ -467,6 +488,8 @@ func (m *ModulesConfig) field(moduleType string) **bool {
 		return &m.Profiler
 	case "xdebug-trace":
 		return &m.XdebugTrace
+	case "genai":
+		return &m.GenAI
 	}
 	return nil
 }
@@ -491,7 +514,7 @@ func (m *ModulesConfig) Disable(moduleType string) {
 
 // EnabledTypes returns a list of enabled module type strings.
 func (m ModulesConfig) EnabledTypes() []string {
-	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace"}
+	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai"}
 	var enabled []string
 	for _, t := range all {
 		if m.IsEnabled(t) {
@@ -747,6 +770,9 @@ func LoadConfig() Config {
 	cfg.HTTPReplay = netMode("http_replay", coalesce(cfg.HTTPReplay, os.Getenv("HTTP_REPLAY"), fileCfg.HTTPReplay, "any"))
 	cfg.ProxyCADir = proxyCADir(coalesce(cfg.ProxyCADir, os.Getenv("PROXY_CA_DIR"), fileCfg.ProxyCADir), cfg.Database.DSN)
 
+	// Model prices from config file.
+	cfg.GenAI = fileCfg.GenAI
+
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
 	cfg.DatabaseDSN = cfg.Database.DSN
@@ -935,6 +961,7 @@ func modulesFromCSV(csv string) ModulesConfig {
 		Profiler:  boolPtr(enabled["profiler"], t, f),
 
 		XdebugTrace: boolPtr(enabled["xdebug-trace"], t, f),
+		GenAI:       boolPtr(enabled["genai"], t, f),
 	}
 }
 

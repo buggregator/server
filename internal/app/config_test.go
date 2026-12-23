@@ -1,6 +1,7 @@
 package app
 
 import (
+	"flag"
 	"os"
 	"reflect"
 	"strings"
@@ -52,8 +53,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 	t.Run("all enabled by default", func(t *testing.T) {
 		cfg := ModulesConfig{}
 		types := cfg.EnabledTypes()
-		if len(types) != 13 {
-			t.Errorf("len = %d, want 13", len(types))
+		if len(types) != 14 {
+			t.Errorf("len = %d, want 14", len(types))
 		}
 	})
 
@@ -61,8 +62,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 		f := false
 		cfg := ModulesConfig{Sentry: &f, SMTP: &f}
 		types := cfg.EnabledTypes()
-		if len(types) != 11 {
-			t.Errorf("len = %d, want 11", len(types))
+		if len(types) != 12 {
+			t.Errorf("len = %d, want 12", len(types))
 		}
 		for _, typ := range types {
 			if typ == "sentry" || typ == "smtp" {
@@ -176,6 +177,47 @@ func TestConfig_MocksOpenAPIFromYAML(t *testing.T) {
 	if len(defs) != 2 || defs[0].File != "./api.yaml" || defs[0].Project != "shop" || defs[0].Group != "shop-api" ||
 		defs[0].BasePath == nil || *defs[0].BasePath != "" || defs[1].BasePath != nil {
 		t.Errorf("defs = %+v", defs)
+	}
+}
+
+// LoadConfig copies the file section by section: one it forgets does nothing.
+func TestLoadConfig_KeepsEverySectionOfTheFile(t *testing.T) {
+	path := t.TempDir() + "/buggregator.yaml"
+	os.WriteFile(path, []byte(`
+genai: {prices: [{model: my-model*, provider: azure, input: 0.5, output: 1.5, cache_read: 0.05}]}
+webhooks: [{event: "*", url: "http://127.0.0.1/hook"}]
+projects: [{key: shop, name: Shop}]
+mocks: [{path: /users}]
+smtp_mocks: [{}]
+mocks_openapi: [{file: ./api.yaml}]
+proxy_rules: [{host: api.stripe.com, status: 503}]
+modules: {sentry: true}
+metrics: {enabled: true}
+retention: {max_age: 24h}
+smtp_relay: {host: 127.0.0.1}
+broadcast: {apps: [{key: a, secret: b}], forward: "http://127.0.0.1:6001"}
+explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
+editor: {name: vscode}
+otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
+`), 0o600)
+	args, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
+	os.Args = []string{"buggregator", "-config", path}
+	flag.CommandLine = flag.NewFlagSet("buggregator", flag.PanicOnError)
+
+	cfg := LoadConfig()
+	v := reflect.ValueOf(cfg)
+	for i := range v.NumField() {
+		if name := v.Type().Field(i).Tag.Get("yaml"); name != "-" && v.Field(i).IsZero() {
+			t.Errorf("section %q of the file is lost (a new one: add it here and to LoadConfig)", name)
+		}
+	}
+	// Sections with defaults are never zero: compare the values.
+	if cfg.OTLP != (OTLPConfig{GRPCAddr: "127.0.0.1:14317"}) {
+		t.Errorf("otlp = %+v", cfg.OTLP)
+	}
+	if p := cfg.GenAI.Prices; len(p) != 1 || p[0].Model != "my-model*" || p[0].Output != 1.5 || p[0].CacheRead == nil || p[0].CacheWrite != nil {
+		t.Errorf("genai.prices = %+v", p)
 	}
 }
 
@@ -321,7 +363,7 @@ func TestModulesConfig_Disable(t *testing.T) {
 		t.Error("xdebug-trace should be disabled")
 	}
 	types := cfg.Modules.EnabledTypes()
-	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 12 {
+	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 13 {
 		t.Errorf("EnabledTypes = %v", types)
 	}
 }

@@ -32,6 +32,8 @@ type handler struct {
 	// profiles turns "profile" items into profiler events; on only when the
 	// profiler module is enabled.
 	profiles bool
+	// observeSpans is told of stored gen_ai spans; nil: nobody listens.
+	observeSpans func([]ObservedSpan)
 }
 
 // storedKinds collects the kinds of structured rows stored for one request,
@@ -425,6 +427,7 @@ func (h *handler) handleTransactionItem(item EnvelopeItem, envelopeEventID, proj
 		slog.Warn("sentry: failed to store structured transaction", "err", err)
 		return false
 	}
+	h.observeTransaction(&txn, project)
 	return true
 }
 
@@ -442,6 +445,7 @@ func (h *handler) handleSpansItem(item EnvelopeItem, project string) bool {
 			slog.Warn("sentry: failed to store spans v2", "err", err)
 			return false
 		}
+		h.observeRawSpans(envelope.Items, "", project)
 		return true
 	}
 
@@ -452,6 +456,7 @@ func (h *handler) handleSpansItem(item EnvelopeItem, project string) bool {
 			slog.Warn("sentry: failed to store spans v2 (array)", "err", err)
 			return false
 		}
+		h.observeRawSpans(spans, "", project)
 		return true
 	}
 	return false

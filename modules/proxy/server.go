@@ -13,12 +13,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/event"
 )
 
 // proxyServer implements tcp.Starter.
 type proxyServer struct {
 	addr         string
 	eventService EventStorer
+	observer     Observer // nil: nobody looks at the exchanges
 	caStore      *caStore
 	ca           *tls.Certificate
 	rules        Interceptor // nil: every request goes upstream
@@ -112,7 +115,19 @@ func (s *proxyServer) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// handleConnect handles HTTPS CONNECT tunneling with MITM.
+// tlsHandshake is the first byte of a TLS connection.
+const tlsHandshake = 0x16
+
+// peekedConn is a connection whose first bytes were read into r.
+type peekedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c peekedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// handleConnect handles CONNECT tunneling: HTTPS with MITM, and plain HTTP,
+// which some clients (Node's fetch) tunnel too.
 func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectReq *http.Request) {
 	host := connectReq.Host
 	if !strings.Contains(host, ":") {
@@ -125,6 +140,16 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 		return
 	}
 
+	tunnel := bufio.NewReader(conn)
+	head, err := tunnel.Peek(1)
+	if err != nil {
+		return
+	}
+	if head[0] != tlsHandshake {
+		s.serveTunnel(ctx, &clientConn{Writer: conn, raw: conn, reader: tunnel}, host, "http")
+		return
+	}
+
 	// Get or create a TLS certificate for this host.
 	cert, err := s.certForHost(hostname)
 	if err != nil {
@@ -133,7 +158,7 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	}
 
 	// TLS handshake with the client.
-	tlsConn := tls.Server(conn, &tls.Config{
+	tlsConn := tls.Server(peekedConn{conn, tunnel}, &tls.Config{
 		Certificates: []tls.Certificate{*cert},
 	})
 	if err := tlsConn.Handshake(); err != nil {
@@ -143,20 +168,23 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	defer tlsConn.Close()
 
 	clientReader := bufio.NewReader(tlsConn)
-	client := &clientConn{Writer: tlsConn, raw: conn, reader: clientReader}
+	s.serveTunnel(ctx, &clientConn{Writer: tlsConn, raw: conn, reader: clientReader}, host, "https")
+}
 
-	// Handle multiple requests over the same connection (HTTP/1.1 keep-alive).
+// serveTunnel handles the requests of a tunnel to host, one after another
+// (HTTP/1.1 keep-alive).
+func (s *proxyServer) serveTunnel(ctx context.Context, client *clientConn, host, scheme string) {
 	for {
-		req, err := http.ReadRequest(clientReader)
+		req, err := http.ReadRequest(client.reader)
 		if err != nil {
 			return
 		}
 
-		req.URL.Scheme = "https"
+		req.URL.Scheme = scheme
 		req.URL.Host = host
 		req.RequestURI = ""
 
-		if !s.proxyAndRecord(ctx, client, req, "https") {
+		if !s.proxyAndRecord(ctx, client, req, scheme) {
 			return
 		}
 	}
@@ -177,6 +205,9 @@ func (s *proxyServer) handleHTTP(ctx context.Context, client *clientConn, req *h
 func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http.Request, scheme string) (keepAlive bool) {
 	start := time.Now()
 	clientClose := req.Close
+
+	exchange := s.observe(req)
+	eventUUID := event.GenerateUUID()
 
 	// Capture up to maxBodySize+1 bytes of the request body for the dump;
 	// the upstream still gets all of it.
@@ -212,16 +243,17 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 			}
 			if !wait(ctx, d.Delay) {
 				if ctx.Err() == nil {
-					s.storeEvent(ctx, captured, nil, float64(time.Since(start).Milliseconds()),
+					finish(exchange, captured, eventUUID, ClientLeft)
+					s.storeEvent(ctx, eventUUID, captured, nil, float64(time.Since(start).Milliseconds()),
 						ClientLeft)
 				}
 				return false
 			}
 			switch d.Action {
 			case ActionRespond:
-				return s.respond(ctx, w, req, captured, d, start)
+				return s.respond(ctx, w, req, captured, exchange, eventUUID, d, start)
 			case ActionReset, ActionTimeout:
-				s.fault(ctx, w, req, captured, d, start)
+				s.fault(ctx, w, req, captured, exchange, eventUUID, d, start)
 				return false
 			}
 		}
@@ -234,7 +266,8 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	if err != nil {
 		// Send 502 back to the client.
 		fmt.Fprintf(w, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-		s.storeEvent(ctx, captured, nil, durationMs, err.Error())
+		finish(exchange, captured, eventUUID, err.Error())
+		s.storeEvent(ctx, eventUUID, captured, nil, durationMs, err.Error())
 		return !clientClose
 	}
 	defer resp.Body.Close()
@@ -242,10 +275,14 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	// Stream the whole response to the client; keep the first
 	// maxBodySize+1 bytes for the dump.
 	capture := &cappedBuffer{limit: maxBodySize + 1}
+	var copies io.Writer = capture
+	if exchange != nil {
+		copies = io.MultiWriter(capture, exchange.ResponseBody(resp.StatusCode, resp.Header))
+	}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.TeeReader(resp.Body, capture), resp.Body}
+	}{io.TeeReader(resp.Body, copies), resp.Body}
 	writeResponse(w, resp, req.ProtoAtLeast(1, 1))
 
 	capturedResp := &capturedResponse{
@@ -254,7 +291,8 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		Body:       capture.Bytes(),
 	}
 
-	s.storeEvent(ctx, captured, capturedResp, durationMs, "")
+	finish(exchange, captured, eventUUID, "")
+	s.storeEvent(ctx, eventUUID, captured, capturedResp, durationMs, "")
 	return !clientClose && !resp.Close
 }
 
@@ -303,8 +341,9 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *proxyServer) storeEvent(ctx context.Context, req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) {
+func (s *proxyServer) storeEvent(ctx context.Context, uuid string, req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) {
 	inc := buildHTTPDumpEvent(req, resp, durationMs, proxyErr)
+	inc.UUID = uuid
 	if err := s.eventService.HandleIncoming(ctx, inc); err != nil {
 		slog.Error("proxy: failed to store event", "err", err)
 	}

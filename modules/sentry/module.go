@@ -18,6 +18,8 @@ type Module struct {
 	crons       *cronChecker
 	profiles    bool
 	grpcAddr    string
+
+	observeSpans func([]ObservedSpan)
 }
 
 // SetOTLPGRPC sets the listen address of the OTLP/gRPC receiver; empty = off.
@@ -105,7 +107,7 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 }
 
 func (m *Module) newHandler() *handler {
-	return &handler{db: m.db, notifyStored: m.notifyStored, fetchSource: m.fetchSource, profiles: m.profiles}
+	return &handler{db: m.db, notifyStored: m.notifyStored, fetchSource: m.fetchSource, profiles: m.profiles, observeSpans: m.observeSpans}
 }
 
 func (m *Module) PreviewMapper() event.PreviewMapper {

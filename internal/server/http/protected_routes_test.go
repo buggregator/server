@@ -13,6 +13,7 @@ import (
 	serverhttp "github.com/buggregator/server/v2/internal/server/http"
 	"github.com/buggregator/server/v2/internal/server/ws"
 	"github.com/buggregator/server/v2/internal/storage"
+	"github.com/buggregator/server/v2/modules/genai"
 	"github.com/buggregator/server/v2/modules/profiler"
 	"github.com/buggregator/server/v2/modules/sentry"
 	"github.com/buggregator/server/v2/modules/sms"
@@ -34,6 +35,7 @@ func newRoutedMux(t *testing.T, authOn bool) (*http.ServeMux, *auth.TokenStore) 
 	registry := module.NewRegistry()
 	registry.Register(sentry.New())
 	registry.Register(profiler.New())
+	registry.Register(genai.New(nil))
 	registry.Register(smtpmod.New(":0", attachments, db))
 	registry.Register(sms.New())
 	es := serverhttp.NewEventService(store, ws.NewHub(), registry, nil, db)
@@ -71,6 +73,10 @@ var uiRoutes = []struct{ method, path string }{
 	{"GET", "/api/profiler/p1/call-graph"},
 	{"GET", "/api/profiler/p1/top"},
 	{"GET", "/api/profiler/p1/flame-chart"},
+	{"GET", "/api/genai/calls"},
+	{"GET", "/api/genai/calls/c1"},
+	{"GET", "/api/genai/stats"},
+	{"DELETE", "/api/genai/calls"},
 	{"GET", "/api/events/cursor"},
 	{"GET", "/api/events/wait?type=sms&timeout=1ms"},
 	{"GET", "/api/assert/no-errors"},

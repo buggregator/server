@@ -154,6 +154,7 @@ func (h *handler) storeOTLP(signal otlpSignal, body []byte, asJSON bool, project
 			if err := storeSpansV2(h.db, spans, nil, project); err != nil {
 				return 0, fmt.Errorf("otlp traces: store: %w", err)
 			}
+			h.observeRawSpans(spans, "", project)
 			kind = "trace"
 		}
 	case otlpLogs:

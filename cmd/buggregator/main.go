@@ -19,6 +19,7 @@ import (
 	"github.com/buggregator/server/v2/modules/broadcast"
 	"github.com/buggregator/server/v2/modules/csp"
 	"github.com/buggregator/server/v2/modules/explain"
+	"github.com/buggregator/server/v2/modules/genai"
 	"github.com/buggregator/server/v2/modules/html"
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/inspector"
@@ -153,8 +154,19 @@ func run() bool {
 	}
 
 	// Register enabled modules.
+	// LLM inspector: model calls that pass the HTTP proxy or arrive as gen_ai
+	// spans.
+	var genaiMod *genai.Module
+	if enabled.IsEnabled("genai") {
+		genaiMod = genai.New(genaiPrices(cfg.GenAI.Prices))
+		genaiMod.WatchProxy(proxyMod)
+		registry.Register(genaiMod)
+	}
 	if enabled.IsEnabled("sentry") {
 		sentryMod := sentry.New()
+		if genaiMod != nil {
+			genaiMod.WatchSpans(sentryMod)
+		}
 		sentryMod.SetSourceFetch(cfg.Sentry.SourceFetch)
 		sentryMod.SetProfiles(enabled.IsEnabled("profiler"))
 		sentryMod.SetOTLPGRPC(cfg.OTLP.GRPCAddr)
@@ -304,6 +316,22 @@ func run() bool {
 
 	application := app.New(cfg, db, registry, hub, store, attachments, collector)
 	return application.Run()
+}
+
+// genaiPrices converts the genai.prices section of buggregator.yaml.
+func genaiPrices(defs []app.GenAIPriceDef) []genai.Price {
+	prices := make([]genai.Price, 0, len(defs))
+	for _, d := range defs {
+		if d.Model == "" {
+			slog.Warn("genai.prices: skipping an entry without a model")
+			continue
+		}
+		prices = append(prices, genai.Price{
+			Model: d.Model, Provider: d.Provider, Input: d.Input, Output: d.Output,
+			CacheRead: d.CacheRead, CacheWrite: d.CacheWrite,
+		})
+	}
+	return prices
 }
 
 // openAPIMockRules reads the specs of the mocks_openapi section. A spec that
