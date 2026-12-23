@@ -170,36 +170,45 @@ const alikeSlack = time.Second
 // findAlike joins a proxied call and a span when one of them has no id of the
 // answer (Sentry's OpenAI integration for Python, Ollama): the request went
 // through the proxy while the span was open, to the same model, with the same
-// token counts or the same prompt.
+// token counts or the same prompt. An SDK retries inside one span: a span that
+// ended well is not the request that was refused.
 func findAlike(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
 	if c.RequestModel == "" {
 		return nil, nil
 	}
 	started, slack := c.StartedAt.UnixMilli(), alikeSlack.Milliseconds()
-	cond := `source = 'proxy' AND span_id = '' AND started_at BETWEEN ? AND ?`
-	args := []any{started - slack, started + c.DurationMs + slack}
+	cond := `source = 'proxy' AND span_id = '' AND started_at BETWEEN ? AND ?
+		AND (? OR error = '' OR status_code BETWEEN 200 AND 299)`
+	args := []any{started - slack, started + c.DurationMs + slack, c.Error != ""}
 	if c.Source == SourceProxy {
-		cond = `source = 'span' AND started_at BETWEEN ? AND ? AND started_at + duration_ms >= ?`
-		args = []any{started - time.Hour.Milliseconds(), started + slack, started - slack}
+		cond = `source = 'span' AND started_at BETWEEN ? AND ? AND started_at + duration_ms >= ?
+			AND (? OR error != '')`
+		answered := c.Error == "" || c.StatusCode >= 200 && c.StatusCode < 300
+		args = []any{started - time.Hour.Milliseconds(), started + slack, started - slack, answered}
 	}
-	args = append(args, c.RequestModel, c.ResponseID, c.TraceID, c.TraceID, c.Input, c.Output, c.Prompt, c.Prompt, started)
+	args = append(args, c.RequestModel, c.ResponseID, c.TraceID, c.TraceID, c.Input, c.Output, c.Prompt, c.Error == "", c.Prompt, started)
 	return oneCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls
 		WHERE `+cond+` AND request_model = ? AND (response_id = '' OR ? = '') AND (trace_id IN ('', ?) OR ? = '')
 			AND ((input_tokens = ? AND output_tokens = ?) OR (prompt != '' AND prompt = ?))
-		ORDER BY prompt = ? DESC, ABS(started_at - ?) LIMIT 1`, args...))
+		ORDER BY (error = '') = ? DESC, prompt = ? DESC, ABS(started_at - ?) LIMIT 1`, args...))
 }
 
 // findByResponse finds the same call by the provider's
 // id of the answer: a proxied call and a span not joined yet, the closest in
-// time, or two overlapping spans of one trace. Those come from an SDK that has
+// time, or two spans of one trace, one within the time
+// of the other (give or take the rounding; a joined row has the proxy's time, which may
+// end later). Those come from an SDK that has
 // tracing built in and an instrumentation on top of it.
 func findByResponse(ctx context.Context, tx *sql.Tx, c *Call) (*Call, error) {
 	started := c.StartedAt.UnixMilli()
 	cond, args := `source = 'span' AND event_uuid = ''`, []any{}
 	if c.Source == SourceSpan {
 		cond = `((source = 'proxy' AND span_id = '')
-			OR (trace_id = ? AND span_id NOT IN ('', ?) AND started_at < ? AND started_at + duration_ms > ?))`
-		args = append(args, c.TraceID, c.SpanID, started+c.DurationMs, started)
+			OR (trace_id = ? AND span_id NOT IN ('', ?) AND (started_at - 1 <= ? AND started_at + duration_ms + 1 >= ?
+				OR started_at + 1 >= ? AND started_at + duration_ms - 1 <= ?
+				OR source = 'proxy' AND started_at < ? AND started_at + duration_ms > ?)))`
+		end := started + c.DurationMs
+		args = append(args, c.TraceID, c.SpanID, started, end, started, end, end, started)
 	}
 	args = append(append([]any{c.ResponseID}, args...), started, joinWithin.Milliseconds(), c.TraceID, started)
 	return oneCall(tx.QueryRowContext(ctx, `SELECT `+callColumns+`, detail FROM genai_calls

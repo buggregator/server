@@ -59,6 +59,7 @@ func finish(ex Exchange, req *capturedRequest, eventUUID, proxyErr string) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("proxy: observer failed", "err", r)
+			maskKeys(req) // it was watched, so the key may be a provider's
 		}
 	}()
 	if ex.Done(eventUUID, proxyErr) {

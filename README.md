@@ -139,7 +139,7 @@ More setups (Spiral, WordPress, Magento, Docker Compose, Kubernetes): [Getting s
 And around it:
 
 - **Mock server.** Requests to `/mock/...` get the response of the first matching rule: method + path → status, headers, body, delay. Rules from the UI, the API, `buggregator.yaml`, Go templates for dynamic bodies, or one rule per operation from an OpenAPI 3.x spec. [Docs](https://docs.buggregator.dev/config/mock-server.html)
-- **LLM inspector.** Point your app at the HTTP proxy, or send `gen_ai` spans from a Sentry or OpenTelemetry SDK. Each model call is kept with its whole conversation, tool calls, tokens, time to first token and an estimated price. Nothing leaves your machine, and API keys are masked in the stored requests.
+- **LLM inspector.** Point your app at the HTTP proxy, or send `gen_ai` spans from a Sentry or OpenTelemetry SDK. Each model call is kept with its whole conversation, tool calls, tokens, time to first token and an estimated price. Nothing leaves your machine, and the API keys are masked in the stored requests of these calls.
 - **Email testing API.** `GET /api/smtp/messages/wait` holds the request until the email your test expects arrives; `/links` and `/codes` pull the confirmation link or the one-time code out of it. [Docs](https://docs.buggregator.dev/config/smtp.html)
 - **Xdebug without an IDE (off by default).** Buggregator sits between Xdebug and your IDE. With no IDE attached, a script pauses at `xdebug_break()` or a saved breakpoint, and you continue or step from the browser. [Docs](https://docs.buggregator.dev/config/xdebug.html)
 - **Projects.** One instance for several apps: each event goes to the project named in its DSN, header or SMTP username. [Docs](https://docs.buggregator.dev/config/projects.html)

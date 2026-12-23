@@ -80,7 +80,7 @@ func (l *priceList) find(provider, model string) (Price, bool) {
 // cost estimates a call; nil when the price or the token counts are unknown.
 // A wrong number is worse than none: another service tier has other prices.
 func (l *priceList) cost(c *Call) *float64 {
-	if c.Input == nil || c.Output == nil || c.fast {
+	if c.Input == nil || c.Output == nil || c.fast || c.partial {
 		return nil
 	}
 	switch strings.ToLower(c.serviceTier) {

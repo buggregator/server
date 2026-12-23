@@ -20,6 +20,9 @@ import (
 // images is large; one over the limit is recorded without its conversation.
 const maxCapture = 16 << 20
 
+// maxDecoded bounds an answer once decompressed.
+const maxDecoded = 64 << 20
+
 // api is a provider's wire format: it fills a call from the request and the
 // answer, whole or as stream events.
 type api interface {
@@ -182,8 +185,12 @@ func (e *exchange) Done(eventUUID, proxyErr string) (maskKeys bool) {
 	raw, _ := io.ReadAll(io.LimitReader(decoded(&chunkReader{chunks: reqBody}, e.reqHeaders), maxCapture+1))
 	body := decodeObject(raw)
 	switch {
-	case body == nil && reqCut:
-		// Too large to read. The path matched, so the key is masked.
+	case body == nil:
+		// Too large to read, or cut off: the server answered, or the client
+		// left, before all of it was sent. The path matched: mask the key.
+		if !reqCut && !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+			return true
+		}
 		c.Detail.Truncated = true
 	case !looksLikeCall(e.name, body, c.RequestModel != ""):
 		return false
@@ -214,7 +221,7 @@ func (e *exchange) Done(eventUUID, proxyErr string) (maskKeys bool) {
 func (e *exchange) readAnswer(chunks []chunk, cut bool) bool {
 	c := &e.call
 	src := &chunkReader{chunks: chunks}
-	body := decoded(src, e.resHeaders)
+	body := &io.LimitedReader{R: decoded(src, e.resHeaders), N: maxDecoded}
 
 	if c.StatusCode >= 400 {
 		if e.name == "ollama" && c.Provider != "ollama" {
@@ -257,6 +264,10 @@ func (e *exchange) readAnswer(chunks []chunk, cut bool) bool {
 			c.TTFTMs = &ms
 		}
 	}
+	if body.N <= 0 {
+		cut, c.Detail.Truncated = true, true
+	}
+	c.partial = !complete || cut
 	if !complete && !cut && c.Error == "" {
 		if events == 0 {
 			c.Error = "the answer could not be read"

@@ -69,10 +69,10 @@ func float(v any) (float64, bool) {
 	return 0, false
 }
 
-// count reads a token count; nil when it is absent.
+// count reads a token count or an index; nil when it is absent or absurd.
 func count(v any) *int64 {
 	f, ok := float(v)
-	if !ok || f < 0 {
+	if !ok || !(f >= 0 && f < 1e15) {
 		return nil
 	}
 	n := int64(f)

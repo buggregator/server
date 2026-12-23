@@ -89,7 +89,7 @@ func startProxy(t *testing.T, m *Module) (*http.Client, *dumps) {
 	}
 	t.Cleanup(func() { cancel(); _ = srv.Stop() })
 	u, _ := url.Parse("http://" + addr)
-	tr := &http.Transport{Proxy: http.ProxyURL(u), DisableCompression: true}
+	tr := &http.Transport{Proxy: http.ProxyURL(u), DisableCompression: true, DisableKeepAlives: true}
 	t.Cleanup(tr.CloseIdleConnections)
 	return &http.Client{Transport: tr, Timeout: 20 * time.Second}, d
 }
@@ -536,5 +536,110 @@ func TestDetail_LongConversationIsBounded(t *testing.T) {
 	}
 	if !strings.HasPrefix(c.Prompt, "99 ") {
 		t.Errorf("prompt %q", c.Prompt)
+	}
+}
+
+// The key is masked also when the call cannot be read: the server refused
+// before it had the whole request, the client left, the reader failed.
+func TestProxy_MasksKeyOfUnreadCalls(t *testing.T) {
+	const key = "sk-proj-abcdefghijklmnopqrstuvwxyz"
+	tests := []struct {
+		name, path, request, answer string
+		status                      int
+		sent                        int // bytes of the request sent before the client leaves; 0: all
+		calls                       int
+	}{
+		{"early refusal", "/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":"` + strings.Repeat("x", 12<<20) + `"}]}`,
+			`{"error":{"message":"no"}}`, 401, 0, 1},
+		{"client left", "/v1/chat/completions", `{"model":"m","messages":[{"role":"user"`, `{}`, 200, 30, 1},
+		{"absurd index", "/v1beta/models/g:generateContent", `{"contents":[]}`, `{"candidates":[{"index":1e30,"content":{"parts":[{"text":"x"}]}}]}`, 200, 0, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, db := newModule(t)
+			client, d := startProxy(t, m)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.sent > 0 {
+					_, _ = io.Copy(io.Discard, r.Body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.answer)
+			}))
+			defer upstream.Close()
+			if tt.sent > 0 {
+				u, _ := client.Transport.(*http.Transport).Proxy(nil)
+				conn, err := net.Dial("tcp", u.Host)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s",
+					upstream.URL+tt.path, key, len(tt.request)+1000, tt.request[:tt.sent])
+				time.Sleep(100 * time.Millisecond)
+				conn.Close()
+			} else {
+				req, _ := http.NewRequest("POST", upstream.URL+tt.path, strings.NewReader(tt.request))
+				req.Header.Set("Authorization", "Bearer "+key)
+				if resp, err := client.Do(req); err == nil { // the refusal may break the upload
+					_, _ = io.Copy(io.Discard, resp.Body)
+					resp.Body.Close()
+				}
+			}
+			if dump := string(d.next(t).Payload); strings.Contains(dump, key) || !strings.Contains(dump, "***wxyz") {
+				t.Error("the key is not masked in the dump")
+			}
+			if n := rowCount(t, db); n != tt.calls {
+				t.Errorf("%d calls, want %d", n, tt.calls)
+			}
+		})
+	}
+}
+
+// Anthropic counts one output token when a stream begins; a cut stream keeps
+// that count, which is no price.
+func TestProxy_CutStreamHasNoCost(t *testing.T) {
+	stream := string(fixture(t, "anthropic.stream.txt"))
+	for name, answer := range map[string]string{
+		"whole": stream,
+		"cut":   stream[:strings.Index(stream, "event: message_delta")],
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, db := newModule(t)
+			m.prices = newPriceList([]Price{{Model: "claude-*", Input: 3, Output: 15}})
+			client, d := startProxy(t, m)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, answer)
+			}))
+			resp, err := client.Post(upstream.URL+"/v1/messages", "application/json", bytes.NewReader(fixture(t, "anthropic.request.json")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			d.next(t)
+			upstream.Close()
+			if c := onlyCall(t, db); (c.CostUSD != nil) != (name == "whole") {
+				t.Errorf("cost %v, error %q, %s", c.CostUSD, c.Error, usageLine(c.Call))
+			}
+		})
+	}
+}
+
+// A small answer that unpacks to a huge one is read up to a limit.
+func TestReadAnswer_DecompressedSizeIsBounded(t *testing.T) {
+	var z bytes.Buffer
+	zw := gzip.NewWriter(&z)
+	_, _ = io.WriteString(zw, `data: {"id":"x","pad":"`)
+	pad := bytes.Repeat([]byte("a"), 1<<20)
+	for range maxDecoded>>20 + 1 {
+		_, _ = zw.Write(pad)
+	}
+	_, _ = io.WriteString(zw, "\"}\n\n")
+	_ = zw.Close()
+	e := &exchange{name: "chat", api: &openAIChat{}, resHeaders: http.Header{"Content-Encoding": {"gzip"}, "Content-Type": {"text/event-stream"}}}
+	e.call.StatusCode = 200
+	if e.readAnswer([]chunk{{data: z.Bytes()}}, false); !e.call.Detail.Truncated || !e.call.partial || e.call.ResponseID != "" {
+		t.Errorf("truncated %v partial %v id %q", e.call.Detail.Truncated, e.call.partial, e.call.ResponseID)
 	}
 }

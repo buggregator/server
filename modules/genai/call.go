@@ -49,6 +49,8 @@ type Call struct {
 	// serviceTier and fast change the price of the tokens.
 	serviceTier string
 	fast        bool
+	// partial: the answer was cut, its token counts are not final.
+	partial bool
 }
 
 // Usage counts tokens the way the OpenTelemetry conventions do: Input includes

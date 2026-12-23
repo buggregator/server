@@ -410,9 +410,10 @@ func TestJoin_TwoSpansOfOneCall(t *testing.T) {
 	m, db := newModule(t)
 	other := testCall("s3", SourceSpan, start)
 	other.TraceID = "t2"
-	record(t, m, testCall("s1", SourceSpan, start), testCall("s2", SourceSpan, start.Add(100*time.Millisecond)), other)
-	if n := rowCount(t, db); n != 3 {
-		t.Errorf("%d rows, want 3", n)
+	record(t, m, testCall("s1", SourceSpan, start), testCall("s2", SourceSpan, start.Add(100*time.Millisecond)),
+		testCall("parallel", SourceSpan, start.Add(20*time.Millisecond)), other)
+	if n := rowCount(t, db); n != 4 {
+		t.Errorf("%d rows, want 4", n)
 	}
 }
 
@@ -436,6 +437,10 @@ func TestJoin_WithoutResponseID(t *testing.T) {
 	otherTrace.TraceID = "t2"
 	otherCounts := proxied("p", 0, "b")
 	otherCounts.Input = ptr(8)
+	refused := proxied("p1", 0, "a")
+	refused.ResponseID, refused.Usage, refused.StatusCode, refused.Error = "", Usage{}, 429, "Rate limit"
+	failedSpan := span("s", 0, "a")
+	failedSpan.Usage, failedSpan.Error = Usage{}, "Rate limit"
 	noCounts := proxied("p", 0, "a")
 	noCounts.Usage = Usage{}
 	tests := []struct {
@@ -448,6 +453,10 @@ func TestJoin_WithoutResponseID(t *testing.T) {
 		{"prompt without counts", []*Call{noCounts, span("s", 0, "a")}, "p:s"},
 		{"counts without prompt", []*Call{proxied("p", 0, "a"), span("s", 0, "")}, "p:s"},
 		{"parallel calls", []*Call{proxied("p1", 0, "a"), proxied("p2", time.Millisecond, "b"), span("s2", 0, "b"), span("s1", time.Millisecond, "a")}, "p1:s1 p2:s2"},
+		{"retry after a refusal", []*Call{refused, proxied("p2", 50*time.Millisecond, "a"), span("s", 0, "a")}, "p1: p2:s"},
+		{"retry, the span before its answer", []*Call{refused, span("s", 0, "a"), proxied("p2", 50*time.Millisecond, "a")}, "p1: p2:s"},
+		{"span before the refusal", []*Call{span("s", 0, "a"), refused}, ":s p1:"},
+		{"both failed", []*Call{refused, failedSpan}, "p1:s"},
 		{"another model", []*Call{otherModel, span("s", 0, "a")}, ":s p:"},
 		{"another trace", []*Call{otherTrace, span("s", 0, "a")}, ":s p:"},
 		{"nothing in common", []*Call{otherCounts, span("s", 0, "a")}, ":s p:"},
