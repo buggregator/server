@@ -5,8 +5,34 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync/atomic"
 )
+
+var memoryDatabases atomic.Int64
+
+// ownMemoryDSN gives an unnamed in-memory database (":memory:",
+// "file::memory:…") a name no other one in this process has.
+//
+// The shared cache finds a database by its name, so all unnamed ones were the
+// same database: a second pool saw the tables, rows and locks of the first,
+// also of a closed one with a query still running. A database named in the DSN
+// ("file:x?mode=memory") keeps its name.
+func ownMemoryDSN(dsn string) string {
+	if dsn == ":memory:" {
+		dsn = "file::memory:?_pragma=journal_mode(WAL)"
+	}
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(dsn, "file:"), ":memory:")
+	if !ok {
+		return dsn
+	}
+	dsn = "file:buggregator-" + strconv.FormatInt(memoryDatabases.Add(1), 10) + "?mode=memory"
+	if params := strings.TrimPrefix(rest, "?"); params != "" {
+		dsn += "&" + params
+	}
+	return dsn
+}
 
 // memoryConnector opens connections to a shared in-memory database and holds
 // one more itself, outside the pool.
