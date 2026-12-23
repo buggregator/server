@@ -27,11 +27,13 @@ func ownMemoryDSN(dsn string) string {
 	if !ok {
 		return dsn
 	}
-	dsn = "file:buggregator-" + strconv.FormatInt(memoryDatabases.Add(1), 10) + "?mode=memory"
+	rest, _, _ = strings.Cut(rest, "#") // SQLite ignores what follows it
+	dsn = "file:buggregator-" + strconv.FormatInt(memoryDatabases.Add(1), 10) + "?"
 	if params := strings.TrimPrefix(rest, "?"); params != "" {
-		dsn += "&" + params
+		dsn += params + "&"
 	}
-	return dsn
+	// Last: SQLite takes the last mode, and any other one makes this a file.
+	return dsn + "mode=memory"
 }
 
 // memoryConnector opens connections to a shared in-memory database and holds

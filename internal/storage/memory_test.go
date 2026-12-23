@@ -61,7 +61,15 @@ func TestOpen_InMemorySurvivesCancelledQuery(t *testing.T) {
 // Two unnamed in-memory databases are never the same one, even while a query
 // left over from the first still runs: closing a pool does not end it.
 func TestOpen_InMemoryIsItsOwnDatabase(t *testing.T) {
-	for _, dsn := range []string{":memory:", "file::memory:", ":memory:?_pragma=busy_timeout(1000)", "file::memory:?cache=shared"} {
+	for _, dsn := range []string{
+		":memory:",
+		"file::memory:",
+		":memory:?_pragma=busy_timeout(1000)",
+		"file::memory:?cache=shared",
+		"file::memory:?mode=rwc",
+		"file::memory:?mode=rw",
+		"file::memory:#x",
+	} {
 		t.Run(dsn, func(t *testing.T) {
 			first, err := storage.Open(dsn)
 			if err != nil {
