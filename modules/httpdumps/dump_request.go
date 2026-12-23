@@ -59,7 +59,7 @@ type dumpPayload struct {
 		Headers map[string][]string `json:"headers"`
 		Body    string              `json:"body"`
 		Query   map[string]any      `json:"query"`
-		// Set by Trap, which cuts long bodies before it sends the dump.
+		// Trap's payload format has this flag; nothing in this server sets it.
 		BodyTruncated bool `json:"body_truncated"`
 	} `json:"request"`
 	Response *struct {
