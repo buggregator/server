@@ -196,6 +196,7 @@ func (s *proxyServer) handleHTTP(ctx context.Context, client *clientConn, req *h
 	if req.URL.Scheme == "" {
 		req.URL.Scheme = "http"
 	}
+	client.once = true // handleConn closes the connection after this answer
 	s.proxyAndRecord(ctx, client, req, "http")
 }
 
@@ -204,7 +205,7 @@ func (s *proxyServer) handleHTTP(ctx context.Context, client *clientConn, req *h
 // request.
 func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http.Request, scheme string) (keepAlive bool) {
 	start := time.Now()
-	clientClose := req.Close
+	clientClose := closesAfter(w, req)
 
 	exchange := s.observe(req)
 	eventUUID := event.GenerateUUID()
@@ -265,7 +266,11 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 
 	if err != nil {
 		// Send 502 back to the client.
-		fmt.Fprintf(w, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		bye := ""
+		if clientClose {
+			bye = "Connection: close\r\n"
+		}
+		fmt.Fprintf(w, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n%s\r\n", bye)
 		finish(exchange, captured, eventUUID, err.Error())
 		s.storeEvent(ctx, eventUUID, captured, nil, durationMs, err.Error())
 		return !clientClose
@@ -283,6 +288,13 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		io.Reader
 		io.Closer
 	}{io.TeeReader(resp.Body, copies), resp.Body}
+	upstreamHeaders := resp.Header
+	if clientClose {
+		// Said to the client, or it sends its next request into a closed connection.
+		resp.Close = true
+		resp.Header = resp.Header.Clone()
+		resp.Header.Del("Connection")
+	}
 	writeErr := writeResponse(w, resp, req.ProtoAtLeast(1, 1))
 	if writeErr != nil {
 		slog.Debug("proxy: the response did not reach the client whole", "err", writeErr)
@@ -294,7 +306,7 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 
 	capturedResp := &capturedResponse{
 		StatusCode: resp.StatusCode,
-		Headers:    resp.Header,
+		Headers:    upstreamHeaders,
 		Body:       capture.Bytes(),
 	}
 

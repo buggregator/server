@@ -136,3 +136,61 @@ func TestProxy_UpstreamCutsAnswer(t *testing.T) {
 		})
 	}
 }
+
+// On plain HTTP the proxy ends the connection after each answer and says so:
+// else a keep-alive client sends its next request into a closed connection.
+func TestProxy_PlainHTTPSaysClose(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "keep-alive")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer up.Close()
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+
+	s := newProxyServer("127.0.0.1:0", &spyStorer{})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	defer cancel()
+
+	for _, tc := range []struct {
+		name, url string
+		status    int
+		rules     Interceptor
+	}{
+		{"answer", up.URL, 200, nil},
+		{"no upstream", down.URL, 502, nil},
+		{"rule", up.URL, 418, sayRule{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.rules = tc.rules
+			conn, err := net.Dial("tcp", s.listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			fmt.Fprintf(conn, "GET %s/ HTTP/1.1\r\nHost: x\r\n\r\n", tc.url)
+			// Raw: http.ReadResponse takes "Connection: close" out of the header.
+			raw, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := string(raw)
+			if !strings.HasPrefix(answer, fmt.Sprintf("HTTP/1.1 %d ", tc.status)) ||
+				strings.Count(answer, "Connection:") != 1 || !strings.Contains(answer, "\r\nConnection: close\r\n") {
+				t.Errorf("want %d and only Connection: close, got:\n%s", tc.status, answer)
+			}
+		})
+	}
+}
+
+// sayRule answers every request itself.
+type sayRule struct{}
+
+func (sayRule) Intercept(*http.Request, []byte) *Decision {
+	return &Decision{Action: ActionRespond, Status: 418}
+}
