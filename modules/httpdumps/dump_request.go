@@ -59,6 +59,8 @@ type dumpPayload struct {
 		Headers map[string][]string `json:"headers"`
 		Body    string              `json:"body"`
 		Query   map[string]any      `json:"query"`
+		// Set by Trap, which cuts long bodies before it sends the dump.
+		BodyTruncated bool `json:"body_truncated"`
 	} `json:"request"`
 	Response *struct {
 		StatusCode int                 `json:"status_code"`
@@ -126,6 +128,8 @@ func parseDump(raw []byte) (*dumpRequest, error) {
 	switch {
 	case d.Body == "" && strings.Contains(strings.ToLower(d.Headers.Get("Content-Type")), "multipart/"):
 		d.BodyLost = "a multipart upload is stored as fields and files, not as the body that was sent"
+	case p.Request.BodyTruncated:
+		d.BodyLost = "only the start of the body was stored"
 	case strings.HasSuffix(d.Body, truncatedMark):
 		d.BodyLost = fmt.Sprintf("only the first %d KB of the body were stored", proxy.MaxCapturedBody>>10)
 	case strings.ContainsRune(d.Body, '\uFFFD'):

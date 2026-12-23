@@ -331,3 +331,19 @@ func TestSendHeaders_DropsBuggregatorsBasicAuth(t *testing.T) {
 		}
 	}
 }
+
+// A body cut by the sender (Trap) must not pass for the whole one.
+func TestReplayAndExport_BodyCutBySender(t *testing.T) {
+	env := newMockEnv(t, nil)
+	id := storePayload(t, env, map[string]any{"host": "app.test", "request": map[string]any{
+		"method": "POST", "uri": "a", "body": "abc", "body_truncated": true}})
+	for _, format := range []string{"curl", "http"} {
+		if got := export(t, env, format, id); !strings.HasPrefix(got, "# The body is not included: only the start") || strings.Contains(got, "abc") {
+			t.Errorf("%s: %q", format, got)
+		}
+	}
+	w := env.do(t, "POST", "/api/http-dump/"+id+"/replay", `{"url":"http://127.0.0.1:1/"}`, jsonType)
+	if w.Code == 200 || !strings.Contains(w.Body.String(), "give the body to send") {
+		t.Errorf("replay of a cut body: %d %s", w.Code, w.Body)
+	}
+}
