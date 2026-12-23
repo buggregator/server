@@ -85,6 +85,24 @@ func MaskKeysLike(req *CapturedRequest, headers http.Header, rawURL string) {
 	}
 }
 
+// MaskedKey says where a request holds a key as maskKeys left it, "" when nowhere:
+// such a key is of no use to the API.
+func MaskedKey(h http.Header, u *url.URL) string {
+	for _, name := range keyHeaders {
+		for _, v := range h[name] {
+			if strings.Contains(v, maskMark) {
+				return "header " + name
+			}
+		}
+	}
+	for _, v := range u.Query()["key"] {
+		if strings.HasPrefix(v, maskMark) {
+			return "key in the URL"
+		}
+	}
+	return ""
+}
+
 // maskKeys replaces the provider's key in a captured request. The headers are
 // copied first: the transport may still hold the originals.
 func maskKeys(req *capturedRequest) {

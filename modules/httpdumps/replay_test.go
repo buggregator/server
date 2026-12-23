@@ -134,6 +134,21 @@ func TestReplay_MasksTheKeyGivenAgain(t *testing.T) {
 	}
 }
 
+// A masked key never goes out: the caller is told to give it again.
+func TestReplay_RefusesAMaskedKey(t *testing.T) {
+	env, up := newMockEnv(t, nil), echo(t)
+	inHeader := proxied(t, env, "POST", up.URL+"/v1/chat/completions", http.Header{"Authorization": {"Bearer ***wxyz"}}, "{}")
+	inURL := proxied(t, env, "POST", up.URL+"/v1beta/models/g:generateContent?key=***wxyz", nil, "{}")
+	for _, uuid := range []string{inHeader, inURL} {
+		if w := env.do(t, "POST", "/api/http-dump/"+uuid+"/replay", "", jsonType); w.Code != 422 || !strings.Contains(w.Body.String(), "masked") {
+			t.Errorf("%d %s", w.Code, w.Body)
+		}
+	}
+	if _, got := replay(t, env, inHeader, `{"headers":{"Authorization":null}}`); got.Headers.Get("Authorization") != "" {
+		t.Errorf("sent %v", got.Headers)
+	}
+}
+
 func TestReplay_Overrides(t *testing.T) {
 	env, up := newMockEnv(t, nil), echo(t)
 	uuid := proxied(t, env, "POST", up.URL+"/old", http.Header{"X-A": {"1"}, "X-B": {"2"}}, "old")

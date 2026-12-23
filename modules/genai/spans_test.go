@@ -503,7 +503,6 @@ func TestJoin_WithoutResponseID(t *testing.T) {
 	}
 }
 
-// The Python SDK sends OpenAI's message as the text of the answer.
 func TestJoin_ByTraceWhenTokensAndPromptAreMissing(t *testing.T) {
 	// A streamed call without usage, and its span without prompts.
 	views := func(n int) (proxied, span *Call) {
@@ -568,6 +567,7 @@ func TestJoin_ByTraceWhenTokensAndPromptAreMissing(t *testing.T) {
 	}
 }
 
+// The Python SDK sends OpenAI's message as the text of the answer.
 func TestSpans_SentryPythonMessage(t *testing.T) {
 	for text, want := range map[string]string{
 		`{"content":"Rain, 14C.","refusal":"None","role":"assistant","tool_calls":"None"}`: "assistant text Rain, 14C.",
