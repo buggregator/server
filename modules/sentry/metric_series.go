@@ -21,20 +21,32 @@ type metricSeries struct {
 	Buckets     bool           `json:"buckets,omitempty"`
 }
 
+// otlpPointKeys are the attributes the OTLP mapper adds to a point. Others that
+// start with "otel." are the sender's own (otel.component.name).
+var otlpPointKeys = map[string]bool{
+	"otel.temporality": true, "otel.resource": true, "otel.scope": true, "otel.value": true,
+	"otel.count": true, "otel.sum": true, "otel.min": true, "otel.max": true,
+	"otel.bucket_bounds": true, "otel.bucket_counts": true, "otel.quantiles": true,
+	"otel.scale": true, "otel.zero_count": true, "otel.positive": true, "otel.negative": true,
+}
+
 // newMetricSeries takes the series out of a point's stored attributes. Typed
 // Sentry attributes ({"value": …, "type": …}) become plain values.
-func newMetricSeries(attributes map[string]any) metricSeries {
+func newMetricSeries(attributes map[string]any, source string) metricSeries {
 	s := metricSeries{Attributes: map[string]any{}}
-	s.Temporality, _ = attributes["otel.temporality"].(string)
-	s.Resource, s.Scope = attributes["otel.resource"], attributes["otel.scope"]
-	_, explicit := attributes["otel.bucket_bounds"]
-	_, exponential := attributes["otel.scale"]
-	s.Buckets = explicit || exponential
+	otel := source == sourceOTel
+	if otel {
+		s.Temporality, _ = attributes["otel.temporality"].(string)
+		s.Resource, s.Scope = attributes["otel.resource"], attributes["otel.scope"]
+		_, explicit := attributes["otel.bucket_bounds"]
+		_, exponential := attributes["otel.scale"]
+		s.Buckets = explicit || exponential
+	}
 	for k, v := range attributes {
-		if strings.HasPrefix(k, "otel.") {
+		if otel && otlpPointKeys[k] {
 			continue
 		}
-		if typed, ok := v.(map[string]any); ok {
+		if typed, ok := v.(map[string]any); ok && !otel {
 			if _, ok := typed["type"]; ok {
 				v = typed["value"]
 			}
@@ -57,8 +69,8 @@ func (s metricSeries) label(key string) string {
 		return ""
 	case string:
 		return v
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64)
+	case json.Number:
+		return v.String()
 	default:
 		b, _ := json.Marshal(v)
 		return string(b)
@@ -67,29 +79,35 @@ func (s metricSeries) label(key string) string {
 
 // seriesReader reads the series of rows, each distinct text once. A row stored
 // before the series column (stored == false) gives its attributes instead.
-type seriesReader map[string]*readSeries
+type seriesReader map[seriesText]*readSeries
+
+type seriesText struct{ text, source string }
 
 type readSeries struct {
 	metricSeries
 	id, process string
 }
 
-func (sr seriesReader) read(text string, stored bool) *readSeries {
-	if s, ok := sr[text]; ok {
+func (sr seriesReader) read(text string, stored bool, source string) *readSeries {
+	key := seriesText{text, source}
+	if s, ok := sr[key]; ok {
 		return s
 	}
-	s := &readSeries{}
+	s := &readSeries{id: text}
+	// Numbers stay text: a float64 would make large ids equal.
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
 	if stored {
-		_ = json.Unmarshal([]byte(text), &s.metricSeries)
+		_ = decoder.Decode(&s.metricSeries)
 	} else {
 		var attributes map[string]any
-		_ = json.Unmarshal([]byte(text), &attributes)
-		s.metricSeries = newMetricSeries(attributes)
+		_ = decoder.Decode(&attributes)
+		s.metricSeries = newMetricSeries(attributes, source)
+		s.id = s.key()
 	}
-	s.id = s.key()
 	process, _ := json.Marshal(s.Resource)
 	s.process = string(process)
-	sr[text] = s
+	sr[key] = s
 	return s
 }
 
@@ -146,6 +164,16 @@ type metricData struct {
 	id        metricID
 	streams   map[string]*metricStream
 	exemplars []chartExemplar
+}
+
+func (m *metricData) stream(series *readSeries, service, project, start string) *metricStream {
+	key := project + "\x00" + service + "\x00" + series.id + "\x00" + start
+	s := m.streams[key]
+	if s == nil {
+		s = &metricStream{readSeries: series, service: service, project: project, start: start}
+		m.streams[key] = s
+	}
+	return s
 }
 
 // chartNumbers are the values of one line; NaN goes out as null: no data.
@@ -335,7 +363,8 @@ func (r restarts) times() []int64 {
 		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	out = slices.Compact(out)
+	return out[max(0, len(out)-maxChartRestarts):]
 }
 
 // chartCell collects the points of one line in one step.
@@ -378,13 +407,14 @@ func (cc chartCells) at(i int) *chartCell {
 
 // chartLine is one line of a chart: the series with one value of the split.
 type chartLine struct {
-	label   string
-	other   bool
-	cells   chartCells
-	streams int
-	weight  float64
+	label  string
+	other  bool
+	cells  chartCells
+	series map[string]bool
+	weight float64
 	// Up-down counters add up over their series, plain gauges do not.
-	added chartCells
+	added  chartCells
+	levels []*metricStream // sent as changes
 }
 
 // chartQuery is what a request asks of every metric.
@@ -418,7 +448,10 @@ func (q chartQuery) matches(s *metricStream) bool {
 	return true
 }
 
-const maxChartExemplars = 100
+const (
+	maxChartExemplars = 100
+	maxChartRestarts  = 100
+)
 
 // chart computes the reply for one metric.
 func (m *metricData) chart(q chartQuery) map[string]any {
@@ -432,7 +465,12 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 
 	streams := make([]*metricStream, 0, len(m.streams))
 	seenFirst := firstSeen{}
+	var quiet []*metricStream // nothing in the period, only a level from before
 	for _, s := range m.streams {
+		if len(s.points) == 0 {
+			quiet = append(quiet, s)
+			continue
+		}
 		slices.SortStableFunc(s.points, func(a, b metricPoint) int { return a.at.Compare(b.at) })
 		streams = append(streams, s)
 		seenFirst.add(s)
@@ -457,10 +495,10 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 		label := q.label(s)
 		line := lines[label]
 		if line == nil {
-			line = &chartLine{label: label, cells: chartCells{}}
+			line = &chartLine{label: label, cells: chartCells{}, series: map[string]bool{}}
 			lines[label] = line
 		}
-		line.streams++
+		line.series[s.sameSeries()] = true
 		if m.id.kind == metricGauge {
 			line.addGauge(s, g)
 			continue
@@ -508,9 +546,15 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 		})
 	}
 
+	for _, s := range quiet {
+		if line := lines[q.label(s)]; line != nil && q.matches(s) {
+			line.addGauge(s, g)
+		}
+	}
+
 	sorted := make([]*chartLine, 0, len(lines))
 	for _, l := range lines {
-		l.finishGauge()
+		l.finishGauge(g)
 		sorted = append(sorted, l)
 	}
 	sort.Slice(sorted, func(i, j int) bool {
@@ -577,25 +621,27 @@ func (m *metricData) chart(q chartQuery) map[string]any {
 }
 
 func (l *chartLine) addGauge(s *metricStream, g chartGrid) {
+	if s.Temporality == "delta" {
+		l.levels = append(l.levels, s)
+		return
+	}
 	cells := l.cells
 	adds := s.Temporality != ""
 	if adds {
 		cells = chartCells{}
 	}
-	level := s.base
 	for _, p := range s.points {
-		v := p.value
-		if s.Temporality == "delta" {
-			level += v
-			v = level
-		}
 		if i, in := g.index(p.at); in {
-			cells.at(i).gauge(p.at, v)
+			cells.at(i).gauge(p.at, p.value)
 		}
 	}
-	if !adds {
-		return
+	if adds {
+		l.addLevels(cells)
 	}
+}
+
+// addLevels adds one series of an up-down counter to the line.
+func (l *chartLine) addLevels(cells chartCells) {
 	if l.added == nil {
 		l.added = chartCells{}
 	}
@@ -609,7 +655,47 @@ func (l *chartLine) addGauge(s *metricStream, g chartGrid) {
 	}
 }
 
-func (l *chartLine) finishGauge() {
+// finishGauge adds the up-down counters sent as changes. A series is silent
+// while nothing changes, so it keeps its level in every step of the line.
+func (l *chartLine) finishGauge(g chartGrid) {
+	if len(l.levels) > 0 {
+		steps := map[int]bool{}
+		for i := range l.added {
+			steps[i] = true
+		}
+		for _, s := range l.levels {
+			for _, p := range s.points {
+				if i, in := g.index(p.at); in {
+					steps[i] = true
+				}
+			}
+		}
+		order := make([]int, 0, len(steps))
+		for i := range steps {
+			order = append(order, i)
+		}
+		slices.Sort(order)
+		for _, s := range l.levels {
+			cells, level, next := chartCells{}, s.base, 0
+			for _, i := range order {
+				end := time.Unix(g.from+int64(i)*g.step, 0)
+				for ; next < len(s.points) && s.points[next].at.Before(end); next++ {
+					level += s.points[next].value
+				}
+				for ; next < len(s.points); next++ {
+					if j, in := g.index(s.points[next].at); !in || j != i {
+						break
+					}
+					level += s.points[next].value
+					cells.at(i).gauge(s.points[next].at, level)
+				}
+				if cells[i] == nil {
+					cells.at(i).gauge(end, level)
+				}
+			}
+			l.addLevels(cells)
+		}
+	}
 	if l.added != nil {
 		l.cells = l.added
 	}
@@ -663,7 +749,7 @@ func (l *chartLine) stats(kind string, g chartGrid) map[string]any {
 		if len(c.values) > 0 {
 			q := c.values.quantiles(0.5, 0.95, 0.99)
 			values["p50"][i], values["p95"][i], values["p99"][i] = q[0], q[1], q[2]
-		} else if l.streams == 1 {
+		} else if len(l.series) == 1 {
 			// Quantiles of a Summary cannot be merged over series.
 			for name, key := range map[string]string{"p50": "0.5", "p95": "0.95", "p99": "0.99"} {
 				if v, ok := c.quantiles[key].(float64); ok {
@@ -700,7 +786,7 @@ func loadMetrics(query func(string, ...any) (*sql.Rows, error), conditions []str
 
 	byID := map[metricID]*metricData{}
 	reader := seriesReader{}
-	falling := map[string][]*metricStream{} // gauges from changes, by metric name
+	changes := false // up-down counters sent as changes
 	for rows.Next() {
 		var id metricID
 		var p metricPoint
@@ -718,16 +804,9 @@ func loadMetrics(query func(string, ...any) (*sql.Rows, error), conditions []str
 			m = &metricData{id: id, streams: map[string]*metricStream{}}
 			byID[id] = m
 		}
-		series := reader.read(text, stored)
-		key := project + "\x00" + service + "\x00" + series.id + "\x00" + start
-		s := m.streams[key]
-		if s == nil {
-			s = &metricStream{readSeries: series, service: service, project: project, start: start}
-			m.streams[key] = s
-			if id.kind == metricGauge && s.Temporality == "delta" {
-				falling[id.name] = append(falling[id.name], s)
-			}
-		}
+		series := reader.read(text, stored, id.source)
+		s := m.stream(series, service, project, start)
+		changes = changes || id.kind == metricGauge && s.Temporality == "delta"
 		s.points = append(s.points, p)
 
 		if !q.matches(s) {
@@ -750,29 +829,9 @@ func loadMetrics(query func(string, ...any) (*sql.Rows, error), conditions []str
 	}
 	rows.Close()
 
-	// A gauge sent as changes starts at the sum of all the changes before.
-	for name, streams := range falling {
-		if lower == "" {
-			break
-		}
-		for _, s := range streams {
-			if err := func() error {
-				rows, err := query(`SELECT COALESCE(SUM(value), 0) FROM sentry_metrics
-					WHERE name = ? AND type = 'gauge' AND source = 'otel' AND series = ? AND metric_ts < ?
-						AND COALESCE(service_name, '') = ? AND COALESCE(project_id, '') = ?`, name, s.id, lower, s.service, s.project)
-				if err != nil {
-					return err
-				}
-				defer rows.Close()
-				if rows.Next() {
-					if err := rows.Scan(&s.base); err != nil {
-						return err
-					}
-				}
-				return rows.Err()
-			}(); err != nil {
-				return nil, err
-			}
+	if changes && lower != "" {
+		if err := loadLevels(query, conditions, args, lower, byID, reader); err != nil {
+			return nil, err
 		}
 	}
 
@@ -782,4 +841,33 @@ func loadMetrics(query func(string, ...any) (*sql.Rows, error), conditions []str
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].id.less(out[j].id) })
 	return out, nil
+}
+
+// loadLevels gives the up-down counters sent as changes their level at the
+// time the points are read from: the sum of all the changes before. A series
+// that has not changed since is added without points.
+func loadLevels(query func(string, ...any) (*sql.Rows, error), conditions []string, args []any, before string, byID map[metricID]*metricData, reader seriesReader) error {
+	conditions = append(slices.Clone(conditions), "type = 'gauge'", "source = 'otel'", "metric_ts < ?")
+	rows, err := query(`SELECT name, COALESCE(unit, ''), COALESCE(service_name, ''), COALESCE(project_id, ''),
+			COALESCE(series, attributes, ''), series IS NOT NULL, SUM(value)
+		FROM sentry_metrics`+whereOf(conditions)+` GROUP BY 1, 2, 3, 4, 5, 6`, append(slices.Clone(args), before)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		id := metricID{kind: metricGauge, source: sourceOTel}
+		var service, project, text string
+		var stored bool
+		var level float64
+		if err := rows.Scan(&id.name, &id.unit, &service, &project, &text, &stored, &level); err != nil {
+			return err
+		}
+		m, series := byID[id], reader.read(text, stored, id.source)
+		if m == nil || series.Temporality != "delta" {
+			continue
+		}
+		m.stream(series, service, project, "").base += level
+	}
+	return rows.Err()
 }

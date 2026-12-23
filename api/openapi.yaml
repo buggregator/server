@@ -8642,7 +8642,7 @@ components:
             $ref: '#/components/schemas/SentryMetricLine'
         resets:
           type: array
-          description: When a running total was seen to start again (the process restarted), Unix seconds.
+          description: When a running total was seen to start again (the process restarted), Unix seconds; the newest 100.
           items:
             type: integer
         exemplars:

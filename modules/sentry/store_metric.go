@@ -61,7 +61,7 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 			project,
 			spanSource(m.Source),
 			nullIfEmpty(firstNonEmpty(m.ServiceName, sentryLogService(m.Attributes))),
-			newMetricSeries(m.Attributes).key(),
+			newMetricSeries(m.Attributes, m.Source).key(),
 			nullIfEmpty(m.StartTS),
 			nullIfEmpty(exemplars),
 		)

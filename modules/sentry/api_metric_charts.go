@@ -65,7 +65,7 @@ func handleMetricNames(db *sql.DB) http.HandlerFunc {
 				e = &entry{services: map[string]bool{}, temporalities: map[string]bool{}, series: map[string]bool{}, attributes: map[string]map[string]bool{}}
 				entries[id] = e
 			}
-			s := reader.read(text, stored)
+			s := reader.read(text, stored, id.source)
 			e.points += points
 			e.traced += traced
 			if service != "" {

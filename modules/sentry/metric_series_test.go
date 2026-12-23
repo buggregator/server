@@ -139,6 +139,17 @@ func TestMetricSeries_Counter(t *testing.T) {
 		{"also when only the errors are asked for", "otel",
 			[]chartRow{total(5, 10, -9000, "status", "ok"), total(15, 1, -9000, "status", "error")},
 			"&attr.status=error", map[string]string{"": "null,1,null,null,null,null"}, nil},
+		{"the sender's own otel.* attributes tell series apart", "otel",
+			[]chartRow{total(-5, 100, -9000, "otel.span.sampling_result", "RECORD"), total(-4.9, 5, -9000, "otel.span.sampling_result", "DROP"),
+				total(5, 110, -9000, "otel.span.sampling_result", "RECORD"), total(5.1, 6, -9000, "otel.span.sampling_result", "DROP")},
+			"&by=otel.span.sampling_result", map[string]string{"RECORD": "10,null,null,null,null,null", "DROP": "1,null,null,null,null,null"}, nil},
+		{"integers above 2^53 tell series apart", "otel",
+			[]chartRow{total(-5, 100, -9000, "shard", int64(9007199254740992)), total(-4.9, 5, -9000, "shard", int64(9007199254740993)),
+				total(5, 110, -9000, "shard", int64(9007199254740992)), total(5.1, 6, -9000, "shard", int64(9007199254740993))},
+			"&by=shard", map[string]string{"9007199254740992": "10,null,null,null,null,null", "9007199254740993": "1,null,null,null,null,null"}, nil},
+		{"an OpenTelemetry map with a type is no typed Sentry attribute", "otel",
+			[]chartRow{{5, 3, otelAttrs("delta", "job", map[string]any{"type": "import"}), 0}},
+			"&by=job", map[string]string{`{"type":"import"}`: "3,null,null,null,null,null"}, nil},
 		{"changes are summed", "otel",
 			[]chartRow{{5, 3, otelAttrs("delta"), 0}, {6, 4, otelAttrs("delta"), 0}, {25, 1, otelAttrs("delta"), 0}},
 			"", map[string]string{"": "7,null,1,null,null,null"}, nil},
@@ -219,6 +230,33 @@ func TestMetricSeries_UpDownCounter(t *testing.T) {
 	wantLines(t, getChart(t, db, chartPeriod), "last", map[string]string{"": "4,5,null,null,null,null"})
 }
 
+// A series sends no change while its level stays: it still counts.
+func TestMetricSeries_UpDownCounterSilentSeries(t *testing.T) {
+	change := func(at, value float64, pool string) chartRow {
+		return chartRow{at, value, otelAttrs("delta", "pool", pool), 0}
+	}
+	for _, tt := range []struct {
+		name, query string
+		rows        []chartRow
+		want        map[string]string
+	}{
+		{"silent in a step", "", []chartRow{change(1, 5, "a"), change(1, 3, "b"), change(11, 1, "a")},
+			map[string]string{"": "8,9,null,null,null,null"}},
+		{"silent since long before the period", "", []chartRow{change(-9000, 5, "a"), change(1, 3, "b")},
+			map[string]string{"": "8,null,null,null,null,null"}},
+		{"a filter leaves it out", "&attr.pool=b", []chartRow{change(-9000, 5, "a"), change(1, 3, "b")},
+			map[string]string{"": "3,null,null,null,null,null"}},
+		{"a split keeps the lines apart", "&by=pool", []chartRow{change(-9000, 5, "a"), change(-9000, 1, "b"), change(1, 3, "b"), change(35, -2, "b")},
+			map[string]string{"b": "4,null,null,2,null,null"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			storeChartRows(t, db, metricGauge, "otel", tt.rows...)
+			wantLines(t, getChart(t, db, chartPeriod+tt.query), "last", tt.want)
+		})
+	}
+}
+
 func histogramRow(at, start float64, temporality string, sum float64, counts ...uint64) chartRow {
 	var count uint64
 	for _, n := range counts {
@@ -285,6 +323,11 @@ func TestMetricSeries_SentryDistributionAndSummary(t *testing.T) {
 	wantLines(t, chart, "p50", map[string]string{"": "1.5,null,null,null,null,null"})
 	wantLines(t, chart, "p95", map[string]string{"": "null,null,null,null,null,null"})
 	wantLines(t, chart, "avg", map[string]string{"": "2,null,null,null,null,null"})
+
+	// A restart does not make two series of one.
+	storeChartRows(t, db, metricDistribution, "otel", chartRow{25, 0, otelAttrs("cumulative", "otel.count", 2, "otel.sum", 4.0,
+		"otel.quantiles", map[string]any{"0.5": 2.5}), 20})
+	wantLines(t, getChart(t, db, chartPeriod), "p50", map[string]string{"": "1.5,null,2.5,null,null,null"})
 }
 
 func TestHistogram_ExponentialSince(t *testing.T) {
