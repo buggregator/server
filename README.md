@@ -92,6 +92,8 @@ INSPECTOR_API_KEY=test
 HTTP_DUMP_ENDPOINT=http://http-dump@127.0.0.1:8000
 ```
 
+Inspector in Laravel needs one more step: without the `WebRequestMonitoring` middleware it sends commands and queue jobs, but no web requests. [How to add it](https://github.com/inspector-apm/inspector-laravel#attach-the-middleware)
+
 Any other stack: send mail to SMTP `127.0.0.1:1025`, send a POST or PUT to `http://127.0.0.1:8000`, or any method to `http://http-dump@127.0.0.1:8000`, to see it as a dump, and put mock rules under `http://127.0.0.1:8000/mock/`.
 
 Sentry from other languages — same DSN:
