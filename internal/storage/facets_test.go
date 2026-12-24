@@ -292,3 +292,28 @@ func TestFacets_ReindexForTraces(t *testing.T) {
 		})
 	}
 }
+
+// A second run leaves the facets of a module that is off now.
+func TestFacets_ReindexKeepsModuleOff(t *testing.T) {
+	db := setupFacetDB(t)
+	t.Cleanup(storage.SetFacetBackfillPause(0))
+	s := storage.NewSQLiteStore(db)
+	s.SetFacetFunc(testFacets)
+	storeAt(t, s, "off", "sms", "", `{"host":"web-1"}`, 1)
+	storeAt(t, s, "on", "sentry", "", `{"host":"web-1"}`, 2)
+	if _, err := db.Exec(`UPDATE event_facets_backfill SET cursor = 0, cutoff = 2`); err != nil {
+		t.Fatal(err)
+	}
+	s.SetFacetFunc(func(typ string, payload json.RawMessage) []event.Facet {
+		if typ == "sms" {
+			return nil
+		}
+		return testFacets(typ, payload)
+	})
+	if err := s.BackfillFacets(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if off, on := countRows(t, db, "off"), countRows(t, db, "on"); off != 1 || on != 1 {
+		t.Errorf("facets: %d of the module that is off, %d of the other, want 1 and 1", off, on)
+	}
+}
