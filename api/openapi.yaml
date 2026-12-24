@@ -9278,7 +9278,7 @@ components:
           description: False if any event in the group is unhandled.
         sample_event_id:
           type: string
-          description: Sentry event id of one event in the group.
+          description: Sentry event id of the newest event in the group (of those the filters match); within one second, the last stored.
     SentryExceptionDetail:
       type: object
       required:
