@@ -81,7 +81,7 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 	}
 	for _, k := range feed {
 		add(k)
-		if k.Kind == "monolog" {
+		if k.Kind == "monolog" && enabled("sentry") { // it serves /api/logs
 			k.Kind = "logs"
 			add(k)
 		}

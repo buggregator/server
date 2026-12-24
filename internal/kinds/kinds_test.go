@@ -129,7 +129,6 @@ func TestKinds_FeedOnly(t *testing.T) {
 		`CREATE TABLE sentry_transactions (id TEXT PRIMARY KEY, trace_id TEXT, start_ts TEXT)`,
 		`INSERT INTO sentry_transactions VALUES ('t1', 'a', '2025-12-17T19:33:20Z')`)
 	const want = `default smtp 1 2025-12-17T19:33:22.000Z
-shop logs 2 2025-12-17T19:33:21.000Z
 shop monolog 2 2025-12-17T19:33:21.000Z`
 	if got := get(t, db, "", "sentry", "genai"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)

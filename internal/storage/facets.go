@@ -193,12 +193,18 @@ func (s *SQLiteStore) FacetCounts(ctx context.Context, opts event.FindOptions, p
 }
 
 // BackfillFacets indexes the facets of events stored before facets existed.
+// An event that gives none keeps those it has: its module may be off now, and
+// a second run over it must not lose them.
 func (s *SQLiteStore) BackfillFacets(ctx context.Context) error {
 	if s.facets == nil {
 		return nil
 	}
 	return s.backfill(ctx, "facets", "event_facets_backfill", func(ctx context.Context, tx *sql.Tx, uuid, typ, payload string) error {
-		return writeFacets(ctx, tx, uuid, s.facets(typ, json.RawMessage(payload)))
+		facets := s.facets(typ, json.RawMessage(payload))
+		if len(facets) == 0 {
+			return nil
+		}
+		return writeFacets(ctx, tx, uuid, facets)
 	})
 }
 
