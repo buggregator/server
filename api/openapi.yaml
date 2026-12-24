@@ -2852,6 +2852,40 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/kinds:
+    get:
+      tags:
+      - Events
+      operationId: listKinds
+      summary: Which kinds of data each project has - how many, and when the newest one came.
+      description: >-
+        One row per project and kind, only where something is stored, by project and kind. Traces, logs, metrics and the
+        other kinds of a module that is off are left out.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key. Without it every project is listed.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The kinds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Kind'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/projects:
     get:
       tags:
@@ -10355,6 +10389,23 @@ components:
                 - 'null'
                 description: Callee end minus call end; above 0 the callee was still working after the caller stopped
                   waiting.
+    Kind:
+      type: object
+      required: [project, kind, count, last_at]
+      properties:
+        project:
+          type: string
+        kind:
+          type: string
+          description: "An event type (`sentry`, `smtp`, `monolog`, ...), or `traces`, `logs` (what `GET /api/logs` lists, Monolog included), `metrics`, `feedback`, `queues` (jobs), `crons` (monitors), `llm` (calls to language models)."
+        count:
+          type: integer
+        last_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Time of the newest one. Null for monitors that never reported.
     Related:
       type: object
       required: [trace_ids, anchor_time, window, items, nearby, counts, nearby_counts, likely_cause, truncated, omitted, other_traces]

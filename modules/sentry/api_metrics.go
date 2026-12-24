@@ -45,8 +45,8 @@ func metricConditions(r *http.Request) (conditions []string, args []any, err err
 		args = append(args, "%"+likeEscaper.Replace(v)+"%")
 	}
 	projectColumn := "project_id"
-	if q.Get("trace_id") != "" {
-		projectColumn = "+project_id" // by the trace index: see traceProjectClause
+	if q.Get("trace_id") != "" || len(names) > 0 {
+		projectColumn = "+project_id" // by the trace or the name index: see traceProjectClause
 	}
 	conditions, args = appendProject(conditions, args, r, projectColumn)
 	return conditions, args, nil
