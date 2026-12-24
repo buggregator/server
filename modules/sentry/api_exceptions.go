@@ -34,7 +34,7 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 		` + tsUTC("g.last_seen") + ` as last_seen,
 		g.level,
 		g.handled,
-		g.sample_event_id,
+		sample_e.event_id as sample_event_id,
 		` + eventMessageSQL("sample_e") + ` as message
 	FROM (
 		SELECT
@@ -43,8 +43,7 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 			MIN(e.received_at) as first_seen,
 			MAX(e.received_at) as last_seen,
 			MAX(e.level) as level,
-			MIN(e.handled) as handled,
-			MAX(e.event_id) as sample_event_id
+			MIN(e.handled) as handled
 		FROM sentry_error_events e`
 
 	countQuery := `SELECT COUNT(DISTINCT e.fingerprint) FROM sentry_error_events e`
@@ -80,18 +79,26 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
 
+	// The sample is the group's newest error among the filtered. received_at
+	// counts whole seconds, so within one second the last stored (rowid) wins.
+	// Looked up after LIMIT, for the page's groups only.
+	sampleWhere := " WHERE " + strings.Join(append([]string{"e.received_at = g.last_seen", "e.fingerprint = g.fingerprint"}, conditions...), " AND ")
 	query += where + ` GROUP BY e.fingerprint
+		ORDER BY count DESC LIMIT ? OFFSET ?
 	) g
-	LEFT JOIN sentry_error_events sample_e ON sample_e.event_id = g.sample_event_id
+	LEFT JOIN sentry_error_events sample_e ON sample_e.rowid = (
+		SELECT e.rowid FROM sentry_error_events e INDEXED BY idx_sentry_errors_received_at` + sampleWhere + `
+		ORDER BY e.rowid DESC LIMIT 1)
 	LEFT JOIN sentry_exceptions se ON se.error_event_id = sample_e.id AND se.position = 0
-	ORDER BY g.count DESC LIMIT ? OFFSET ?`
+	ORDER BY g.count DESC`
 	countQuery += where
 
 	// Get total.
 	var total int
 	scanCount(db.QueryRow(countQuery, args...), &total)
 
-	queryArgs := append(args, limit, offset)
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	queryArgs = append(queryArgs, args...)
 	rows, err := db.Query(query, queryArgs...)
 	if err != nil {
 		apiError(w, err.Error(), http.StatusInternalServerError)
