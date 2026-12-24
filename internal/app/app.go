@@ -208,7 +208,7 @@ func (a *App) Run() bool {
 	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.Modules.EnabledTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports)
 
 	updater.Register(mux, authMiddleware)
-	kinds.Register(mux, a.db, authMiddleware)
+	kinds.Register(mux, a.db, a.cfg.Modules.IsEnabled, authMiddleware)
 
 	// Module API routes that need the same auth as the core API.
 	a.registry.RegisterProtectedRoutes(mux, authMiddleware)

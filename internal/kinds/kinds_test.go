@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,10 +43,11 @@ func exec(t *testing.T, db *sql.DB, queries ...string) {
 }
 
 // get is the answer as lines "project kind count last_at".
-func get(t *testing.T, db *sql.DB, query string) string {
+func get(t *testing.T, db *sql.DB, query string, off ...string) string {
 	t.Helper()
+	enabled := func(module string) bool { return !slices.Contains(off, module) }
 	mux := http.NewServeMux()
-	Register(mux, db, func(h http.Handler) http.Handler { return h })
+	Register(mux, db, enabled, func(h http.Handler) http.Handler { return h })
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/kinds"+query, nil))
 	var body struct{ Data []Kind }
@@ -120,14 +122,16 @@ other logs 1 2025-12-17T19:33:20.000Z
 	}
 }
 
-// Modules that are off have no tables.
+// Modules that are off have no tables, or old ones with rows still in them.
 func TestKinds_FeedOnly(t *testing.T) {
 	db := openDB(t)
-	exec(t, db, feedRows)
+	exec(t, db, feedRows,
+		`CREATE TABLE sentry_transactions (id TEXT PRIMARY KEY, trace_id TEXT, start_ts TEXT)`,
+		`INSERT INTO sentry_transactions VALUES ('t1', 'a', '2025-12-17T19:33:20Z')`)
 	const want = `default smtp 1 2025-12-17T19:33:22.000Z
 shop logs 2 2025-12-17T19:33:21.000Z
 shop monolog 2 2025-12-17T19:33:21.000Z`
-	if got := get(t, db, ""); got != want {
+	if got := get(t, db, "", "sentry", "genai"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

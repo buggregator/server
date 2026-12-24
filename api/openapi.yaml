@@ -2858,7 +2858,9 @@ paths:
       - Events
       operationId: listKinds
       summary: Which kinds of data each project has - how many, and when the newest one came.
-      description: One row per project and kind, only where something is stored, by project and kind.
+      description: >-
+        One row per project and kind, only where something is stored, by project and kind. Traces, logs, metrics and the
+        other kinds of a module that is off are left out.
       security:
       - authToken: []
       parameters:

@@ -25,22 +25,24 @@ type Kind struct {
 }
 
 // sources are the tables besides the feed. Each query gives project, count and
-// the newest time, and reads an index, not the rows.
-var sources = []struct{ kind, table, project, query string }{
-	{"traces", "sentry_transactions", "project_id", `COUNT(DISTINCT trace_id), MAX(start_ts)`},
-	{"logs", "sentry_logs", "project_id", `COUNT(*), MAX(log_ts)`},
-	{"metrics", "sentry_metrics", "project_id", `COUNT(*), MAX(metric_ts)`},
-	{"feedback", "sentry_feedback", "project_id", `COUNT(*), MAX(received_at)`},
-	{"queues", "sentry_queue_jobs", "project_id", `COUNT(DISTINCT COALESCE(message_id, transaction_id)), MAX(finished_at)`},
-	{"crons", "cron_monitors", "project_id", `COUNT(*), MAX(last_checkin_at)`},
-	{"llm", "genai_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`},
+// the newest time, and reads an index, not the rows. A module that is off has
+// no table, or an old one, and no page to show it on.
+var sources = []struct{ module, kind, table, project, query string }{
+	{"sentry", "traces", "sentry_transactions", "project_id", `COUNT(DISTINCT trace_id), MAX(start_ts)`},
+	{"sentry", "logs", "sentry_logs", "project_id", `COUNT(*), MAX(log_ts)`},
+	{"sentry", "metrics", "sentry_metrics", "project_id", `COUNT(*), MAX(metric_ts)`},
+	{"sentry", "feedback", "sentry_feedback", "project_id", `COUNT(*), MAX(received_at)`},
+	{"sentry", "queues", "sentry_queue_jobs", "project_id", `COUNT(DISTINCT COALESCE(message_id, transaction_id)), MAX(finished_at)`},
+	{"sentry", "crons", "cron_monitors", "project_id", `COUNT(*), MAX(last_checkin_at)`},
+	{"genai", "llm", "genai_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`},
 }
 
-// Register adds GET /api/kinds; protect is the API auth middleware.
-func Register(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http.Handler) {
+// Register adds GET /api/kinds; enabled tells whether a module is on, protect
+// is the API auth middleware.
+func Register(mux *http.ServeMux, db *sql.DB, enabled func(module string) bool, protect func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/kinds", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		list, err := List(r.Context(), db, strings.TrimSpace(r.URL.Query().Get("project")))
+		list, err := List(r.Context(), db, enabled, strings.TrimSpace(r.URL.Query().Get("project")))
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]any{"message": err.Error(), "code": http.StatusInternalServerError})
@@ -53,7 +55,7 @@ func Register(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http.Ha
 // List counts what is stored, of one project or ("") of all, by project and
 // kind. A feed event's kind is its type; "logs" is what GET /api/logs lists:
 // Monolog records are in it and are a kind of their own.
-func List(ctx context.Context, db *sql.DB, project string) ([]Kind, error) {
+func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, project string) ([]Kind, error) {
 	out := []Kind{}
 	logs := map[string]int{} // project → index in out
 	add := func(k Kind) {
@@ -85,12 +87,8 @@ func List(ctx context.Context, db *sql.DB, project string) ([]Kind, error) {
 		}
 	}
 
-	tables, err := tableNames(ctx, db)
-	if err != nil {
-		return nil, err
-	}
 	for _, s := range sources {
-		if !tables[s.table] { // its module is off
+		if !enabled(s.module) {
 			continue
 		}
 		list, err := read(ctx, db, s.table, s.project, "'"+s.kind+"'", s.query, project)
@@ -130,23 +128,6 @@ func read(ctx context.Context, db *sql.DB, table, projectCol, kind, columns, pro
 		}
 		k.LastAt = isoTime(last.String)
 		out = append(out, k)
-	}
-	return out, rows.Err()
-}
-
-func tableNames(ctx context.Context, db *sql.DB) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		out[name] = true
 	}
 	return out, rows.Err()
 }
