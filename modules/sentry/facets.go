@@ -7,7 +7,7 @@ import (
 )
 
 // Facets: machine (server_name), environment, user, level, logger as
-// channel, release and tags of a Sentry error event.
+// channel, release, tags and the trace (contexts.trace) of a Sentry error event.
 func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	var data struct {
 		ServerName  string          `json:"server_name"`
@@ -17,6 +17,7 @@ func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 		Release     any             `json:"release"`
 		Tags        json.RawMessage `json:"tags"`
 		User        json.RawMessage `json:"user"`
+		Contexts    json.RawMessage `json:"contexts"`
 	}
 	if json.Unmarshal(payload, &data) != nil {
 		return nil
@@ -28,6 +29,9 @@ func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	s.Add(event.FacetChannel, data.Logger)
 	s.Add(event.FacetRelease, event.ScalarString(data.Release))
 	s.Add(event.FacetUser, sentryUser(event.Object(data.User)))
+	if trace, ok := event.Object(data.Contexts)["trace"].(map[string]any); ok {
+		s.Add(event.FacetTrace, event.ScalarString(trace["trace_id"]))
+	}
 	s.AddTags(data.Tags)
 	return s.List()
 }
