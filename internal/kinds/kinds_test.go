@@ -82,7 +82,7 @@ func TestKinds(t *testing.T) {
 		`INSERT INTO sentry_queue_jobs (transaction_id, message_id, trace_id, project_id, finished_at) VALUES
 			('t1', 'job', 'tr1', 'shop', '2025-12-17T19:33:20Z'), ('t2', 'job', 'tr1', 'shop', '2025-12-17T19:33:22Z')`,
 		`INSERT INTO cron_monitors (project_id, slug, source, created_at) VALUES ('shop', 'nightly', 'ping', '2025-12-17T19:33:20.000Z')`,
-		`INSERT INTO genai_calls (id, source, project, started_at) VALUES ('g1', 'proxy', 'default', 1766000000250)`)
+		`INSERT INTO genai_calls (id, chat_id, source, project, started_at) VALUES ('g1', 'g1', 'proxy', 'default', 1766000000250)`)
 
 	const shop = `shop crons 1 -
 shop feedback 1 2025-12-17T19:33:20.000Z
