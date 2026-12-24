@@ -1,4 +1,4 @@
-FRONTEND_VERSION ?= 1.49.0
+FRONTEND_VERSION ?= 1.50.0
 FRONTEND_URL = https://github.com/buggregator/frontend/releases/download/$(FRONTEND_VERSION)/frontend-$(FRONTEND_VERSION).zip
 FRONTEND_DIR = internal/frontend/dist
 BINARY = buggregator

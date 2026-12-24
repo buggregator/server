@@ -160,7 +160,7 @@ MCP_ENABLED=true buggregator
 claude mcp add buggregator -- buggregator mcp
 ```
 
-53 tools by default; 65 with the Xdebug proxy, 66 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
+55 tools by default; 67 with the Xdebug proxy, 68 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
 
 ## Configuration
 
