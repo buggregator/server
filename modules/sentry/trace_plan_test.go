@@ -147,6 +147,57 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 	}
 }
 
+// A metric asked by name goes by the index on name and time with ?project too:
+// by the project's, a chart of one metric read every metric of the project.
+func TestMetricQueries_NameDoesNotReadTheProject(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "plan.db")
+	db, err := storage.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m := storage.NewMigrator(db)
+	if err := m.AddFromFS("sentry", migrations, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	var queries []recordedQuery
+	rec := sql.OpenDB(recordingDriver{db.Driver(), dsn, &queries})
+	rec.SetMaxOpenConns(1)
+	t.Cleanup(func() { rec.Close() })
+
+	const period = "&from=2025-12-10T00:00:00Z&to=2025-12-20T00:00:00Z"
+	for _, url := range []string{
+		"/api/sentry/metrics?project=shop&name=m1",
+		"/api/sentry/metrics?project=shop&name=m1" + period,
+		"/api/sentry/metrics/names?project=shop&name=m1" + period,
+		"/api/sentry/metrics/series?project=shop&name=m1" + period,
+		"/api/sentry/metrics/series?project=shop&name=m1&name=m2" + period,
+	} {
+		queries = nil
+		if code, body := apiGet(t, rec, url); code != 200 {
+			t.Errorf("%s: %d %v", url, code, body)
+		}
+		read := false
+		for _, q := range queries {
+			for _, step := range queryPlan(t, db, q) {
+				if !strings.Contains(step, " sentry_metrics") {
+					continue
+				}
+				read = true
+				if !strings.Contains(step, "idx_sentry_metrics_name_ts (name=?") {
+					t.Errorf("%s: %q in\n%s", url, step, q.sql)
+				}
+			}
+		}
+		if !read {
+			t.Errorf("%s: no metric was looked up", url)
+		}
+	}
+}
+
 var sentryTableRef = regexp.MustCompile(`(?i)\b(sentry_\w+)(?:\s+(?:AS\s+)?(\w+))?`)
 
 // scannedTable is the sentry_ table a plan step reads from end to end, by an
