@@ -106,6 +106,7 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 	for _, url := range []string{
 		"/api/sentry/traces?project=default",
 		"/api/sentry/traces?project=default&has_errors=1&service=&sort=duration",
+		"/api/traces?project=default&ids=" + trace,
 		"/api/sentry/traces/" + trace + "?project=default",
 		"/api/sentry/traces/" + trace + "/sequence?project=default",
 		"/api/sentry/traces/known?project=default&ids=" + trace,
@@ -130,8 +131,10 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 			t.Errorf("%s: no query recorded", name)
 		}
 		for _, q := range queries {
-			// The list itself reads the project's transactions, once.
-			list := strings.Contains(q.sql, "JOIN sentry_traces tr") || strings.Contains(q.sql, "COUNT(DISTINCT t.trace_id)")
+			// The list itself reads the project's transactions, once; with
+			// ?ids it has no need to.
+			list := !strings.HasPrefix(name, "/api/traces?") &&
+				(strings.Contains(q.sql, "JOIN sentry_traces tr") || strings.Contains(q.sql, "COUNT(DISTINCT t.trace_id)"))
 			for _, step := range queryPlan(t, db, q) {
 				if strings.Contains(step, "(project_id=?") && !(list && strings.HasPrefix(step, "SEARCH t USING")) {
 					t.Errorf("%s: %q reads the whole project in\n%s", name, step, q.sql)

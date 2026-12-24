@@ -265,3 +265,44 @@ func TestTracesKnown(t *testing.T) {
 		t.Errorf("201 ids: %d, want 400", code)
 	}
 }
+
+func TestTracesList_ByIDs(t *testing.T) {
+	db, _ := clearTestDB(t)
+	const a, b, c = "abcd0000000000000000000000000001", "abcd0000000000000000000000000002", "abcd0000000000000000000000000003"
+	for i, trace := range []string{a, b, c} {
+		storeTestTxn(t, db, map[string]any{
+			"event_id": "txn-" + trace, "type": "transaction", "transaction": "GET /" + itoa(i),
+			"start_timestamp": 1000.0 + float64(i), "timestamp": 1000.5 + float64(i),
+			"contexts": map[string]any{"trace": map[string]any{"trace_id": trace, "span_id": "a00000000000000" + itoa(i)}},
+		})
+	}
+	for query, want := range map[string]string{
+		"?ids=" + a + "," + c:                   c + " " + a, // newest first
+		"?ids=" + a + "&ids=" + a + "," + b:     b + " " + a,
+		"?ids=" + b + ",ffff":                   b,
+		"?ids=ffff":                             "",
+		"?ids=":                                 "",
+		"?ids=" + a + "&project=other":          "",
+		"?limit=1&ids=" + a + "," + b + "," + c: c,
+		"?name=/1&ids=" + a + "," + b + "," + c: b,
+	} {
+		code, body := apiGet(t, db, "/api/traces"+query)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", query, code, body)
+		}
+		var got []string
+		for _, r := range listData(t, body) {
+			got = append(got, r["trace_id"].(string))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: %v, want %q", query, got, want)
+		}
+	}
+	many := make([]string, 101)
+	for i := range many {
+		many[i] = itoa(i)
+	}
+	if code, _ := apiGet(t, db, "/api/traces?ids="+strings.Join(many, ",")); code != http.StatusBadRequest {
+		t.Errorf("101 ids: %d, want 400", code)
+	}
+}
