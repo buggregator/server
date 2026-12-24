@@ -21,6 +21,7 @@ import (
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
 	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/related"
 	"github.com/buggregator/server/v2/internal/retention"
 	"github.com/buggregator/server/v2/internal/selfupdate"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
@@ -207,6 +208,7 @@ func (a *App) Run() bool {
 	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.Modules.EnabledTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports)
 
 	updater.Register(mux, authMiddleware)
+	related.Register(mux, a.db, authMiddleware)
 
 	// Module API routes that need the same auth as the core API.
 	a.registry.RegisterProtectedRoutes(mux, authMiddleware)
