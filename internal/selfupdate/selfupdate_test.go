@@ -191,6 +191,24 @@ func (h *harness) wait(t *testing.T) State {
 	return State{}
 }
 
+// waitRestart waits until a restart was asked: the updater publishes the
+// restarting phase first and asks after it. It returns how often it was asked.
+func (h *harness) waitRestart(t *testing.T) int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		n := h.restarts
+		h.mu.Unlock()
+		if n > 0 {
+			return n
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("no restart was asked")
+	return 0
+}
+
 func read(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -234,10 +252,7 @@ func TestUpdate_InstallsAndRestarts(t *testing.T) {
 	if !ok || r.Phase != PhaseRestarting || r.DBBackup != dbPath+".pre-1.0.0.bak" {
 		t.Errorf("state file = %+v", r)
 	}
-	h.mu.Lock()
-	restarts := h.restarts
-	h.mu.Unlock()
-	if !Restarting() || restarts != 1 {
+	if restarts := h.waitRestart(t); !Restarting() || restarts != 1 {
 		t.Errorf("restart asked %d times, Restarting() = %v", restarts, Restarting())
 	}
 	want := []string{PhaseDownloading, PhaseVerifying, PhaseInstalling, PhaseRestarting}
