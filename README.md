@@ -103,8 +103,11 @@ Sentry.init({ dsn: "http://sentry@127.0.0.1:8000/1", tracesSampleRate: 1.0, enab
 ```
 
 ```python
-# Python
-sentry_sdk.init(dsn="http://sentry@127.0.0.1:8000/1", traces_sample_rate=1.0, enable_logs=True)
+# Python, sentry-sdk 3.x
+import sentry_sdk
+from sentry_sdk.integrations.logging import LoggingIntegration
+sentry_sdk.init(dsn="http://sentry@127.0.0.1:8000/1", traces_sample_rate=1.0, integrations=[LoggingIntegration()])
+# sentry-sdk 2.x (2.35 or newer): enable_logs=True instead of integrations=[...]
 ```
 
 ```go
