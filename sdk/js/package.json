@@ -2,6 +2,9 @@
   "name": "@buggregator/testing",
   "version": "0.0.0",
   "description": "Check in Playwright, Vitest or Jest what your app sent to Buggregator: mails, SMS, HTTP calls, logs, errors",
+  "keywords": ["buggregator", "testing", "e2e", "playwright", "vitest", "jest", "email", "sms"],
+  "homepage": "https://docs.buggregator.dev/guides/testing.html",
+  "bugs": "https://github.com/buggregator/server/issues",
   "license": "MIT",
   "type": "module",
   "main": "./index.js",
@@ -10,5 +13,6 @@
   "files": ["index.js", "index.d.ts"],
   "engines": { "node": ">=18" },
   "repository": { "type": "git", "url": "git+https://github.com/buggregator/server.git", "directory": "sdk/js" },
+  "publishConfig": { "access": "public" },
   "scripts": { "test": "node --test" }
 }
