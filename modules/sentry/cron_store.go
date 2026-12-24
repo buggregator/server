@@ -261,11 +261,11 @@ func writeRun(tx *sql.Tx, m cronMonitorRow, c cronCheckIn, now time.Time) (strin
 		if status != cronInProgress {
 			newStatus = status
 		}
-		_, err := tx.Exec(`UPDATE cron_checkins SET status = ?, finished_at = ?, duration_ms = ?,
+		_, err := tx.Exec(`UPDATE cron_checkins SET status = ?, finished_at = ?, duration_ms = ?, stored_at = ?,
 			environment = CASE WHEN ? <> '' THEN ? ELSE environment END,
 			trace_id = CASE WHEN ? <> '' THEN ? ELSE trace_id END,
 			body = CASE WHEN ? <> '' THEN ? ELSE body END WHERE id = ?`,
-			newStatus, cronTime(now), *dur, c.Environment, c.Environment, c.TraceID, c.TraceID, c.Body, c.Body, rowID)
+			newStatus, cronTime(now), *dur, now.UnixMicro(), c.Environment, c.Environment, c.TraceID, c.TraceID, c.Body, c.Body, rowID)
 		return c.CheckInID, err
 	}
 
@@ -281,8 +281,8 @@ func writeRun(tx *sql.Tx, m cronMonitorRow, c cronCheckIn, now time.Time) (strin
 		dur = nil
 	}
 	_, err = tx.Exec(`INSERT INTO cron_checkins (monitor_id, check_in_id, status, started_at, finished_at, duration_ms,
-		environment, trace_id, source, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, c.CheckInID, c.Status, cronTime(start), finished, nullableInt(dur), c.Environment, c.TraceID, c.Source, c.Body)
+		environment, trace_id, source, body, stored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, c.CheckInID, c.Status, cronTime(start), finished, nullableInt(dur), c.Environment, c.TraceID, c.Source, c.Body, now.UnixMicro())
 	return c.CheckInID, err
 }
 

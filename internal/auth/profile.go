@@ -229,7 +229,7 @@ func AuditMiddleware(store *UserStore, authMiddleware func(http.Handler) http.Ha
 }
 
 // clearSummary describes what a clear removes, from its JSON body (type,
-// project, how many selected uuids, keep_pinned), and puts the body back for
+// project, how many selected uuids, keep_pinned, until), and puts the body back for
 // the handler: " type=sentry uuids=3 keep_pinned". Empty for "clear all".
 func clearSummary(r *http.Request) string {
 	if r.Body == nil {
@@ -246,6 +246,7 @@ func clearSummary(r *http.Request) string {
 		Project    string   `json:"project"`
 		UUIDs      []string `json:"uuids"`
 		KeepPinned bool     `json:"keep_pinned"`
+		Until      float64  `json:"until"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return ""
@@ -262,6 +263,9 @@ func clearSummary(r *http.Request) string {
 	}
 	if body.KeepPinned {
 		b.WriteString(" keep_pinned")
+	}
+	if body.Until != 0 {
+		b.WriteString(" until=" + strconv.FormatFloat(body.Until, 'f', -1, 64))
 	}
 	return b.String()
 }

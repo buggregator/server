@@ -232,8 +232,16 @@ func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {
 
 func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) error {
 	keep := ""
+	var keepArgs []any
 	if opts.KeepPinned {
 		keep = " AND is_pinned = 0"
+	}
+	// Both sides are "%.6f" texts cast by SQLite, so an event exactly at the
+	// bound compares equal.
+	const until = "CAST(timestamp AS REAL) <= CAST(? AS REAL)"
+	if opts.Until > 0 {
+		keep += " AND " + until
+		keepArgs = append(keepArgs, opts.Until.String())
 	}
 	if len(opts.UUIDs) > 0 {
 		placeholders := make([]string, len(opts.UUIDs))
@@ -243,7 +251,7 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) e
 			args[i] = u
 		}
 		return s.deleteReturning(ctx,
-			`DELETE FROM events WHERE uuid IN (`+strings.Join(placeholders, ",")+`)`+keep, args...)
+			`DELETE FROM events WHERE uuid IN (`+strings.Join(placeholders, ",")+`)`+keep, append(args, keepArgs...)...)
 	}
 
 	query := `DELETE FROM events`
@@ -260,6 +268,10 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) e
 	}
 	if opts.KeepPinned {
 		conditions = append(conditions, "is_pinned = 0")
+	}
+	if opts.Until > 0 {
+		conditions = append(conditions, until)
+		args = append(args, opts.Until.String())
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")

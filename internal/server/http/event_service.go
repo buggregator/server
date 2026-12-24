@@ -235,9 +235,24 @@ func (s *EventService) BroadcastDeleted(uuid, project string) {
 
 // BroadcastCleared broadcasts events cleared. A clear without a project
 // deletes every project's events, so it is announced on every project channel.
-func (s *EventService) BroadcastCleared(eventType, project string) {
-	if project != "" {
-		s.hub.Broadcast("events.project."+project, "events.cleared", nil)
+// Only a clear with a time bound has data: the bound, and what else narrowed
+// the clear, so a page knows which of its events went.
+func (s *EventService) BroadcastCleared(opts event.DeleteOptions) {
+	var data any
+	if opts.Until > 0 {
+		d := map[string]any{"until": opts.Until.Seconds()}
+		if len(opts.UUIDs) > 0 {
+			d["uuids"] = opts.UUIDs
+		} else if opts.Type != "" {
+			d["type"] = opts.Type
+		}
+		if opts.KeepPinned {
+			d["keep_pinned"] = true
+		}
+		data = d
+	}
+	if opts.Project != "" {
+		s.hub.Broadcast("events.project."+opts.Project, "events.cleared", data)
 		return
 	}
 	seen := map[string]bool{}
@@ -246,6 +261,6 @@ func (s *EventService) BroadcastCleared(eventType, project string) {
 			continue
 		}
 		seen[key] = true
-		s.hub.Broadcast("events.project."+key, "events.cleared", nil)
+		s.hub.Broadcast("events.project."+key, "events.cleared", data)
 	}
 }

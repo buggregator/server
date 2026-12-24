@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"time"
 )
 
 // Feedback sources: the envelope item type it came in.
@@ -91,14 +92,15 @@ func parseFeedbackItem(payload json.RawMessage, envelopeEventID string) (*Feedba
 func storeFeedback(db *sql.DB, fb *Feedback, project string) error {
 	_, err := db.Exec(
 		`INSERT INTO sentry_feedback
-			(id, project_id, event_id, feedback_id, name, email, message, url, source, payload)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, project_id, event_id, feedback_id, name, email, message, url, source, payload, stored_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		event.GenerateUUID(),
 		projectKey(project),
 		strings.TrimSpace(fb.EventID),
 		strings.TrimSpace(fb.FeedbackID),
 		fb.Name, fb.Email, fb.Message, fb.URL, fb.Source,
 		nullIfEmpty(string(fb.Payload)),
+		time.Now().UnixMicro(),
 	)
 	if err != nil {
 		return fmt.Errorf("insert sentry_feedback: %w", err)

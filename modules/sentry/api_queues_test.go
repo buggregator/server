@@ -221,7 +221,7 @@ func TestQueueJobs_MigrationBackfill(t *testing.T) {
 func TestQueueJobs_ClearRemovesRows(t *testing.T) {
 	_, db := queueAPI(t)
 	for _, project := range []string{"other", ""} {
-		if err := clearSentry(db, project, false); err != nil {
+		if err := clearSentry(db, project, false, 0); err != nil {
 			t.Fatal(err)
 		}
 		var n int

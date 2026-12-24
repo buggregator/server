@@ -36,6 +36,9 @@ type DeleteOptions struct {
 	UUIDs   []string
 	// KeepPinned leaves pinned events in place.
 	KeepPinned bool
+	// Until leaves events newer than it in place; zero means "no bound".
+	// It applies to UUIDs too.
+	Until Until
 }
 
 // Store persists and retrieves events.
