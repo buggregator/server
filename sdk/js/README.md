@@ -1,8 +1,10 @@
 # @buggregator/testing
 
-Take it from this folder at the release tag, for example [`v2.23.0`](https://github.com/buggregator/server/tree/v2.23.0/sdk/js).
+Check in Playwright, Vitest or Jest what your app sent to [Buggregator](https://buggregator.dev). No dependencies, Node 18+, Buggregator v2.23.0+.
 
-Check in Playwright, Vitest or Jest what your app sent to Buggregator. No dependencies, Node 18+, Buggregator v2.23.0+.
+```bash
+npm i -D @buggregator/testing
+```
 
 ```ts
 import { test, expect } from '@playwright/test';
@@ -25,5 +27,7 @@ test('sign up', async ({ page }) => {
 });
 ```
 
-Also `waitForSms`, `waitForEvents(count, …)`, `extractLinks`. Types: [`index.d.ts`](index.d.ts).
+Also `waitForSms`, `waitForEvents(count, …)`, `extractLinks`. Types are included.
 With auth on, set `BUGGREGATOR_TOKEN`.
+
+It is an ES module. Jest must transform it: [how to set it up](https://docs.buggregator.dev/guides/testing.html#playwright-vitest-jest).

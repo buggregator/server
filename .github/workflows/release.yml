@@ -11,6 +11,10 @@ on:
         description: 'Frontend release tag (overrides vars.FRONTEND_VERSION)'
         required: false
         default: ''
+      npm_version:
+        description: 'Only publish sdk/js to npm with this version, build nothing (e.g. 2.23.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -30,6 +34,8 @@ jobs:
   # match would ship releases no install can update to: check it first, every
   # other job needs this one, so a mismatch publishes nothing.
   signing-key:
+    # Skipped with npm_version, and with it every job that needs this one.
+    if: ${{ !inputs.npm_version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -310,3 +316,36 @@ jobs:
           body: |
             Built with [harnsy](https://harnsy.dev/?utm_source=github&utm_medium=release_notes&utm_campaign=built-with-harnsy&utm_content=buggregator) — the Buggregator team runs its AI agents in harnsy.
           generate_release_notes: true
+
+  # @buggregator/testing. No token: npm trusts this workflow file by its name
+  # (package settings on npmjs.com, "Trusted publishing"), so renaming the file
+  # breaks publishing. Provenance is added by npm itself.
+  npm:
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.npm_version) }}
+    runs-on: ubuntu-latest
+    needs: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # trusted publishing needs npm 11.5.1+
+          registry-url: https://registry.npmjs.org
+
+      - name: Publish sdk/js
+        working-directory: sdk/js
+        env:
+          VERSION: ${{ inputs.npm_version || github.ref_name }}
+        run: |
+          VERSION="${VERSION#v}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          if [ "$(npm view "@buggregator/testing@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "@buggregator/testing@$VERSION is already on npm"
+            exit 0
+          fi
+          # 2.24.0-rc.1 must not become what `npm i` installs.
+          case "$VERSION" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish --tag "$tag"
