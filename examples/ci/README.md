@@ -6,7 +6,7 @@ mail and SDKs at it, then assert through the HTTP API what the app sent.
 | What | How |
 |------|-----|
 | Health check | `GET /api/version` (no auth) |
-| Clean state before a test | `DELETE /api/events` — no body deletes all. JSON body: `type`, `project`, `keep_pinned` combine; `uuids` deletes only those events and ignores `type`/`project`. A body that is not valid JSON is 400 and deletes nothing |
+| Clean state before a test | `DELETE /api/events` — no body deletes all. JSON body: `type`, `project`, `keep_pinned`, `until` (unix seconds: newer events stay) combine; `uuids` deletes only those events and ignores `type`/`project`. A body that is not valid JSON is 400 and deletes nothing |
 | Wait for a mail | `GET /api/smtp/messages/wait?subject=...&to=...&timeout=10s` — 200 with the message, 408 on timeout |
 | Wait for any event | `GET /api/events/wait?type=http-dump&q=order.paid&since=<cursor>` — cursor from `GET /api/events/cursor`; SMS: `GET /api/sms/messages/wait` |
 | Fail the job on app errors | `curl -f "$URL/api/assert/no-errors?since=<cursor>&fail_status=417"` |

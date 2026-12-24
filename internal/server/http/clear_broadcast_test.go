@@ -23,6 +23,13 @@ import (
 // a connected WebSocket page got "events.cleared" on. Projects: default, shop.
 func clearedChannels(t *testing.T, body string) []string {
 	t.Helper()
+	channels, _ := clearedPushes(t, body)
+	return channels
+}
+
+// clearedPushes is clearedChannels with the data of each push.
+func clearedPushes(t *testing.T, body string) (got, payloads []string) {
+	t.Helper()
 	db, err := storage.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -72,20 +79,20 @@ func clearedChannels(t *testing.T, body string) []string {
 		t.Fatalf("DELETE /api/events: %d %s", w.Code, w.Body.String())
 	}
 
-	var got []string
 	for {
 		rctx, rcancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		_, data, err := conn.Read(rctx)
 		rcancel()
 		if err != nil {
-			return got
+			return got, payloads
 		}
 		var frame struct {
 			Push struct {
 				Channel string `json:"channel"`
 				Pub     *struct {
 					Data struct {
-						Event string `json:"event"`
+						Event string          `json:"event"`
+						Data  json.RawMessage `json:"data"`
 					} `json:"data"`
 				} `json:"pub"`
 			} `json:"push"`
@@ -93,6 +100,7 @@ func clearedChannels(t *testing.T, body string) []string {
 		json.Unmarshal(data, &frame)
 		if frame.Push.Pub != nil && frame.Push.Pub.Data.Event == "events.cleared" {
 			got = append(got, frame.Push.Channel)
+			payloads = append(payloads, string(frame.Push.Pub.Data.Data))
 		}
 	}
 }
@@ -128,5 +136,20 @@ func TestAPI_DeleteAll_WithProject_AnnouncedOnItsChannelOnly(t *testing.T) {
 	got := clearedChannels(t, `{"project":"shop"}`)
 	if strings.Join(got, ",") != "events.project.shop" {
 		t.Errorf("events.cleared on %v, want only events.project.shop", got)
+	}
+}
+
+// A bounded clear says its bound and what else narrowed it, on every channel;
+// a clear without one has no data, as before.
+func TestAPI_DeleteAll_Until_Announced(t *testing.T) {
+	for body, want := range map[string]string{
+		`{}`: "null,null",
+		`{"until":1767323045.25,"type":"sentry","keep_pinned":true}`: `{"keep_pinned":true,"type":"sentry","until":1767323045.25},{"keep_pinned":true,"type":"sentry","until":1767323045.25}`,
+		`{"until":1767323045.25,"project":"shop"}`:                   `{"until":1767323045.25}`,
+		`{"until":1767323045.25,"project":"shop","uuids":["a"]}`:     `{"until":1767323045.25,"uuids":["a"]}`,
+	} {
+		if _, got := clearedPushes(t, body); strings.Join(got, ",") != want {
+			t.Errorf("%s: data %v, want %s", body, got, want)
+		}
 	}
 }

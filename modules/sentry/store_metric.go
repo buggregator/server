@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"time"
 )
 
 // storeMetrics batch inserts Sentry trace metric items.
@@ -23,14 +24,15 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 
 	stmt, err := tx.Prepare(
 		`INSERT INTO sentry_metrics
-			(id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, project_id, source, service_name, series, start_ts, exemplars)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, trace_id, span_id, name, type, value, unit, attributes, metric_ts, project_id, source, service_name, series, start_ts, exemplars, stored_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("prepare sentry_metrics: %w", err)
 	}
 	defer stmt.Close()
 
+	storedAt := time.Now().UnixMicro()
 	for _, m := range metrics {
 		if m.Name == "" {
 			continue
@@ -64,6 +66,7 @@ func storeMetrics(db *sql.DB, metrics []MetricRecord, project string) error {
 			newMetricSeries(m.Attributes, m.Source).key(),
 			nullIfEmpty(m.StartTS),
 			nullIfEmpty(exemplars),
+			storedAt,
 		)
 		if err != nil {
 			return fmt.Errorf("insert sentry_metrics: %w", err)

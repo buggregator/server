@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"time"
 )
 
 // storeTransaction stores a parsed transaction with its spans, upserting the
@@ -83,10 +84,11 @@ func storeTransaction(db *sql.DB, txn *Transaction, payload json.RawMessage, pro
 		parentSpanID = txn.Contexts.Trace.ParentSpanID
 	}
 
+	storedAt := time.Now().UnixMicro()
 	_, err = dbTx.Exec(
 		`INSERT INTO sentry_transactions
-			(id, event_id, trace_id, transaction_name, op, status, start_ts, end_ts, duration_ms, environment, release, measurements, payload, project_id, service_name, parent_span_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, event_id, trace_id, transaction_name, op, status, start_ts, end_ts, duration_ms, environment, release, measurements, payload, project_id, service_name, parent_span_id, stored_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		txnID,
 		txn.EventID,
 		traceID,
@@ -103,6 +105,7 @@ func storeTransaction(db *sql.DB, txn *Transaction, payload json.RawMessage, pro
 		project,
 		nullIfEmpty(txnService),
 		nullIfEmpty(parentSpanID),
+		storedAt,
 	)
 	if err != nil {
 		return "", fmt.Errorf("insert sentry_transactions: %w", err)
@@ -128,8 +131,8 @@ func storeTransaction(db *sql.DB, txn *Transaction, payload json.RawMessage, pro
 	if len(txn.Spans) > 0 {
 		stmt, err := dbTx.Prepare(
 			`INSERT INTO sentry_spans
-				(id, span_id, transaction_id, trace_id, parent_span_id, op, description, status, start_ts, end_ts, duration_ms, service_name, peer_address, peer_type, is_error, attributes, project_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				(id, span_id, transaction_id, trace_id, parent_span_id, op, description, status, start_ts, end_ts, duration_ms, service_name, peer_address, peer_type, is_error, attributes, project_id, stored_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		if err != nil {
 			return "", fmt.Errorf("prepare sentry_spans: %w", err)
@@ -175,6 +178,7 @@ func storeTransaction(db *sql.DB, txn *Transaction, payload json.RawMessage, pro
 				isError,
 				attrs,
 				project,
+				storedAt,
 			)
 			if err != nil {
 				return "", fmt.Errorf("insert sentry_spans: %w", err)
@@ -218,14 +222,15 @@ func storeSpansV2(db *sql.DB, spans []RawSpan, sdk *SDK, project string) error {
 
 	stmt, err := dbTx.Prepare(
 		`INSERT INTO sentry_spans
-			(id, span_id, transaction_id, trace_id, parent_span_id, op, description, status, start_ts, end_ts, duration_ms, service_name, peer_address, peer_type, is_error, attributes, project_id, source)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, span_id, transaction_id, trace_id, parent_span_id, op, description, status, start_ts, end_ts, duration_ms, service_name, peer_address, peer_type, is_error, attributes, project_id, source, stored_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("prepare sentry_spans: %w", err)
 	}
 	defer stmt.Close()
 
+	storedAt := time.Now().UnixMicro()
 	for traceID, group := range traceSpans {
 		traceErrors := 0
 
@@ -254,7 +259,7 @@ func storeSpansV2(db *sql.DB, spans []RawSpan, sdk *SDK, project string) error {
 
 		for _, span := range group {
 			if span.IsSegment {
-				if err := storeSegment(dbTx, traceID, span, project); err != nil {
+				if err := storeSegment(dbTx, traceID, span, project, storedAt); err != nil {
 					return err
 				}
 				continue
@@ -302,6 +307,7 @@ func storeSpansV2(db *sql.DB, spans []RawSpan, sdk *SDK, project string) error {
 				attrs,
 				project,
 				spanSource(span.Source),
+				storedAt,
 			)
 			if err != nil {
 				return fmt.Errorf("insert sentry_spans: %w", err)
@@ -324,7 +330,7 @@ func storeSpansV2(db *sql.DB, spans []RawSpan, sdk *SDK, project string) error {
 
 // storeSegment stores a segment span as a transaction. Its event_id is made
 // from the trace and span ids, so a segment sent twice is stored once.
-func storeSegment(dbTx *sql.Tx, traceID string, span RawSpan, project string) error {
+func storeSegment(dbTx *sql.Tx, traceID string, span RawSpan, project string, storedAt int64) error {
 	// An OTel segment keeps its structured attributes in the payload, for
 	// the trace detail.
 	payload, _ := json.Marshal(struct {
@@ -337,8 +343,8 @@ func storeSegment(dbTx *sql.Tx, traceID string, span RawSpan, project string) er
 	durationMS := computeDurationMS(span.StartTimestamp.Number(), span.Timestamp.Number())
 	res, err := dbTx.Exec(
 		`INSERT OR IGNORE INTO sentry_transactions
-			(id, event_id, trace_id, transaction_name, op, status, start_ts, end_ts, duration_ms, environment, release, measurements, payload, project_id, source, service_name, parent_span_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+			(id, event_id, trace_id, transaction_name, op, status, start_ts, end_ts, duration_ms, environment, release, measurements, payload, project_id, source, service_name, parent_span_id, stored_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
 		txnID,
 		traceID+"-"+span.SpanID,
 		traceID,
@@ -355,6 +361,7 @@ func storeSegment(dbTx *sql.Tx, traceID string, span RawSpan, project string) er
 		spanSource(span.Source),
 		nullIfEmpty(extractServiceName(span, nil)),
 		nullIfEmpty(span.ParentSpanID),
+		storedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert segment transaction: %w", err)

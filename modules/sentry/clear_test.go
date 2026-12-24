@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/storage"
 )
 
@@ -261,3 +263,117 @@ func TestClearSentry_MigrationPutsOldRowsInDefault(t *testing.T) {
 
 // noAuth stands in for the API auth middleware with auth off.
 func noAuth(next http.Handler) http.Handler { return next }
+
+// until keeps the rows stored after it, whatever time the client wrote in
+// them, and recounts a trace that lost only a part of its spans.
+func TestClearSentry_Until(t *testing.T) {
+	db, mux := clearTestDB(t)
+	seedProject(t, db, "shop", "e-old", "trace-old")
+	seedProject(t, db, "shop", "e-old-shared", "trace-shared")
+	seedProject(t, db, "billing", "e-billing", "trace-billing")
+	time.Sleep(2 * time.Millisecond)
+	until := time.Now().UnixMicro()
+	time.Sleep(2 * time.Millisecond)
+	// Its spans say 1970, as those of every seed: they came after until.
+	seedProject(t, db, "shop", "e-new", "trace-shared")
+	for u, us := range map[string]int64{"e-old": until, "e-old-shared": until - 1, "e-billing": until - 1, "e-new": until + 1} {
+		if _, err := db.Exec(`INSERT INTO events (uuid, type, payload, timestamp, project) VALUES (?, 'sentry', '{}', ?, 'shop')`,
+			u, event.Until(us).String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	clear(t, mux, "?project=shop&until="+event.Until(until).String())
+
+	for _, table := range []string{"sentry_error_events", "sentry_transactions", "sentry_logs", "sentry_metrics"} {
+		if n := countRows(t, db, table, "WHERE project_id = 'shop'"); n != 1 {
+			t.Errorf("%s: %d shop rows, want the new one", table, n)
+		}
+		if n := countRows(t, db, table, "WHERE project_id = 'billing'"); n != 1 {
+			t.Errorf("%s: %d billing rows, want 1", table, n)
+		}
+	}
+	if n := countRows(t, db, "sentry_error_events", "WHERE event_id = 'e-new'"); n != 1 {
+		t.Error("new error deleted")
+	}
+	if n := countRows(t, db, "sentry_exceptions", ""); n != 2 {
+		t.Errorf("%d exceptions, want 2", n)
+	}
+	if n := countRows(t, db, "sentry_spans", "WHERE project_id = 'shop'"); n != 3 {
+		t.Errorf("%d shop spans, want the new 3", n)
+	}
+	if n := countRows(t, db, "sentry_feedback", "WHERE project_id = 'shop'"); n != 2 {
+		t.Errorf("%d shop feedback, want the new 2", n)
+	}
+	if n := countRows(t, db, "sentry_traces", "WHERE trace_id = 'trace-old'"); n != 0 {
+		t.Error("old trace left")
+	}
+	if n := countRows(t, db, "sentry_traces", "WHERE trace_id = 'trace-shared' AND span_count = 3 AND error_count = 1"); n != 1 {
+		t.Error("shared trace not recounted to the new rows")
+	}
+}
+
+// Rows from before the stored_at column go by their own time, whole second
+// included: a bound inside that second keeps them.
+func TestClearSentry_Until_RowsWithoutStoredAt(t *testing.T) {
+	db, mux := clearTestDB(t)
+	for _, q := range []string{
+		`INSERT INTO sentry_logs (id, level, body, project_id, received_at) VALUES ('in', 'info', 'x', 'shop', '2026-01-02 03:04:05'), ('past', 'info', 'x', 'shop', '2026-01-02 03:04:04')`,
+		`INSERT INTO sentry_spans (id, span_id, trace_id, project_id, start_ts) VALUES ('in', 's', 't', 'shop', '2026-01-02T03:04:05.100Z'), ('past', 's2', 't', 'shop', '2026-01-02T03:04:04.900Z')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear(t, mux, "?until=1767323045.5") // 2026-01-02 03:04:05.5
+	for _, table := range []string{"sentry_logs", "sentry_spans"} {
+		if countRows(t, db, table, "WHERE id = 'in'") != 1 || countRows(t, db, table, "") != 1 {
+			t.Errorf("%s: want only the row of the bound's second", table)
+		}
+	}
+}
+
+// A cron run that came after until stays, and its monitor shows it; a
+// monitor whose runs all went loses its status.
+func TestClearSentry_Until_CronRuns(t *testing.T) {
+	db, mux := clearTestDB(t)
+	old := time.Now().Add(-time.Minute)
+	newer := old.Add(10 * time.Second)
+	for _, c := range []struct {
+		slug, id, status string
+		at               time.Time
+	}{
+		{"both", "r1", cronError, old}, {"both", "r2", cronOK, newer}, {"gone", "r3", cronOK, old},
+		{"closed-later", "r4", cronInProgress, old}, {"closed-later", "r4", cronOK, newer},
+	} {
+		if _, err := recordCheckIn(db, cronCheckIn{Project: "shop", Slug: c.slug, CheckInID: c.id, Status: c.status, Source: cronSourceSentry}, c.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear(t, mux, "?until="+event.Until(old.UnixMicro()).String())
+
+	if countRows(t, db, "cron_checkins", "") != 2 || countRows(t, db, "cron_checkins", "WHERE check_in_id IN ('r2', 'r4')") != 2 {
+		t.Error("want only the runs r2 and r4")
+	}
+	if countRows(t, db, "cron_monitors", "WHERE slug IN ('both', 'closed-later') AND last_status = 'ok' AND last_checkin_at IS NOT NULL") != 2 {
+		t.Error("a monitor with a newer run lost its status")
+	}
+	if countRows(t, db, "cron_monitors", "WHERE slug = 'gone' AND last_status = '' AND last_checkin_at IS NULL") != 1 {
+		t.Error("a monitor without runs kept its status")
+	}
+}
+
+func TestClearSentry_Until_Bad(t *testing.T) {
+	db, mux := clearTestDB(t)
+	seedProject(t, db, "shop", "e", "t")
+	for _, v := range []string{"", "0", "abc", "null", "1767323045123"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/sentry/all?until="+v, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("until=%q: %d, want 400", v, w.Code)
+		}
+	}
+	if countRows(t, db, "sentry_logs", "") != 1 {
+		t.Error("a bad until deleted rows")
+	}
+}

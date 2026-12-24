@@ -332,7 +332,7 @@ paths:
       summary: The audit log, newest first (only when auth is on)
       description: 'Sign-ins (`login`, `login_denied`), `logout`, `settings.update` and every non-GET call of a protected
         route (`events.clear`, `event.delete`, `sentry.clear`, `smtp.clear`, else the route pattern such as `POST /api/mocks`).
-        A clear adds what it removed to `target` (`type=`, `project=`, `uuids=<count>`, `keep_pinned`). Kept 90 days.
+        A clear adds what it removed to `target` (`type=`, `project=`, `uuids=<count>`, `keep_pinned`, `until=`). Kept 90 days.
         Only for `auth.admin_emails`; none set: every signed-in user sees every entry, with emails and IPs. `ip` is
         the TCP peer: behind a reverse proxy it is the proxy''s address. The route exists only when auth is on.'
       security:
@@ -658,10 +658,13 @@ paths:
       summary: Delete events (all, or by type, project or UUIDs)
       description: 'With no body, or an empty JSON object, deletes every event: use it to start each test from a clean state.
 
-        With `uuids`, only those events are deleted (`keep_pinned` still applies); `type` and `project` are then ignored.
-        Without `uuids`, `type`, `project` and `keep_pinned` combine.
+        With `uuids`, only those events are deleted (`keep_pinned` and `until` still apply); `type` and `project` are then ignored.
+        Without `uuids`, `type`, `project`, `keep_pinned` and `until` combine.
 
-        A body that is not valid JSON is refused with 400 and deletes nothing.'
+        A body that is not valid JSON is refused with 400 and deletes nothing.
+
+        Open pages get `events.cleared` over the WebSocket. With `until` its data is `until` with the `type`, `uuids`
+        and `keep_pinned` of the request; without `until` there is no data.'
       security:
       - authToken: []
       requestBody:
@@ -685,6 +688,12 @@ paths:
                 keep_pinned:
                   type: boolean
                   description: Keep pinned events
+                until:
+                  type: number
+                  description: >-
+                    Only events that came at this moment or before (unix seconds with a fraction, as an event's
+                    `timestamp`); newer ones stay. Since 2.24.0. Not a number, zero, negative or later than the
+                    server's clock is 400: take the moment from `GET /api/events/cursor`.
       responses:
         '400':
           $ref: '#/components/responses/Error'
@@ -3001,7 +3010,16 @@ paths:
         schema:
           type: string
           default: 'false'
+      - name: until
+        in: query
+        description: >-
+          Delete only what came at this moment or before (unix seconds with a fraction, as `until` of
+          `DELETE /api/events`). Since 2.24.0. Not a number, zero, negative or later than the server's clock is 400.
+        schema:
+          type: number
       responses:
+        '400':
+          $ref: '#/components/responses/Error'
         '200':
           description: Data deleted.
           content:

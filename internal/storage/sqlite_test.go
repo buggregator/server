@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -499,5 +500,58 @@ func TestSQLiteStore_OnDelete(t *testing.T) {
 		if got := take(); !reflect.DeepEqual(got, st.want) {
 			t.Errorf("%s: hook got %v, want %v", st.name, got, st.want)
 		}
+	}
+}
+
+// Until keeps every event newer than the bound, by a microsecond too, and
+// combines with the other options.
+func TestSQLiteStore_DeleteAll_Until(t *testing.T) {
+	const bound = event.Until(1767323045_123456)
+	for _, tc := range []struct {
+		name string
+		opts event.DeleteOptions
+		left string
+	}{
+		{"alone", event.DeleteOptions{}, "after,later"},
+		{"type", event.DeleteOptions{Type: "ray"}, "after,at,before,later,pinned"},
+		{"project", event.DeleteOptions{Project: "b"}, "after,at,later,pinned,ray"},
+		{"keep pinned", event.DeleteOptions{KeepPinned: true}, "after,later,pinned"},
+		{"uuids", event.DeleteOptions{UUIDs: []string{"at", "after", "pinned"}, KeepPinned: true}, "after,before,later,pinned,ray"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewSQLiteStore(setupTestDB(t))
+			ctx := context.Background()
+			add := func(uuid, typ, project string, us int64, pinned bool) {
+				ev := makeEvent(uuid, typ, project)
+				ev.Timestamp, ev.IsPinned = float64(us)/1_000_000, pinned
+				if err := store.Store(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := int64(bound)
+			add("before", "sentry", "b", at-1, false)
+			add("ray", "ray", "a", at-1_000_000, false)
+			add("pinned", "sentry", "a", at-5, true)
+			add("at", "sentry", "a", at, false)
+			add("after", "sentry", "b", at+1, false)
+			add("later", "ray", "b", at+3_000_000, false)
+
+			tc.opts.Until = bound
+			if err := store.DeleteAll(ctx, tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			all, err := store.FindAll(ctx, event.FindOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var left []string
+			for _, ev := range all {
+				left = append(left, ev.UUID)
+			}
+			sort.Strings(left)
+			if got := strings.Join(left, ","); got != tc.left {
+				t.Errorf("left %s, want %s", got, tc.left)
+			}
+		})
 	}
 }

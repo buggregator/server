@@ -118,7 +118,7 @@ func checkCrons(db *sql.DB, now time.Time, downtimes []cronWindow) ([]string, er
 	}
 	rows.Close()
 	for _, h := range timeouts {
-		if _, err := tx.Exec(`UPDATE cron_checkins SET status = 'timeout' WHERE id = ?`, h.id); err != nil {
+		if _, err := tx.Exec(`UPDATE cron_checkins SET status = 'timeout', stored_at = ? WHERE id = ?`, now.UnixMicro(), h.id); err != nil {
 			return nil, err
 		}
 		// The slots the hung run sat on are its fault, not missed runs:
@@ -169,8 +169,8 @@ func checkCrons(db *sql.DB, now time.Time, downtimes []cronWindow) ([]string, er
 			}
 		}
 		id := strings.ReplaceAll(event.GenerateUUID(), "-", "")
-		if _, err := tx.Exec(`INSERT INTO cron_checkins (monitor_id, check_in_id, status, started_at, source, server_made, expected_at)
-			VALUES (?, ?, ?, ?, ?, 1, ?)`, m.ID, id, status, cronTime(slot), m.Source, cronTime(slot)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO cron_checkins (monitor_id, check_in_id, status, started_at, source, server_made, expected_at, stored_at)
+			VALUES (?, ?, ?, ?, ?, 1, ?, ?)`, m.ID, id, status, cronTime(slot), m.Source, cronTime(slot), now.UnixMicro()); err != nil {
 			return nil, err
 		}
 		// One row per gap: skip the slots whose margin has passed too.

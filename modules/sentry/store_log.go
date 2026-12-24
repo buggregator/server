@@ -24,14 +24,15 @@ func storeLogs(db *sql.DB, logs []LogRecord, project string) error {
 
 	stmt, err := tx.Prepare(
 		`INSERT INTO sentry_logs
-			(id, trace_id, span_id, level, severity_number, body, attributes, log_ts, project_id, source, service_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, trace_id, span_id, level, severity_number, body, attributes, log_ts, project_id, source, service_name, stored_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("prepare sentry_logs: %w", err)
 	}
 	defer stmt.Close()
 
+	storedAt := time.Now().UnixMicro()
 	for _, log := range logs {
 		id := event.GenerateUUID()
 
@@ -62,6 +63,7 @@ func storeLogs(db *sql.DB, logs []LogRecord, project string) error {
 			project,
 			spanSource(log.Source),
 			nullIfEmpty(firstNonEmpty(log.ServiceName, sentryLogService(log.Attributes))),
+			storedAt,
 		)
 		if err != nil {
 			return fmt.Errorf("insert sentry_logs: %w", err)

@@ -59,7 +59,7 @@ func TestHub_RPCAuditedWithPeerIP(t *testing.T) {
 	waitClients(t, h, 1)
 	c.send(`{"id":1,"connect":{"token":"` + token + `"}}`)
 	c.next()
-	c.send(`{"id":2,"rpc":{"method":"delete:api/events","data":{"token":"` + token + `","type":"sentry","uuids":["a","b"],"keep_pinned":true}}}`)
+	c.send(`{"id":2,"rpc":{"method":"delete:api/events","data":{"token":"` + token + `","type":"sentry","uuids":["a","b"],"keep_pinned":true,"until":1767323045.25}}}`)
 	if reply := c.next(); !strings.Contains(toJSON(reply), `"code":204`) {
 		t.Fatalf("rpc reply %v", reply)
 	}
@@ -71,7 +71,7 @@ func TestHub_RPCAuditedWithPeerIP(t *testing.T) {
 	if e.IP != "127.0.0.1" || e.Action != "events.clear" || e.UserLabel != "ann@acme.com" {
 		t.Errorf("entry %+v, want ip 127.0.0.1", e)
 	}
-	if e.Target != "/api/events type=sentry uuids=2 keep_pinned" {
+	if e.Target != "/api/events type=sentry uuids=2 keep_pinned until=1767323045.25" {
 		t.Errorf("target %q", e.Target)
 	}
 }

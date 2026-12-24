@@ -3,12 +3,15 @@ package sentry
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/event"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
 )
 
@@ -48,13 +51,22 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 //	DELETE /api/sentry/all                      every project, everything (as before)
 //	DELETE /api/sentry/all?project=shop         only the project "shop"
 //	DELETE /api/sentry/all?keep_pinned=1        keep errors whose event is pinned
+//	DELETE /api/sentry/all?until=1767323045.5   keep what came after that moment (unix seconds)
 //
-// Both parameters combine.
+// The parameters combine.
 func handleClearAll(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		keepPinned, _ := strconv.ParseBool(q.Get("keep_pinned"))
-		if err := clearSentry(db, strings.TrimSpace(q.Get("project")), keepPinned); err != nil {
+		var until event.Until
+		if q.Has("until") {
+			var err error
+			if until, err = event.ParseUntil(strings.TrimSpace(q.Get("until"))); err != nil {
+				apiError(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		if err := clearSentry(db, strings.TrimSpace(q.Get("project")), keepPinned, until); err != nil {
 			apiError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -64,15 +76,15 @@ func handleClearAll(db *sql.DB) http.HandlerFunc {
 
 // clearSentry deletes the Sentry rows of one project (every project when
 // project is empty), keeping errors whose event is pinned when keepPinned is
-// set. Foreign keys are not enforced, so child rows are deleted explicitly.
-func clearSentry(db *sql.DB, project string, keepPinned bool) error {
+// set, and rows stored after until when it is given. Foreign keys are not enforced, so child rows are deleted explicitly.
+func clearSentry(db *sql.DB, project string, keepPinned bool, until event.Until) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if project == "" && !keepPinned {
+	if project == "" && !keepPinned && until == 0 {
 		for _, t := range []string{
 			"sentry_breadcrumbs", "sentry_exceptions", "sentry_error_events",
 			"sentry_spans", "sentry_queue_jobs", "sentry_transactions", "sentry_traces",
@@ -90,31 +102,34 @@ func clearSentry(db *sql.DB, project string, keepPinned bool) error {
 		return tx.Commit()
 	}
 
-	var where string // " WHERE project_id = ?" or ""
+	// where joins the project and conds into " WHERE …", or "".
 	var args []any
 	if project != "" {
-		where, args = " WHERE project_id = ?", []any{project}
+		args = []any{project}
 	}
-
-	errWhere := where
-	if keepPinned {
-		pinned := "event_id NOT IN (SELECT uuid FROM events WHERE is_pinned = 1)"
-		if errWhere == "" {
-			errWhere = " WHERE " + pinned
-		} else {
-			errWhere += " AND " + pinned
+	where := func(conds ...string) string {
+		if project != "" {
+			conds = append([]string{"project_id = ?"}, conds...)
 		}
+		conds = slices.DeleteFunc(conds, func(c string) bool { return c == "" })
+		if len(conds) == 0 {
+			return ""
+		}
+		return " WHERE " + strings.Join(conds, " AND ")
 	}
-
-	// Feedback on a pinned error is kept with it.
-	fbWhere := where
+	errPinned, fbPinned := "", ""
 	if keepPinned {
-		pinned := "(event_id = '' OR event_id NOT IN (SELECT uuid FROM events WHERE is_pinned = 1))"
-		if fbWhere == "" {
-			fbWhere = " WHERE " + pinned
-		} else {
-			fbWhere += " AND " + pinned
-		}
+		errPinned = "event_id NOT IN (SELECT uuid FROM events WHERE is_pinned = 1)"
+		// Feedback on a pinned error is kept with it.
+		fbPinned = "(event_id = '' OR event_id NOT IN (SELECT uuid FROM events WHERE is_pinned = 1))"
+	}
+	errWhere := where(errPinned, errorUntil(until))
+	spanWhere := where(storedUntil(until, "start_ts"))
+	rowWhere := where(storedUntil(until, "received_at"))
+	fbWhere := where(fbPinned, storedUntil(until, "received_at"))
+	runWhere := `monitor_id IN (SELECT id FROM cron_monitors` + where() + `)`
+	if until > 0 {
+		runWhere += " AND " + storedUntil(until, "COALESCE(finished_at, started_at)")
 	}
 
 	// Traces are shared by trace_id across projects: remember the ones this
@@ -122,19 +137,22 @@ func clearSentry(db *sql.DB, project string, keepPinned bool) error {
 	stmts := []string{
 		`CREATE TEMP TABLE IF NOT EXISTS sentry_clear_traces (trace_id TEXT PRIMARY KEY)`,
 		`DELETE FROM sentry_clear_traces`,
-		`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_spans` + where,
-		`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_transactions` + where,
+		`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_spans` + spanWhere,
+		`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_transactions` + spanWhere,
 		`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN (SELECT id FROM sentry_error_events` + errWhere + `)`,
 		`DELETE FROM sentry_exceptions WHERE error_event_id IN (SELECT id FROM sentry_error_events` + errWhere + `)`,
 		`DELETE FROM sentry_error_events` + errWhere,
-		`DELETE FROM sentry_spans` + where,
-		`DELETE FROM sentry_transactions` + where,
+		`DELETE FROM sentry_spans` + spanWhere,
+		`DELETE FROM sentry_transactions` + spanWhere,
 		`DELETE FROM sentry_queue_jobs WHERE transaction_id NOT IN (SELECT id FROM sentry_transactions)`,
-		`DELETE FROM sentry_logs` + where,
-		`DELETE FROM sentry_metrics` + where,
+		`DELETE FROM sentry_logs` + rowWhere,
+		`DELETE FROM sentry_metrics` + rowWhere,
 		`DELETE FROM sentry_feedback` + fbWhere,
-		`DELETE FROM cron_checkins WHERE monitor_id IN (SELECT id FROM cron_monitors` + where + `)`,
-		`UPDATE cron_monitors SET last_status = '', last_checkin_at = NULL` + where,
+		`DELETE FROM cron_checkins WHERE ` + runWhere,
+		// A monitor shows its newest run left; with none left, no status.
+		`UPDATE cron_monitors SET
+			last_status = COALESCE((SELECT status FROM cron_checkins c WHERE c.monitor_id = cron_monitors.id ORDER BY started_at DESC, id DESC LIMIT 1), ''),
+			last_checkin_at = CASE WHEN EXISTS (SELECT 1 FROM cron_checkins c WHERE c.monitor_id = cron_monitors.id) THEN last_checkin_at END` + where(),
 	}
 	stmts = append(stmts, tidyTracesStmts...)
 	for _, st := range stmts {
@@ -147,6 +165,26 @@ func clearSentry(db *sql.DB, project string, keepPinned bool) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// storedUntil is the condition for rows stored at until or before; "" without
+// a bound. Rows from before the stored_at column go by the end of the second
+// in column (its text time), so none is taken too early.
+func storedUntil(until event.Until, column string) string {
+	if until == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`COALESCE(stored_at, CAST(strftime('%%s', %s) AS INTEGER) * 1000000 + 999999, 0) <= %d`, column, until)
+}
+
+// errorUntil is storedUntil for errors: an error goes with its event card, by
+// the card's time; one without a card by the second it was received in.
+func errorUntil(until event.Until) string {
+	if until == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`COALESCE((SELECT CAST(timestamp AS REAL) FROM events WHERE uuid = event_id),
+		CAST(strftime('%%s', received_at) AS INTEGER) + 0.999999) <= CAST('%s' AS REAL)`, until)
 }
 
 // tidyTracesStmts drop the traces listed in the temp table

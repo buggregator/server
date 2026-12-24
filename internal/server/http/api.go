@@ -252,11 +252,21 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			Project    string   `json:"project"`
 			UUIDs      []string `json:"uuids"`
 			KeepPinned bool     `json:"keep_pinned"`
+			// Raw: a null (a NaN in JavaScript) must not read as "no bound".
+			Until json.RawMessage `json:"until"`
 		}
 		// No body deletes everything; a body that does not parse must not.
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 			writeError(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 			return
+		}
+		var until event.Until
+		if body.Until != nil {
+			var err error
+			if until, err = event.ParseUntil(string(body.Until)); err != nil {
+				writeError(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 
 		opts := event.DeleteOptions{
@@ -264,12 +274,13 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			Project:    body.Project,
 			UUIDs:      body.UUIDs,
 			KeepPinned: body.KeepPinned,
+			Until:      until,
 		}
 		if err := store.DeleteAll(r.Context(), opts); err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		es.BroadcastCleared(body.Type, body.Project)
+		es.BroadcastCleared(opts)
 		writeJSON(w, map[string]any{"status": true})
 	})
 

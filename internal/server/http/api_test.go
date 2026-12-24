@@ -337,6 +337,50 @@ func TestAPI_DeleteAll_KeepPinned(t *testing.T) {
 	}
 }
 
+// until keeps the events newer than it, over HTTP and over the WebSocket RPC
+// the UI uses; a bad one is 400 and deletes nothing.
+func TestAPI_DeleteAll_Until(t *testing.T) {
+	calls := map[string]func(mux *http.ServeMux, body string) int{
+		"http": func(mux *http.ServeMux, body string) int {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/events", strings.NewReader(body)))
+			return w.Code
+		},
+		"rpc": func(mux *http.ServeMux, body string) int {
+			out, err := ws.NewMuxRPCHandler(mux).HandleRPC("DELETE", "api/events", json.RawMessage(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res struct{ Code int }
+			json.Unmarshal(out, &res)
+			return res.Code
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			mux, store := setupAPI(t)
+			ctx := context.Background()
+			for u, ts := range map[string]float64{"old": 1767323044, "at": 1767323045.123456, "new": 1767323045.123457} {
+				store.Store(ctx, event.Event{UUID: u, Type: "sentry", Payload: json.RawMessage(`{}`), Timestamp: ts, Project: "default"})
+			}
+			for _, until := range []string{`null`, `"1767323045"`, `0`, `-1`, `{}`, `1767323045123`} {
+				if code := call(mux, `{"until":`+until+`}`); code != http.StatusBadRequest {
+					t.Errorf("until %s: %d, want 400", until, code)
+				}
+			}
+			if all, _ := store.FindAll(ctx, event.FindOptions{}); len(all) != 3 {
+				t.Fatalf("after bad values %d events, want 3", len(all))
+			}
+			if code := call(mux, `{"until":1767323045.123456}`); code != http.StatusOK {
+				t.Fatalf("status %d", code)
+			}
+			if all, _ := store.FindAll(ctx, event.FindOptions{}); len(all) != 1 || all[0].UUID != "new" {
+				t.Errorf("left %v, want only new", all)
+			}
+		})
+	}
+}
+
 func TestAPI_Projects(t *testing.T) {
 	mux, _ := setupAPI(t)
 
