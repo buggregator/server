@@ -16,6 +16,9 @@ import (
 // no parent span, then the earliest. idx_sentry_txn_trace_root covers it.
 const rootOrder = `(r.parent_span_id IS NOT NULL), r.start_ts, r.id`
 
+// tracesByIDsMax caps ?ids of the traces list.
+const tracesByIDsMax = 100
+
 func handleTracesList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		res, code, err := tracesList(db, r)
@@ -29,7 +32,20 @@ func handleTracesList(db *sql.DB) http.HandlerFunc {
 
 // tracesList is GET /api/sentry/traces, shared with the MCP tool.
 func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
-	limit, offset := pagination(r, 50)
+	// ?ids: only these traces, by default all of them on one page. An id that
+	// is not stored has no row; no ids at all give an empty list.
+	ids, byID := idsParam(r), r.URL.Query().Has("ids")
+	if len(ids) > tracesByIDsMax {
+		return nil, http.StatusBadRequest, fmt.Errorf("at most %d ids", tracesByIDsMax)
+	}
+	defaultLimit := 50
+	if byID {
+		defaultLimit = tracesByIDsMax
+	}
+	limit, offset := pagination(r, defaultLimit)
+	if byID && len(ids) == 0 {
+		return listResponse([]map[string]any{}, 0, currentPage(offset, limit), limit), http.StatusOK, nil
+	}
 	source, ok := sourceParam(r)
 	if !ok {
 		return nil, http.StatusBadRequest, errors.New("source must be sentry or otel")
@@ -47,7 +63,19 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 
 	// Filters apply to the root row, so the period uses idx_sentry_txn_start.
 	conditions, args = appendTimeConditions(conditions, args, r, "t.start_ts", true)
-	conditions, args = appendProject(conditions, args, r, "t.project_id")
+	if byID {
+		conditions = append(conditions, "t.trace_id IN (?"+strings.Repeat(", ?", len(ids)-1)+")")
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		// Found by trace, so the project's index stays out: traceProjectClause.
+		if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" {
+			conditions = append(conditions, "+t.project_id = ?")
+			args = append(args, project)
+		}
+	} else {
+		conditions, args = appendProject(conditions, args, r, "t.project_id")
+	}
 	if v := r.URL.Query().Get("environment"); v != "" {
 		conditions = append(conditions, "t.environment = ?")
 		args = append(args, v)

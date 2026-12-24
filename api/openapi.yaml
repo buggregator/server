@@ -3969,6 +3969,12 @@ paths:
       security:
       - authToken: []
       parameters:
+      - name: ids
+        in: query
+        description: Only these traces, comma separated (or the parameter repeated), at most 100. An id that is not stored has
+          no row. The other filters still apply; `limit` is then 100 by default.
+        schema:
+          type: string
       - name: project
         in: query
         description: Project key. Also narrows the preview spans. Without it every project is read.
@@ -4064,6 +4070,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryTraceList'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
@@ -4514,6 +4522,12 @@ paths:
       security:
       - authToken: []
       parameters:
+      - name: ids
+        in: query
+        description: Only these traces, comma separated (or the parameter repeated), at most 100. An id that is not stored has
+          no row. The other filters still apply; `limit` is then 100 by default.
+        schema:
+          type: string
       - name: project
         in: query
         description: Project key. Also narrows the preview spans. Without it every project is read.
@@ -4609,6 +4623,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryTraceList'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
