@@ -19,6 +19,7 @@ func TestFacets_SDKFixtures(t *testing.T) {
 		"release":     {"shop@1.2.3"},
 		"user":        {"dev@example.com"},
 		"tag:feature": {"checkout"},
+		"trace":       {"b3f9f67d83fa47888754671d28d3a213"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("node facets = %v, want %v", got, want)
@@ -61,7 +62,7 @@ func TestFacets_Shapes(t *testing.T) {
 
 // PHP encodes an empty array as []: a [] user must not lose the other facets.
 func TestFacets_PHPEmptyArrays(t *testing.T) {
-	got := event.FacetMap((&previewMapper{}).Facets(json.RawMessage(`{"server_name":"php-1","user":[],"tags":[],"release":null}`)))
+	got := event.FacetMap((&previewMapper{}).Facets(json.RawMessage(`{"server_name":"php-1","user":[],"tags":[],"contexts":[],"release":null}`)))
 	if !reflect.DeepEqual(got, map[string][]string{"host": {"php-1"}}) {
 		t.Errorf("got %v", got)
 	}

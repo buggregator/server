@@ -118,16 +118,7 @@ const tracesKnownMax = 200
 // now, not at ingest. ?project narrows it.
 func handleTracesKnown(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var ids []string
-		seen := map[string]bool{}
-		for _, v := range r.URL.Query()["ids"] {
-			for _, id := range strings.Split(v, ",") {
-				if id = strings.TrimSpace(id); id != "" && !seen[id] {
-					seen[id] = true
-					ids = append(ids, id)
-				}
-			}
-		}
+		ids := idsParam(r)
 		if len(ids) > tracesKnownMax {
 			apiError(w, "at most 200 ids", http.StatusBadRequest)
 			return
@@ -161,4 +152,19 @@ func handleTracesKnown(db *sql.DB) http.HandlerFunc {
 		}
 		apiJSON(w, map[string]any{"known": known})
 	}
+}
+
+// idsParam reads ?ids: comma separated or the parameter repeated, each once.
+func idsParam(r *http.Request) []string {
+	var ids []string
+	seen := map[string]bool{}
+	for _, v := range r.URL.Query()["ids"] {
+		for _, id := range strings.Split(v, ",") {
+			if id = strings.TrimSpace(id); id != "" && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
