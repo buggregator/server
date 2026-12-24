@@ -10371,7 +10371,9 @@ components:
             $ref: '#/components/schemas/RelatedItem'
         nearby:
           type: array
-          description: What only happened at about the same time, by time. A guess.
+          description: >-
+            What only happened at about the same time, by time. A guess. A transaction that began over an hour before the
+            window is left out, even if it still ran in it.
           items:
             $ref: '#/components/schemas/RelatedItem'
         counts:

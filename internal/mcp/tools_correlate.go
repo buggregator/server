@@ -24,7 +24,7 @@ func registerCorrelateTools(server *sdkmcp.Server, db *sql.DB) {
 		Name: "debug_correlate",
 		Description: "What else happened around one failure, in one call: a timeline of exceptions, failed spans, requests (transactions), logs, HTTP calls, mail, SMS, var-dumps, Ray dumps and profiles. " +
 			"Give one of uuid (any event), trace_id, request_id or at. " +
-			"matched_by says how sure each item is: trace and request_id items belong to the same request; time items only happened close to it and may be unrelated. Items of another trace are left out (other_traces counts them). " +
+			"matched_by says how sure each item is: trace and request_id items belong to the same request; time items only happened close to it and may be unrelated; a request that began over an hour before the window is not among them. Items of another trace are left out (other_traces counts them). " +
 			"truncated=true: too much happened and only part was read, failures first; counts are too low and quiet items may be missing; narrow window_sec or project. " +
 			"likely_cause is the earliest failure, a starting point and not a verdict. " +
 			"Read an item in full by its kind: exception → sentry_event, transaction and span → trace_get with its trace_id, log → logs_list, http → http_get, mail → smtp_get, dump → vardump_get, profile → profiler_top, the rest → event_get.",

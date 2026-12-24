@@ -109,8 +109,11 @@ type correlation struct {
 	project string
 	// tiedProjectsOnly: see Input.
 	tiedProjectsOnly bool
-	items            map[string]*Item
-	traces           []string
+	// sentry: the Sentry tables are there (sentry.HasSignals). Without them
+	// only the feed is read.
+	sentry bool
+	items  map[string]*Item
+	traces []string
 	// center is where a capped read keeps its rows, by the server's clock;
 	// 0 = not known. truncated: some read hit its cap.
 	center    float64
@@ -152,6 +155,10 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 	}
 
 	c := &correlation{db: db, project: in.Project, tiedProjectsOnly: in.TiedProjectsOnly, items: map[string]*Item{}}
+	var err error
+	if c.sentry, err = sentry.HasSignals(ctx, db); err != nil {
+		return nil, fmt.Errorf("failed to look for the Sentry tables: %w", err)
+	}
 	anchor, err := c.anchor(ctx, in)
 	if err != nil {
 		return nil, err
@@ -270,7 +277,7 @@ func (c *correlation) anchor(ctx context.Context, in Input) (float64, error) {
 		}
 		it := list[0]
 		if it.TraceID == "" && (it.Type == "sentry" || it.Type == "profiler") {
-			if it.TraceID, err = sentry.EventTraceID(ctx, c.db, it.ID); err != nil {
+			if it.TraceID, err = sentry.EventTraceID(ctx, c.db, it.ID, c.sentry); err != nil {
 				return 0, fmt.Errorf("failed to find the event's trace: %w", err)
 			}
 		}
@@ -301,9 +308,11 @@ func (c *correlation) anchor(ctx context.Context, in Input) (float64, error) {
 			c.addTrace(it.TraceID)
 			c.add(it, ByRequest)
 		}
-		traces, err := sentry.TracesMentioning(ctx, c.db, in.RequestID, c.project)
-		if err != nil {
-			return 0, fmt.Errorf("failed to search traces: %w", err)
+		var traces []string
+		if c.sentry {
+			if traces, err = sentry.TracesMentioning(ctx, c.db, in.RequestID, c.project); err != nil {
+				return 0, fmt.Errorf("failed to search traces: %w", err)
+			}
 		}
 		for _, id := range traces {
 			c.addTrace(id)
@@ -322,20 +331,23 @@ func (c *correlation) anchor(ctx context.Context, in Input) (float64, error) {
 }
 
 func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
-	signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center)
-	if err != nil {
-		return fmt.Errorf("failed to read trace %s: %w", traceID, err)
-	}
-	c.truncated = c.truncated || truncated
-	for _, s := range signals {
-		c.add(signalItem(s), ByTrace)
+	cond, args := "SELECT uuid FROM event_facets WHERE key = ? AND value = ?", []any{event.FacetTrace, traceID}
+	if c.sentry {
+		signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center)
+		if err != nil {
+			return fmt.Errorf("failed to read trace %s: %w", traceID, err)
+		}
+		c.truncated = c.truncated || truncated
+		for _, s := range signals {
+			c.add(signalItem(s), ByTrace)
+		}
+		cond += ` UNION SELECT event_id FROM sentry_error_events WHERE trace_id = ?
+			UNION SELECT profile_uuid FROM sentry_transactions WHERE trace_id = ? AND profile_uuid IS NOT NULL`
+		args = append(args, traceID, traceID)
 	}
 	// Feed events: those that carry the id, the trace's exceptions (already
 	// here from their table, this tells which are in the feed) and profiles.
-	list, err := c.events(ctx, `e.uuid IN (SELECT uuid FROM event_facets WHERE key = ? AND value = ?
-		UNION SELECT event_id FROM sentry_error_events WHERE trace_id = ?
-		UNION SELECT profile_uuid FROM sentry_transactions WHERE trace_id = ? AND profile_uuid IS NOT NULL)`,
-		event.FacetTrace, traceID, traceID, traceID)
+	list, err := c.events(ctx, "e.uuid IN ("+cond+")", args...)
 	if err != nil {
 		return err
 	}
@@ -363,13 +375,15 @@ func (c *correlation) addWindow(ctx context.Context, from, to float64) (others i
 	if err != nil {
 		return 0, err
 	}
-	signals, truncated, err := sentry.WindowSignals(ctx, c.db, unixTime(from), unixTime(to), projects, c.center)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read requests and logs: %w", err)
-	}
-	c.truncated = c.truncated || truncated
-	for _, s := range signals {
-		list = append(list, signalItem(s))
+	if c.sentry {
+		signals, truncated, err := sentry.WindowSignals(ctx, c.db, unixTime(from), unixTime(to), projects, c.center)
+		if err != nil {
+			return 0, fmt.Errorf("failed to read requests and logs: %w", err)
+		}
+		c.truncated = c.truncated || truncated
+		for _, s := range signals {
+			list = append(list, signalItem(s))
+		}
 	}
 	for _, it := range list {
 		if _, seen := c.items[it.ID]; !seen && len(c.traces) > 0 && it.TraceID != "" && !slices.Contains(c.traces, it.TraceID) {

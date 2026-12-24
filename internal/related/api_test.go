@@ -174,6 +174,64 @@ func TestRelated(t *testing.T) {
 	}
 }
 
+// The Sentry module is off: its tables are missing, or older than the reads.
+func TestRelated_WithoutSentry(t *testing.T) {
+	for name, tables := range map[string]string{
+		"never on":    "",
+		"on long ago": `CREATE TABLE sentry_transactions (id TEXT PRIMARY KEY, trace_id TEXT, start_ts TEXT)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := storage.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			store := storage.NewSQLiteStore(db)
+			reg := module.NewRegistry()
+			reg.Register(profiler.New())
+			reg.Register(monolog.New("127.0.0.1:0"))
+			if err := reg.Init(db, http.NewServeMux(), store); err != nil {
+				t.Fatal(err)
+			}
+			store.SetFacetFunc(reg.Previews().Facets)
+			if tables != "" {
+				if _, err := db.Exec(tables); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A profile over 1 MB is not loaded, and this one is not indexed by
+			// trace yet: EventTraceID reads its trace.
+			big := strings.Repeat("x", 1<<20)
+			for _, ev := range []event.Event{
+				{UUID: "mail1", Type: "smtp", Project: "shop", Payload: json.RawMessage(`{"subject":"Hi"}`)},
+				{UUID: "prof1", Type: "profiler", Project: "shop", Payload: json.RawMessage(`{"app_name":"shop","trace_id":"` + trace + `","pad":"` + big + `"}`)},
+				{UUID: "log1", Type: "monolog", Project: "shop", Payload: json.RawMessage(`{"message":"charging","level_name":"INFO","extra":{"trace_id":"` + trace + `"}}`)},
+			} {
+				ev.Timestamp = 1766000000.5
+				if err := store.Store(context.Background(), ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Exec(`DELETE FROM event_facets WHERE uuid = 'prof1'`); err != nil {
+				t.Fatal(err)
+			}
+			for query, want := range map[string][2]string{
+				"uuid=mail1":        {"mail1:smtp", "log1:monolog prof1:profiler"},
+				"uuid=prof1":        {"log1:monolog prof1:profiler", "mail1:smtp"},
+				"trace_id=" + trace: {"log1:monolog", "mail1:smtp prof1:profiler"},
+			} {
+				code, a := get(t, db, query)
+				if code != 200 || ids(a.Items) != want[0] || ids(a.Nearby) != want[1] {
+					t.Errorf("%s: %d items %q nearby %q, want %q", query, code, ids(a.Items), ids(a.Nearby), want)
+				}
+			}
+			if _, err := Find(context.Background(), db, Input{RequestID: "charging"}); err != nil {
+				t.Errorf("request_id: %v", err)
+			}
+		})
+	}
+}
+
 // Every read goes by a trace, a uuid or a time, never through all events or
 // a whole project.
 func TestRelated_ReadsNoWholeTable(t *testing.T) {

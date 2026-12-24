@@ -40,6 +40,15 @@ func nearestFirst(isErr, ts string, center float64) string {
 	return " ORDER BY (" + isErr + ") DESC, " + near + " LIMIT ?"
 }
 
+// HasSignals tells whether the tables the functions below read are there. With
+// the module off they are missing, or as old as when it was last on: the column
+// checked is the newest one they use.
+func HasSignals(ctx context.Context, db *sql.DB) (bool, error) {
+	var has bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('sentry_transactions') WHERE name = 'profile_uuid')`).Scan(&has)
+	return has, err
+}
+
 // TraceSignals reads a trace's exceptions, transactions, failed spans and
 // logs. project narrows it when given; center (unix seconds, 0 = none) is
 // where rows are kept when a kind has too many, which truncated reports.
@@ -93,11 +102,15 @@ func WindowSignals(ctx context.Context, db *sql.DB, from, to time.Time, projects
 
 // EventTraceID is the trace of a Sentry error event, or of the request a
 // profiler event made of a Sentry profile belongs to; "" when there is none.
-func EventTraceID(ctx context.Context, db *sql.DB, uuid string) (string, error) {
+// Without the tables (hasSignals false, see HasSignals) only a profile has one.
+func EventTraceID(ctx context.Context, db *sql.DB, uuid string, hasSignals bool) (string, error) {
+	of, args := "NULL", []any{}
+	if hasSignals {
+		of, args = "(SELECT trace_id FROM sentry_error_events WHERE event_id = ?)", []any{uuid}
+	}
 	var id sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT COALESCE(
-		(SELECT trace_id FROM sentry_error_events WHERE event_id = ?),
-		(SELECT json_extract(payload, '$.trace_id') FROM events WHERE uuid = ? AND type = 'profiler' AND json_valid(payload)))`, uuid, uuid).Scan(&id)
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(`+of+`,
+		(SELECT json_extract(payload, '$.trace_id') FROM events WHERE uuid = ? AND type = 'profiler' AND json_valid(payload)))`, append(args, uuid)...).Scan(&id)
 	return id.String, err
 }
 
