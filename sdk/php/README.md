@@ -1,6 +1,6 @@
 # buggregator/testing-php
 
-Not on Packagist yet: use it from this folder.
+Take it from this folder at the release tag, for example [`v2.23.0`](https://github.com/buggregator/server/tree/v2.23.0/sdk/php).
 
 Check in PHPUnit or Pest what your app sent to Buggregator. PHP 8.1+, no dependencies, Buggregator v2.23.0+.
 

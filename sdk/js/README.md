@@ -1,6 +1,6 @@
 # @buggregator/testing
 
-Not on npm yet: use it from this folder.
+Take it from this folder at the release tag, for example [`v2.23.0`](https://github.com/buggregator/server/tree/v2.23.0/sdk/js).
 
 Check in Playwright, Vitest or Jest what your app sent to Buggregator. No dependencies, Node 18+, Buggregator v2.23.0+.
 
