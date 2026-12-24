@@ -2978,6 +2978,67 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/related:
+    get:
+      tags:
+      - Traces
+      operationId: getRelated
+      summary: Everything about one request - its exceptions, requests, failed spans, logs, calls, mail, dumps and profiles.
+      description: >-
+        Start from an event of any type (`uuid`) or from a trace (`trace_id`), exactly one of them. `items` belong to the
+        same request, by an id. `nearby` only happened at about the same time and may be unrelated. Unknown uuid or trace
+        is 404. An event without a trace id is the only one in `items`.
+      security:
+      - authToken: []
+      parameters:
+      - name: uuid
+        in: query
+        description: Start from this event.
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Start from this trace.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: >-
+          Project key, only its data is read. Without it `items` come from every project (a trace may cross projects) and
+          `nearby` only from the projects of `items`.
+        schema:
+          type: string
+      - name: window_sec
+        in: query
+        description: How many seconds before and after to look for `nearby`. 0 leaves only what an id ties.
+        schema:
+          type: number
+          minimum: 0
+          maximum: 300
+          default: 5
+      - name: limit
+        in: query
+        description: Most items to return, `items` and `nearby` together. What an id ties and failures are kept first.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 300
+          default: 100
+      responses:
+        '200':
+          description: The request and what happened around it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Related'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/sentry/counts:
     get:
       tags:
@@ -10294,6 +10355,118 @@ components:
                 - 'null'
                 description: Callee end minus call end; above 0 the callee was still working after the caller stopped
                   waiting.
+    Related:
+      type: object
+      required: [trace_ids, anchor_time, window, items, nearby, counts, nearby_counts, likely_cause, truncated, omitted, other_traces]
+      properties:
+        trace_ids:
+          type: array
+          items:
+            type: string
+        anchor_time:
+          type: string
+          format: date-time
+          description: What `offset_ms` counts from - the time of the event asked, else the earliest item.
+        window:
+          type:
+          - object
+          - 'null'
+          description: The period `nearby` was read from; null with `window_sec=0`.
+          required: [from, to]
+          properties:
+            from:
+              type: string
+              format: date-time
+            to:
+              type: string
+              format: date-time
+        items:
+          type: array
+          description: What belongs to the same request, by time.
+          items:
+            $ref: '#/components/schemas/RelatedItem'
+        nearby:
+          type: array
+          description: >-
+            What only happened at about the same time, by time. A guess. A transaction that began over an hour before the
+            window is left out, even if it still ran in it.
+          items:
+            $ref: '#/components/schemas/RelatedItem'
+        counts:
+          type: object
+          description: Items by kind, before `limit`.
+          additionalProperties:
+            type: integer
+        nearby_counts:
+          type: object
+          description: Nearby items by kind, before `limit`.
+          additionalProperties:
+            type: integer
+        likely_cause:
+          type:
+          - object
+          - 'null'
+          description: The earliest failure, a starting point and not a verdict; null when nothing failed.
+          required: [kind, id, title, time, matched_by]
+          properties:
+            kind:
+              type: string
+            id:
+              type: string
+            title:
+              type: string
+            time:
+              type: string
+              format: date-time
+            matched_by:
+              type: string
+        truncated:
+          type: boolean
+          description: Too much happened and only part was read, failures first. The counts are then too low.
+        omitted:
+          type: integer
+          description: Items left out by `limit`.
+        other_traces:
+          type: integer
+          description: Items of the window that belong to another trace and are left out.
+    RelatedItem:
+      type: object
+      required: [time, offset_ms, kind, id, matched_by]
+      properties:
+        time:
+          type: string
+          format: date-time
+        offset_ms:
+          type: integer
+          description: Milliseconds from `anchor_time`, negative for earlier.
+        kind:
+          type: string
+          description: "`exception`, `transaction`, `span` (failed ones only), `log`, `http`, `mail`, `sms`, `dump`, `ray`, `profile`, else the event type."
+        id:
+          type: string
+        type:
+          type: string
+          description: The type of a stored event, `id` is then its uuid. Absent for a row of traces or logs.
+        title:
+          type: string
+        level:
+          type: string
+          description: The level of an exception or a log, the status of a transaction or a span.
+        is_error:
+          type: boolean
+          description: Absent when false.
+        duration_ms:
+          type: integer
+        service:
+          type: string
+        project:
+          type: string
+        trace_id:
+          type: string
+        matched_by:
+          type: string
+          enum: [anchor, trace, time]
+          description: "`anchor` is the event asked, `trace` shares its trace, `time` is only close to it."
     SentryCounts:
       type: object
       required:

@@ -17,15 +17,13 @@ const (
 )
 
 // Signal is one row of the structured tables (exception, transaction, failed
-// span, Sentry or OpenTelemetry log) on the timeline of debug_correlate.
+// span, Sentry or OpenTelemetry log) on the timeline of internal/related.
 type Signal struct {
 	Kind, ID, TraceID, SpanID, ParentSpanID string
 	Project, Service, Level, Title          string
 	Start, End                              time.Time // End is Start for a moment
 	DurationMS                              *int64
 	IsError                                 bool
-	// ProfileUUID is the profiler event recorded with a transaction.
-	ProfileUUID string
 }
 
 // Each kind is read at most this many rows per call.
@@ -40,6 +38,15 @@ func nearestFirst(isErr, ts string, center float64) string {
 		near = fmt.Sprintf("julianday(%s) * CASE WHEN %s THEN 1 ELSE -1 END", ts, isErr)
 	}
 	return " ORDER BY (" + isErr + ") DESC, " + near + " LIMIT ?"
+}
+
+// HasSignals tells whether the tables the functions below read are there. With
+// the module off they are missing, or as old as when it was last on: the column
+// checked is the newest one they use.
+func HasSignals(ctx context.Context, db *sql.DB) (bool, error) {
+	var has bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('sentry_transactions') WHERE name = 'profile_uuid')`).Scan(&has)
+	return has, err
 }
 
 // TraceSignals reads a trace's exceptions, transactions, failed spans and
@@ -63,18 +70,21 @@ func TraceSignals(ctx context.Context, db *sql.DB, traceID, project string, cent
 
 // WindowSignals reads the transactions that ran and the logs written between
 // from and to. projects narrows it when not empty. Exceptions are feed
-// events; the caller has them already. center and truncated: as TraceSignals.
+// events; the caller has them already. A transaction that began over an hour
+// before from is left out: without that bound every older one would be read.
+// center and truncated: as TraceSignals.
 func WindowSignals(ctx context.Context, db *sql.DB, from, to time.Time, projects []string, center float64) (out []Signal, truncated bool, err error) {
 	inProjects, pa := "", []any{}
 	if len(projects) > 0 {
-		inProjects = " AND x.project_id IN (?" + strings.Repeat(", ?", len(projects)-1) + ")"
+		inProjects = " AND +x.project_id IN (?" + strings.Repeat(", ?", len(projects)-1) + ")"
 		for _, p := range projects {
 			pa = append(pa, p)
 		}
 	}
 	// The columns are ISO text: whole seconds here, exact bounds below.
 	lo, hi := from.UTC().Format(isoSecond), to.UTC().Add(time.Second).Format(isoSecond)
-	txns, moreTxns, err := readTransactions(ctx, db, "x.start_ts < ? AND COALESCE(x.end_ts, x.start_ts) >= ?"+inProjects, append([]any{hi, lo}, pa...), center)
+	started := from.UTC().Add(-time.Hour).Format(isoSecond)
+	txns, moreTxns, err := readTransactions(ctx, db, "x.start_ts < ? AND x.start_ts >= ? AND COALESCE(x.end_ts, x.start_ts) >= ?"+inProjects, append([]any{hi, started, lo}, pa...), center)
 	if err != nil {
 		return nil, false, err
 	}
@@ -90,13 +100,17 @@ func WindowSignals(ctx context.Context, db *sql.DB, from, to time.Time, projects
 	return out, moreTxns || moreLogs, nil
 }
 
-// EventTraceID is the trace of a Sentry error event, or of the transaction a
-// profiler event was recorded with; "" when there is none.
-func EventTraceID(ctx context.Context, db *sql.DB, uuid string) (string, error) {
+// EventTraceID is the trace of a Sentry error event, or of the request a
+// profiler event made of a Sentry profile belongs to; "" when there is none.
+// Without the tables (hasSignals false, see HasSignals) only a profile has one.
+func EventTraceID(ctx context.Context, db *sql.DB, uuid string, hasSignals bool) (string, error) {
+	of, args := "NULL", []any{}
+	if hasSignals {
+		of, args = "(SELECT trace_id FROM sentry_error_events WHERE event_id = ?)", []any{uuid}
+	}
 	var id sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT COALESCE(
-		(SELECT trace_id FROM sentry_error_events WHERE event_id = ?),
-		(SELECT trace_id FROM sentry_transactions WHERE profile_uuid = ? LIMIT 1))`, uuid, uuid).Scan(&id)
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(`+of+`,
+		(SELECT json_extract(payload, '$.trace_id') FROM events WHERE uuid = ? AND type = 'profiler' AND json_valid(payload)))`, append(args, uuid)...).Scan(&id)
 	return id.String, err
 }
 
@@ -140,7 +154,7 @@ func TracesMentioning(ctx context.Context, db *sql.DB, text, project string) ([]
 func readExceptions(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
 	return readSignals(ctx, db, SignalException, `SELECT x.event_id, x.trace_id, x.span_id, NULL, x.project_id, NULL, x.level,
 			COALESCE(NULLIF(COALESCE(se.exception_type, '') || ': ' || COALESCE(se.exception_value, ''), ': '), `+eventMessageSQL("x")+`),
-			COALESCE(x.event_ts, x.received_at), NULL, NULL, x.level IN ('error', 'fatal'), NULL, x.received_at
+			COALESCE(x.event_ts, x.received_at), NULL, NULL, x.level IN ('error', 'fatal'), x.received_at
 		FROM sentry_error_events x
 		LEFT JOIN sentry_exceptions se ON se.error_event_id = x.id AND se.position = 0
 		WHERE `+cond+nearestFirst("x.level IN ('error', 'fatal')", "COALESCE(x.event_ts, x.received_at)", center), args)
@@ -149,20 +163,20 @@ func readExceptions(ctx context.Context, db *sql.DB, cond string, args []any, ce
 func readTransactions(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
 	return readSignals(ctx, db, SignalTransaction, `SELECT x.id, x.trace_id, NULL, x.parent_span_id, x.project_id, x.service_name, x.status,
 			CASE WHEN x.op <> '' THEN x.op || ' ' ELSE '' END || x.transaction_name,
-			x.start_ts, x.end_ts, x.duration_ms, COALESCE(x.status, '') NOT IN ('', 'ok', 'unset'), x.profile_uuid, NULL
+			x.start_ts, x.end_ts, x.duration_ms, COALESCE(x.status, '') NOT IN ('', 'ok', 'unset'), NULL
 		FROM sentry_transactions x WHERE `+cond+nearestFirst("COALESCE(x.status, '') NOT IN ('', 'ok', 'unset')", "x.start_ts", center), args)
 }
 
 func readFailedSpans(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
 	return readSignals(ctx, db, SignalSpan, `SELECT x.id, x.trace_id, x.span_id, x.parent_span_id, x.project_id, x.service_name, x.status,
 			trim(COALESCE(x.op, '') || ' ' || COALESCE(x.description, '')),
-			x.start_ts, x.end_ts, x.duration_ms, 1, NULL, NULL
+			x.start_ts, x.end_ts, x.duration_ms, 1, NULL
 		FROM sentry_spans x WHERE x.is_error = 1 AND `+cond+nearestFirst("1", "x.start_ts", center), args)
 }
 
 func readLogs(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
 	return readSignals(ctx, db, SignalLog, `SELECT x.id, x.trace_id, x.span_id, NULL, x.project_id, x.service_name, x.level, x.body,
-			x.log_ts, NULL, NULL, x.level IN ('error', 'fatal'), NULL, x.received_at
+			x.log_ts, NULL, NULL, x.level IN ('error', 'fatal'), x.received_at
 		FROM sentry_logs x WHERE `+cond+nearestFirst("x.level IN ('error', 'fatal')", "x.log_ts", center), args)
 }
 
@@ -177,15 +191,15 @@ func readSignals(ctx context.Context, db *sql.DB, kind, query string, args []any
 			return out, true, nil
 		}
 		s := Signal{Kind: kind}
-		var trace, span, parent, project, service, level, title, start, end, profile, received sql.NullString
+		var trace, span, parent, project, service, level, title, start, end, received sql.NullString
 		var duration, isErr sql.NullInt64
 		if err := rows.Scan(&s.ID, &trace, &span, &parent, &project, &service, &level, &title,
-			&start, &end, &duration, &isErr, &profile, &received); err != nil {
+			&start, &end, &duration, &isErr, &received); err != nil {
 			return nil, false, err
 		}
 		s.TraceID, s.SpanID, s.ParentSpanID = trace.String, span.String, parent.String
 		s.Project, s.Service, s.Level, s.Title = project.String, service.String, level.String, title.String
-		s.IsError, s.ProfileUUID = isErr.Int64 != 0, profile.String
+		s.IsError = isErr.Int64 != 0
 		if duration.Valid {
 			s.DurationMS = &duration.Int64
 		}
