@@ -344,7 +344,7 @@ func storeSegment(dbTx *sql.Tx, traceID string, span RawSpan, project string, st
 	res, err := dbTx.Exec(
 		`INSERT OR IGNORE INTO sentry_transactions
 			(id, event_id, trace_id, transaction_name, op, status, start_ts, end_ts, duration_ms, environment, release, measurements, payload, project_id, source, service_name, parent_span_id, stored_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
 		txnID,
 		traceID+"-"+span.SpanID,
 		traceID,
