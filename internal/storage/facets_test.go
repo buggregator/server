@@ -246,3 +246,49 @@ func TestFacets_Backfill(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Errors and profiles stored before they had the trace facet are indexed
+// again after the update, whether the first run was done or not.
+func TestFacets_ReindexForTraces(t *testing.T) {
+	const name = "2024_01_01_000054_reindex_facets_for_traces.sql"
+	raw, err := storage.CoreMigrations.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                   string
+		types                  []string
+		cursor, cutoff         int64 // before the update
+		wantCursor, wantCutoff int64
+	}{
+		{"first run done", []string{"smtp", "smtp", "sentry", "smtp", "profiler"}, 2, 2, 2, 5},
+		{"first run stopped before", []string{"smtp", "smtp", "smtp", "sentry"}, 1, 4, 1, 4},
+		{"first run stopped after", []string{"sentry", "smtp", "smtp", "smtp"}, 2, 4, 0, 4},
+		{"nothing to do", []string{"smtp", "smtp"}, 2, 2, 2, 2},
+		{"no events", nil, 0, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupFacetDB(t)
+			for i, typ := range tc.types {
+				if _, err := db.Exec(`INSERT INTO events (uuid, type, payload, timestamp) VALUES (?, ?, '{}', '1')`, strconv.Itoa(i), typ); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Exec(`UPDATE event_facets_backfill SET cursor = ?, cutoff = ?`, tc.cursor, tc.cutoff); err != nil {
+				t.Fatal(err)
+			}
+			m := storage.NewMigrator(db)
+			m.AddSQL("again", name, string(raw))
+			if err := m.Run(); err != nil {
+				t.Fatal(err)
+			}
+			var cursor, cutoff int64
+			if err := db.QueryRow(`SELECT cursor, cutoff FROM event_facets_backfill`).Scan(&cursor, &cutoff); err != nil {
+				t.Fatal(err)
+			}
+			if cursor != tc.wantCursor || cutoff != tc.wantCutoff {
+				t.Errorf("cursor %d, cutoff %d, want %d and %d", cursor, cutoff, tc.wantCursor, tc.wantCutoff)
+			}
+		})
+	}
+}

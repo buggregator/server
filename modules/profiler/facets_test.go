@@ -16,6 +16,8 @@ func TestFacets(t *testing.T) {
 	}{
 		{"hostname and tags", `{"profile":{},"app_name":"shop","hostname":"worker-3","date":1711800000,"tags":{"route":"/cart","php":"8.3"}}`,
 			map[string][]string{"host": {"worker-3"}, "tag:php": {"8.3"}, "tag:route": {"/cart"}}},
+		{"trace of a Sentry profile", `{"trace_id":"0af7651916cd43dd8448eb211c80319c","hostname":""}`,
+			map[string][]string{"trace": {"0af7651916cd43dd8448eb211c80319c"}}},
 		{"not json", `x`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -4001,6 +4001,12 @@ paths:
       security:
       - authToken: []
       parameters:
+      - name: ids
+        in: query
+        description: Only these traces, comma separated (or the parameter repeated), at most 100. An id that is not stored has
+          no row. The other filters still apply; `limit` is then 100 by default.
+        schema:
+          type: string
       - name: project
         in: query
         description: Project key. Also narrows the preview spans. Without it every project is read.
@@ -4096,6 +4102,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryTraceList'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
@@ -4546,6 +4554,12 @@ paths:
       security:
       - authToken: []
       parameters:
+      - name: ids
+        in: query
+        description: Only these traces, comma separated (or the parameter repeated), at most 100. An id that is not stored has
+          no row. The other filters still apply; `limit` is then 100 by default.
+        schema:
+          type: string
       - name: project
         in: query
         description: Project key. Also narrows the preview spans. Without it every project is read.
@@ -4641,6 +4655,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryTraceList'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
@@ -7600,7 +7616,7 @@ components:
     FacetTrace:
       name: trace
       in: query
-      description: Only events of these traces. Monolog `extra.trace_id` / `context.trace_id` (put there by a processor
+      description: Only events of these traces. Sentry errors; profiles a Sentry SDK sent; Monolog `extra.trace_id` / `context.trace_id` (put there by a processor
         in the app); mails with an `X-Trace-Id`, `sentry-trace` or `traceparent` header; HTTP dumps with a `sentry-trace`
         or `traceparent` header (Sentry and OTel SDKs add it to outgoing calls) or an `X-Trace-Id`. Repeatable; `not.trace` excludes.
       schema:
