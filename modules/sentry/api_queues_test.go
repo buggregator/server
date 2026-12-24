@@ -236,7 +236,7 @@ func TestQueueJobs_ClearRemovesRows(t *testing.T) {
 	}
 	// A project clear drops the rows of that project's transactions.
 	_, db = queueAPI(t)
-	if err := clearSentry(db, "default", false); err != nil {
+	if err := clearSentry(db, "default", false, 0); err != nil {
 		t.Fatal(err)
 	}
 	var n int
@@ -271,7 +271,7 @@ func TestQueueJobs_SegmentAttrTypes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := storeSegment(tx, span.TraceID, span, "default"); err != nil {
+			if err := storeSegment(tx, span.TraceID, span, "default", 1); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(); err != nil {
