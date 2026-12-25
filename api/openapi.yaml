@@ -9549,8 +9549,8 @@ components:
           type: boolean
           description: >-
             The trace's root, the transaction with no parent span, has come. False while the request that began the
-            trace still runs, and for good when its sender does not report here. With `project` the root may be in
-            another project.
+            trace still runs, and for good when its sender does not report here. Goes back to false when the root
+            is deleted before the rest, as retention may do. With `project` the root may be in another project.
         duration_ms:
           type:
           - integer
@@ -9686,8 +9686,8 @@ components:
           type: boolean
           description: >-
             The trace's root, the transaction with no parent span, has come. False while the request that began the
-            trace still runs, and for good when its sender does not report here. With `project` the root may be in
-            another project.
+            trace still runs, and for good when its sender does not report here. Goes back to false when the root
+            is deleted before the rest, as retention may do. With `project` the root may be in another project.
         summary:
           $ref: '#/components/schemas/SentryTraceCounts'
         spans:

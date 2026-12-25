@@ -41,6 +41,7 @@ func registerTracesList(server *sdkmcp.Server, db *sql.DB, name string) {
 		Name: name,
 		Description: "Performance traces from Sentry and OpenTelemetry (requests, commands, queue jobs sent with tracing on), newest first, one row per trace: " +
 			"root transaction name, op, status, whole-trace duration, span and error counts, services and the number of N+1 query groups. " +
+			"has_root=false: the root transaction has not come, so the request may still be running. " +
 			"Filter by route/name, minimum duration or n_plus_one=true to find slow requests and repeated queries. " +
 			"Then call trace_get (same as sentry_trace_get) with a trace_id.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in sentryTracesListInput) (*sdkmcp.CallToolResult, any, error) {

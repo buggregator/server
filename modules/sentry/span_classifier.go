@@ -27,7 +27,8 @@ func classifySpan(span RawSpan) (peerType string, peerAddress string) {
 		peerAddress = attrs["server.address"]
 	case strings.HasPrefix(op, "queue."):
 		peerType = "queue"
-		peerAddress = attrs["messaging.destination"]
+		// The name is what sentry-laravel and OpenTelemetry send.
+		peerAddress = firstNonEmpty(attrs["messaging.destination.name"], attrs["messaging.destination"])
 	default:
 		peerType = "unknown"
 	}

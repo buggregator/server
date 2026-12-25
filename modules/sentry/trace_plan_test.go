@@ -81,6 +81,12 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A trace whose root has not come: has_root looks it up in the other projects.
+	const child = "cccc0000000000000000000000000002"
+	if err := storeSpansV2(db, []RawSpan{{SpanID: "c", ParentSpanID: "p", TraceID: child, IsSegment: true}}, nil, "worker"); err != nil {
+		t.Fatal(err)
+	}
+
 	var queries []recordedQuery
 	rec := sql.OpenDB(recordingDriver{db.Driver(), dsn, &queries})
 	rec.SetMaxOpenConns(1)
@@ -108,6 +114,8 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 		"/api/sentry/traces?project=default&has_errors=1&service=&sort=duration",
 		"/api/traces?project=default&ids=" + trace,
 		"/api/sentry/traces/" + trace + "?project=default",
+		"/api/sentry/traces?project=worker",
+		"/api/sentry/traces/" + child + "?project=worker",
 		"/api/sentry/traces/" + trace + "/sequence?project=default",
 		"/api/sentry/traces/known?project=default&ids=" + trace,
 		"/api/traces/" + trace + "/related?project=default",
