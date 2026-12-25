@@ -94,6 +94,22 @@ func TestTracesList_DurationCoversWholeTrace(t *testing.T) {
 	if d := detail["transaction"].(map[string]any)["duration_ms"]; d != float64(200) {
 		t.Errorf("detail duration_ms = %v, want 200", d)
 	}
+
+	// The trace link on an exception says what the list says.
+	if _, err := db.Exec(`INSERT INTO sentry_error_events (id, event_id, fingerprint, payload, trace_id) VALUES ('err', 'err', 'fp', '{}', ?)`, trace); err != nil {
+		t.Fatal(err)
+	}
+	code, exception := apiGet(t, db, "/api/sentry/exceptions/err")
+	if code != 200 {
+		t.Fatalf("exception: %d %v", code, exception)
+	}
+	summary := exception["trace_summary"].(map[string]any)
+	if summary["duration_ms"] != float64(530) || summary["transaction_name"] != "POST /orders" {
+		t.Errorf("trace_summary = %v, want 530 ms of POST /orders", summary)
+	}
+	if first := summary["preview_spans"].([]any)[0].(map[string]any); first["start_offset_ms"] != float64(200) {
+		t.Errorf("longest preview span offset = %v, want 200", first["start_offset_ms"])
+	}
 }
 
 func mustTime(t *testing.T, s string) int64 {

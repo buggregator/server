@@ -415,6 +415,12 @@ func loadTraceSummary(db *sql.DB, traceID string) map[string]any {
 		return nil
 	}
 
+	// The whole trace, not its first request: the length and the preview's
+	// offsets are those of the traces list.
+	if ext := loadTraceExtent(db, traceID, "", nil); ext.start.Valid {
+		startTS, durationMS = ext.start, ext.durationMS
+	}
+
 	// Same span count as the traces list and the trace page.
 	spanCount := countTrace(db, traceID, "", nil).SpanCount
 
