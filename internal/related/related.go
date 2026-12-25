@@ -14,7 +14,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/mcptool"
@@ -33,6 +32,10 @@ type Input struct {
 	// Without it default is read too, where signals without a project land,
 	// and every project when the tied items are only there.
 	TiedProjectsOnly bool
+	// AroundParts looks for time matches around the start and the end of each
+	// tied item, not over the whole period from the first to the last, and
+	// leaves out those that name another machine than the tied items do.
+	AroundParts bool
 }
 
 // Result is the timeline, sorted by start.
@@ -46,6 +49,7 @@ type Result struct {
 	Truncated   bool           // a read hit its cap
 	Omitted     int            // items left out by the limit
 	OtherTraces int            // items in the window that belong to other traces
+	OtherHosts  int            // AroundParts: items in the window from other machines
 }
 
 // ErrNotFound: nothing is stored for the start that was asked.
@@ -59,9 +63,12 @@ const (
 	MaxLimit     = 300
 	// maxSpan caps the period the window is put around: a trace that
 	// runs for an hour does not pull in an hour of unrelated events.
-	maxSpan  = 600.0
-	maxRows  = 300
-	titleMax = 300
+	maxSpan = 600.0
+	// maxPeriods caps the periods of AroundParts: each is a condition of
+	// every read.
+	maxPeriods = 100
+	maxRows    = 300
+	titleMax   = 300
 )
 
 // How an item got on the timeline, strongest first.
@@ -83,6 +90,7 @@ type Item struct {
 	IsError    bool   `json:"is_error,omitempty"`
 	DurationMS *int64 `json:"duration_ms,omitempty"`
 	Service    string `json:"service,omitempty"`
+	Host       string `json:"host,omitempty"` // the machine it came from, when it says so
 	Project    string `json:"project,omitempty"`
 	TraceID    string `json:"trace_id,omitempty"`
 	MatchedBy  string `json:"matched_by"`
@@ -123,7 +131,7 @@ type correlation struct {
 func (c *correlation) add(it Item, matched string) {
 	if old, seen := c.items[it.ID]; seen {
 		// An exception read from its table is a feed event as well.
-		old.Type = cmp.Or(old.Type, it.Type)
+		old.Type, old.Host = cmp.Or(old.Type, it.Type), cmp.Or(old.Host, it.Host)
 		return
 	}
 	it.MatchedBy = matched
@@ -173,12 +181,16 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 	}
 
 	// The period of what is tied together, else the moment itself.
-	from, to := math.Inf(1), math.Inf(-1)
+	var moments []float64
 	for _, it := range c.items {
-		from, to = min(from, it.start), max(to, it.end)
+		moments = append(moments, it.start, it.end)
 		if it.received > 0 {
-			from, to = min(from, it.received), max(to, it.received)
+			moments = append(moments, it.received)
 		}
+	}
+	from, to := math.Inf(1), math.Inf(-1)
+	for _, m := range moments {
+		from, to = min(from, m), max(to, m)
 	}
 	if anchor == 0 {
 		anchor = from
@@ -192,9 +204,9 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 		} else if it := c.failure(); it != nil {
 			from = cmp.Or(it.received, it.end)
 		}
-		to = from
+		to, moments = from, []float64{from}
 	}
-	otherTraces := 0
+	otherTraces, otherHosts := 0, 0
 	if window > 0 {
 		if c.center == 0 {
 			c.center = from
@@ -202,7 +214,12 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 				c.center = cmp.Or(it.received, it.end)
 			}
 		}
-		if otherTraces, err = c.addWindow(ctx, from-window, to+window); err != nil {
+		periods := []sentry.Period{{From: from - window, To: to + window}}
+		var hosts []string
+		if in.AroundParts {
+			periods, hosts = around(moments, window), c.hosts()
+		}
+		if otherTraces, otherHosts, err = c.addWindow(ctx, periods, hosts); err != nil {
 			return nil, err
 		}
 	}
@@ -255,7 +272,7 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 	res := &Result{
 		AnchorTime: mcptool.Time(anchor), TraceIDs: append([]string{}, c.traces...),
 		Items: items, Tied: tied, Near: near, Cause: cause,
-		Truncated: c.truncated, Omitted: omitted, OtherTraces: otherTraces,
+		Truncated: c.truncated, Omitted: omitted, OtherTraces: otherTraces, OtherHosts: otherHosts,
 	}
 	if window > 0 {
 		res.From, res.To = mcptool.Time(from-window), mcptool.Time(to+window)
@@ -360,11 +377,50 @@ func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
 	return nil
 }
 
-// addWindow adds what happened between from and to. With a trace known,
-// items of another trace are some other request: they are only counted.
-func (c *correlation) addWindow(ctx context.Context, from, to float64) (others int, err error) {
+// around returns the periods of window seconds around each moment, those that
+// meet joined into one. With more than maxPeriods, neighbours a few seconds
+// apart are joined too.
+func around(moments []float64, window float64) []sentry.Period {
+	slices.Sort(moments)
+	join := func(gap float64) (out []sentry.Period) {
+		for _, m := range moments {
+			if n := len(out); n > 0 && m-window <= out[n-1].To+gap {
+				out[n-1].To = m + window
+				continue
+			}
+			out = append(out, sentry.Period{From: m - window, To: m + window})
+		}
+		return out
+	}
+	if out := join(0); len(out) <= maxPeriods {
+		return out
+	}
+	return join(maxSpan / (maxPeriods - 1))
+}
+
+// hosts are the machines the items found so far came from.
+func (c *correlation) hosts() (out []string) {
+	for _, it := range c.items {
+		if it.Host != "" && !slices.Contains(out, it.Host) {
+			out = append(out, it.Host)
+		}
+	}
+	return out
+}
+
+// addWindow adds what happened in periods (sorted, apart from each other).
+// With a trace known, items of another trace are some other request: they are
+// only counted. So are, with hosts given, the items of another machine.
+func (c *correlation) addWindow(ctx context.Context, periods []sentry.Period, hosts []string) (otherTraces, otherHosts int, err error) {
 	projects := c.windowProjects()
-	cond, args := "CAST(e.timestamp AS REAL) >= ? AND CAST(e.timestamp AS REAL) <= ?", []any{from, to}
+	cond, args := "CAST(e.timestamp AS REAL) >= ? AND CAST(e.timestamp AS REAL) <= ?", []any{periods[0].From, periods[len(periods)-1].To}
+	if len(periods) > 1 {
+		// The unary + leaves the index on time to the bounds above.
+		cond += " AND (" + strings.Repeat("+CAST(e.timestamp AS REAL) BETWEEN ? AND ? OR ", len(periods)-1) + "+CAST(e.timestamp AS REAL) BETWEEN ? AND ?)"
+		for _, p := range periods {
+			args = append(args, p.From, p.To)
+		}
+	}
 	if len(projects) > 0 {
 		cond += " AND +e.project IN (?" + strings.Repeat(", ?", len(projects)-1) + ")"
 		for _, p := range projects {
@@ -373,12 +429,12 @@ func (c *correlation) addWindow(ctx context.Context, from, to float64) (others i
 	}
 	list, err := c.events(ctx, cond, args...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if c.sentry {
-		signals, truncated, err := sentry.WindowSignals(ctx, c.db, unixTime(from), unixTime(to), projects, c.center)
+		signals, truncated, err := sentry.WindowSignals(ctx, c.db, periods, projects, c.center)
 		if err != nil {
-			return 0, fmt.Errorf("failed to read requests and logs: %w", err)
+			return 0, 0, fmt.Errorf("failed to read requests and logs: %w", err)
 		}
 		c.truncated = c.truncated || truncated
 		for _, s := range signals {
@@ -386,13 +442,19 @@ func (c *correlation) addWindow(ctx context.Context, from, to float64) (others i
 		}
 	}
 	for _, it := range list {
-		if _, seen := c.items[it.ID]; !seen && len(c.traces) > 0 && it.TraceID != "" && !slices.Contains(c.traces, it.TraceID) {
-			others++
-			continue
+		if _, seen := c.items[it.ID]; !seen {
+			if len(c.traces) > 0 && it.TraceID != "" && !slices.Contains(c.traces, it.TraceID) {
+				otherTraces++
+				continue
+			}
+			if len(hosts) > 0 && it.Host != "" && !slices.Contains(hosts, it.Host) {
+				otherHosts++
+				continue
+			}
 		}
 		c.add(it, ByTime)
 	}
-	return others, nil
+	return otherTraces, otherHosts, nil
 }
 
 // windowProjects are the projects of the tied items plus default, where
@@ -430,11 +492,14 @@ const failedEventSQL = `CASE WHEN NOT json_valid(e.payload) THEN 0
 // events reads feed events as items, at most maxRows: the failures
 // first, then those nearest c.center (see nearestFirst in modules/sentry). A payload over 1 MB (a big profile)
 // is not loaded: the item then has no title. The unary + keeps the index on
-// project out: every caller narrows better, by uuid or by time.
+// project out: every caller narrows better, by uuid or by time. The host facet
+// of an HTTP call and of a dump is the host of a URL, not a machine.
 func (c *correlation) events(ctx context.Context, cond string, args ...any) ([]Item, error) {
 	query := `SELECT e.uuid, e.type, CASE WHEN length(e.payload) <= 1048576 THEN e.payload ELSE '' END,
 			CAST(e.timestamp AS REAL), COALESCE(e.project, ''),
-			COALESCE((SELECT value FROM event_facets f WHERE f.uuid = e.uuid AND f.key = '` + event.FacetTrace + `' LIMIT 1), '')
+			COALESCE((SELECT value FROM event_facets f WHERE f.uuid = e.uuid AND f.key = '` + event.FacetTrace + `' LIMIT 1), ''),
+			CASE WHEN e.type IN ('http-dump', 'var-dump') THEN '' ELSE
+				COALESCE((SELECT value FROM event_facets f WHERE f.uuid = e.uuid AND f.key = '` + event.FacetHost + `' LIMIT 1), '') END
 		FROM events e WHERE ` + cond
 	if c.project != "" {
 		query += " AND +e.project = ?"
@@ -458,7 +523,7 @@ func (c *correlation) events(ctx context.Context, cond string, args ...any) ([]I
 		}
 		var it Item
 		var typ, payload string
-		if err := rows.Scan(&it.ID, &typ, &payload, &it.start, &it.Project, &it.TraceID); err != nil {
+		if err := rows.Scan(&it.ID, &typ, &payload, &it.start, &it.Project, &it.TraceID, &it.Host); err != nil {
 			return nil, err
 		}
 		it.Type, it.end, it.received = typ, it.start, it.start
@@ -471,7 +536,7 @@ func (c *correlation) events(ctx context.Context, cond string, args ...any) ([]I
 func signalItem(s sentry.Signal) Item {
 	return Item{
 		Kind: s.Kind, ID: s.ID, Title: s.Title, Level: s.Level, IsError: s.IsError, DurationMS: s.DurationMS,
-		Service: s.Service, Project: s.Project, TraceID: s.TraceID,
+		Service: s.Service, Host: s.Host, Project: s.Project, TraceID: s.TraceID,
 		start: float64(s.Start.UnixMicro()) / 1e6, end: float64(s.End.UnixMicro()) / 1e6,
 		spanID: s.SpanID, parentSpanID: s.ParentSpanID,
 	}
@@ -482,8 +547,6 @@ func (c *correlation) failure() *Item {
 	items := slices.SortedFunc(maps.Values(c.items), func(a, b *Item) int { return cmp.Compare(a.ID, b.ID) })
 	return likelyCause(items)
 }
-
-func unixTime(ts float64) time.Time { return time.UnixMicro(int64(ts * 1e6)).UTC() }
 
 // likelyCause is the earliest failure among the strongest matches: an
 // exception or a failed span; without one, a failed HTTP call, mail or

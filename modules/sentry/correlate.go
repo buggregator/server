@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,11 +21,14 @@ const (
 // span, Sentry or OpenTelemetry log) on the timeline of internal/related.
 type Signal struct {
 	Kind, ID, TraceID, SpanID, ParentSpanID string
-	Project, Service, Level, Title          string
+	Project, Service, Host, Level, Title    string
 	Start, End                              time.Time // End is Start for a moment
 	DurationMS                              *int64
 	IsError                                 bool
 }
+
+// Period is a stretch of time, in unix seconds.
+type Period struct{ From, To float64 }
 
 // Each kind is read at most this many rows per call.
 const signalRows = 200
@@ -68,12 +72,12 @@ func TraceSignals(ctx context.Context, db *sql.DB, traceID, project string, cent
 	return out, truncated, nil
 }
 
-// WindowSignals reads the transactions that ran and the logs written between
-// from and to. projects narrows it when not empty. Exceptions are feed
+// WindowSignals reads the transactions that ran and the logs written in periods
+// (at least one, sorted, apart from each other). projects narrows it when not empty. Exceptions are feed
 // events; the caller has them already. A transaction that began over an hour
-// before from is left out: without that bound every older one would be read.
+// before the first period is left out: without that bound every older one would be read.
 // center and truncated: as TraceSignals.
-func WindowSignals(ctx context.Context, db *sql.DB, from, to time.Time, projects []string, center float64) (out []Signal, truncated bool, err error) {
+func WindowSignals(ctx context.Context, db *sql.DB, periods []Period, projects []string, center float64) (out []Signal, truncated bool, err error) {
 	inProjects, pa := "", []any{}
 	if len(projects) > 0 {
 		inProjects = " AND +x.project_id IN (?" + strings.Repeat(", ?", len(projects)-1) + ")"
@@ -82,18 +86,36 @@ func WindowSignals(ctx context.Context, db *sql.DB, from, to time.Time, projects
 		}
 	}
 	// The columns are ISO text: whole seconds here, exact bounds below.
-	lo, hi := from.UTC().Format(isoSecond), to.UTC().Add(time.Second).Format(isoSecond)
-	started := from.UTC().Add(-time.Hour).Format(isoSecond)
-	txns, moreTxns, err := readTransactions(ctx, db, "x.start_ts < ? AND x.start_ts >= ? AND COALESCE(x.end_ts, x.start_ts) >= ?"+inProjects, append([]any{hi, started, lo}, pa...), center)
+	second := func(ts float64, add time.Duration) string {
+		return time.UnixMicro(int64(ts * 1e6)).UTC().Add(add).Format(isoSecond)
+	}
+	first, last := periods[0], periods[len(periods)-1]
+	lo, hi := second(first.From, 0), second(last.To, time.Second)
+	txnCond, txnArgs := "x.start_ts < ? AND x.start_ts >= ? AND COALESCE(x.end_ts, x.start_ts) >= ?", []any{hi, second(first.From, -time.Hour), lo}
+	logCond, logArgs := "x.log_ts < ? AND x.log_ts >= ?", []any{hi, lo}
+	if len(periods) > 1 {
+		// The unary + leaves the index on time to the bounds above.
+		anyOf := func(one string) string {
+			return " AND (" + strings.Repeat(one+" OR ", len(periods)-1) + one + ")"
+		}
+		txnCond += anyOf("(+x.start_ts < ? AND COALESCE(x.end_ts, x.start_ts) >= ?)")
+		logCond += anyOf("(+x.log_ts < ? AND +x.log_ts >= ?)")
+		for _, p := range periods {
+			lo, hi := second(p.From, 0), second(p.To, time.Second)
+			txnArgs, logArgs = append(txnArgs, hi, lo), append(logArgs, hi, lo)
+		}
+	}
+	txns, moreTxns, err := readTransactions(ctx, db, txnCond+inProjects, append(txnArgs, pa...), center)
 	if err != nil {
 		return nil, false, err
 	}
-	logs, moreLogs, err := readLogs(ctx, db, "x.log_ts < ? AND x.log_ts >= ?"+inProjects, append([]any{hi, lo}, pa...), center)
+	logs, moreLogs, err := readLogs(ctx, db, logCond+inProjects, append(logArgs, pa...), center)
 	if err != nil {
 		return nil, false, err
 	}
 	for _, s := range append(txns, logs...) {
-		if !s.Start.After(to) && !s.End.Before(from) {
+		from, to := float64(s.Start.UnixMicro())/1e6, float64(s.End.UnixMicro())/1e6
+		if slices.ContainsFunc(periods, func(p Period) bool { return from <= p.To && to >= p.From }) {
 			out = append(out, s)
 		}
 	}
@@ -154,30 +176,44 @@ func TracesMentioning(ctx context.Context, db *sql.DB, text, project string) ([]
 func readExceptions(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
 	return readSignals(ctx, db, SignalException, `SELECT x.event_id, x.trace_id, x.span_id, NULL, x.project_id, NULL, x.level,
 			COALESCE(NULLIF(COALESCE(se.exception_type, '') || ': ' || COALESCE(se.exception_value, ''), ': '), `+eventMessageSQL("x")+`),
-			COALESCE(x.event_ts, x.received_at), NULL, NULL, x.level IN ('error', 'fatal'), x.received_at
+			COALESCE(x.event_ts, x.received_at), NULL, NULL, x.level IN ('error', 'fatal'), x.received_at, x.server_name
 		FROM sentry_error_events x
 		LEFT JOIN sentry_exceptions se ON se.error_event_id = x.id AND se.position = 0
 		WHERE `+cond+nearestFirst("x.level IN ('error', 'fatal')", "COALESCE(x.event_ts, x.received_at)", center), args)
 }
 
 func readTransactions(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
-	return readSignals(ctx, db, SignalTransaction, `SELECT x.id, x.trace_id, NULL, x.parent_span_id, x.project_id, x.service_name, x.status,
+	return readSignals(ctx, db, SignalTransaction, withHost("sentry_transactions", `CASE WHEN json_valid(h.payload) THEN
+			COALESCE(json_extract(h.payload, '$.server_name'), json_extract(h.payload, '$.attributes."otel.resource"."host.name"')) END`, `SELECT x.id, x.trace_id, NULL, x.parent_span_id, x.project_id, x.service_name, x.status,
 			CASE WHEN x.op <> '' THEN x.op || ' ' ELSE '' END || x.transaction_name,
 			x.start_ts, x.end_ts, x.duration_ms, COALESCE(x.status, '') NOT IN ('', 'ok', 'unset'), NULL
-		FROM sentry_transactions x WHERE `+cond+nearestFirst("COALESCE(x.status, '') NOT IN ('', 'ok', 'unset')", "x.start_ts", center), args)
+		FROM sentry_transactions x WHERE `+cond+nearestFirst("COALESCE(x.status, '') NOT IN ('', 'ok', 'unset')", "x.start_ts", center)), args)
 }
 
 func readFailedSpans(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
-	return readSignals(ctx, db, SignalSpan, `SELECT x.id, x.trace_id, x.span_id, x.parent_span_id, x.project_id, x.service_name, x.status,
+	return readSignals(ctx, db, SignalSpan, withHost("sentry_spans", `CASE WHEN json_valid(h.attributes) THEN
+			json_extract(h.attributes, '$."otel.resource"."host.name"') END`, `SELECT x.id, x.trace_id, x.span_id, x.parent_span_id, x.project_id, x.service_name, x.status,
 			trim(COALESCE(x.op, '') || ' ' || COALESCE(x.description, '')),
 			x.start_ts, x.end_ts, x.duration_ms, 1, NULL
-		FROM sentry_spans x WHERE x.is_error = 1 AND `+cond+nearestFirst("1", "x.start_ts", center), args)
+		FROM sentry_spans x WHERE x.is_error = 1 AND `+cond+nearestFirst("1", "x.start_ts", center)), args)
 }
 
 func readLogs(ctx context.Context, db *sql.DB, cond string, args []any, center float64) ([]Signal, bool, error) {
-	return readSignals(ctx, db, SignalLog, `SELECT x.id, x.trace_id, x.span_id, NULL, x.project_id, x.service_name, x.level, x.body,
+	// Sentry SDKs name the machine in server.address, plain or typed; in
+	// OpenTelemetry that is the address a server listens on.
+	return readSignals(ctx, db, SignalLog, withHost("sentry_logs", `CASE WHEN NOT json_valid(h.attributes) THEN NULL
+			WHEN h.source = 'otel' THEN json_extract(h.attributes, '$."otel.resource"."host.name"')
+			ELSE COALESCE(json_extract(h.attributes, '$."server.address".value'), json_extract(h.attributes, '$."server.address"'),
+				json_extract(h.attributes, '$."sentry.server.address".value'), json_extract(h.attributes, '$."sentry.server.address"')) END`, `SELECT x.id, x.trace_id, x.span_id, NULL, x.project_id, x.service_name, x.level, x.body,
 			x.log_ts, NULL, NULL, x.level IN ('error', 'fatal'), x.received_at
-		FROM sentry_logs x WHERE `+cond+nearestFirst("x.level IN ('error', 'fatal')", "x.log_ts", center), args)
+		FROM sentry_logs x WHERE `+cond+nearestFirst("x.level IN ('error', 'fatal')", "x.log_ts", center)), args)
+}
+
+// withHost adds the machine of each row of query as the last column. host reads
+// it from h, the row of table, after the LIMIT of query: it parses JSON, for a
+// transaction the whole payload.
+func withHost(table, host, query string) string {
+	return "SELECT s.*, " + host + " FROM (" + query + ") s LEFT JOIN " + table + " h ON h.id = s.id"
 }
 
 func readSignals(ctx context.Context, db *sql.DB, kind, query string, args []any) (out []Signal, truncated bool, err error) {
@@ -191,14 +227,15 @@ func readSignals(ctx context.Context, db *sql.DB, kind, query string, args []any
 			return out, true, nil
 		}
 		s := Signal{Kind: kind}
-		var trace, span, parent, project, service, level, title, start, end, received sql.NullString
+		var trace, span, parent, project, service, level, title, start, end, received, host sql.NullString
 		var duration, isErr sql.NullInt64
 		if err := rows.Scan(&s.ID, &trace, &span, &parent, &project, &service, &level, &title,
-			&start, &end, &duration, &isErr, &received); err != nil {
+			&start, &end, &duration, &isErr, &received, &host); err != nil {
 			return nil, false, err
 		}
 		s.TraceID, s.SpanID, s.ParentSpanID = trace.String, span.String, parent.String
-		s.Project, s.Service, s.Level, s.Title = project.String, service.String, level.String, title.String
+		s.Project, s.Service, s.Host = project.String, service.String, host.String
+		s.Level, s.Title = level.String, title.String
 		s.IsError = isErr.Int64 != 0
 		if duration.Valid {
 			s.DurationMS = &duration.Int64

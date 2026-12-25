@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// nearbyWindow is how close in time an item is still a clue, in seconds. The
+// MCP tool looks wider (DefaultWindow): it goes over the whole request.
+const nearbyWindow = 2.0
+
 // Register adds GET /api/related; protect is the API auth middleware.
 func Register(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/related", protect(handle(db)))
@@ -26,11 +30,14 @@ type apiItem struct {
 func handle(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		window := nearbyWindow
 		in := Input{
 			UUID:             strings.TrimSpace(q.Get("uuid")),
 			TraceID:          strings.TrimSpace(q.Get("trace_id")),
 			Project:          strings.TrimSpace(q.Get("project")),
+			WindowSec:        &window,
 			TiedProjectsOnly: true,
+			AroundParts:      true,
 		}
 		if (in.UUID == "") == (in.TraceID == "") {
 			writeError(w, "give exactly one of uuid and trace_id", http.StatusBadRequest)
@@ -42,7 +49,7 @@ func handle(db *sql.DB) http.HandlerFunc {
 				writeError(w, "window_sec must be seconds from 0 to 300", http.StatusBadRequest)
 				return
 			}
-			in.WindowSec = &sec
+			window = sec
 		}
 		if v := q.Get("limit"); v != "" {
 			n, err := strconv.Atoi(v)
@@ -82,6 +89,7 @@ func handle(db *sql.DB) http.HandlerFunc {
 			"truncated":     res.Truncated,
 			"omitted":       res.Omitted,
 			"other_traces":  res.OtherTraces,
+			"other_hosts":   res.OtherHosts,
 		}
 		if res.From != "" {
 			answer["window"] = map[string]any{"from": res.From, "to": res.To}
