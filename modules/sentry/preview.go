@@ -16,7 +16,7 @@ func (p *previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, err
 	// Match PHP Sentry EventTypeMapper::toPreview exactly.
 	preview := map[string]any{
 		"message":     previewMessage(data),
-		"exception":   limitExceptionFrames(data["exception"], 3),
+		"exception":   limitExceptionFrames(data["exception"]),
 		"level":       data["level"],
 		"platform":    data["platform"],
 		"environment": data["environment"],
@@ -99,7 +99,9 @@ func messageText(m any) string {
 	return ""
 }
 
-func limitExceptionFrames(exc any, max int) any {
+// limitExceptionFrames cuts the stacktrace of every exception of a chain to the
+// frames a feed card shows, see previewFrames.
+func limitExceptionFrames(exc any) any {
 	excMap, ok := exc.(map[string]any)
 	if !ok {
 		return exc
@@ -123,12 +125,48 @@ func limitExceptionFrames(exc any, max int) any {
 		if !ok {
 			continue
 		}
-		if len(frames) > max {
-			st["frames"] = frames[len(frames)-max:]
-		}
+		st["frames"] = previewFrames(frames)
 		e["stacktrace"] = st
 		values[i] = e
 	}
 	excMap["values"] = values
 	return excMap
+}
+
+// previewFrames keeps at most 4 frames, in the order sent (oldest call first):
+// the newest frame of the application with source code, up to 2 application
+// frames that led to it, and the newest frame of all, where it was thrown. A
+// library often throws from deep inside (Laravel database errors), so the
+// newest frames alone may hold no application code. Without such a frame: the
+// 3 newest.
+func previewFrames(frames []any) []any {
+	const max = 3
+	if len(frames) <= max {
+		return frames
+	}
+
+	last := len(frames) - 1
+	var picked []int // newest first
+	for i := last; i >= 0 && len(picked) < max; i-- {
+		f, _ := frames[i].(map[string]any)
+		if inApp, _ := f["in_app"].(bool); !inApp {
+			continue
+		}
+		if code, _ := f["context_line"].(string); code == "" && len(picked) == 0 {
+			continue
+		}
+		picked = append(picked, i)
+	}
+	if len(picked) == 0 {
+		return frames[len(frames)-max:]
+	}
+
+	kept := make([]any, 0, max+1)
+	for i := len(picked) - 1; i >= 0; i-- {
+		kept = append(kept, frames[picked[i]])
+	}
+	if picked[0] != last {
+		kept = append(kept, frames[last])
+	}
+	return kept
 }
