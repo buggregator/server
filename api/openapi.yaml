@@ -10336,6 +10336,10 @@ components:
             type: string
         calls:
           type: array
+          description: >-
+            In time order, each call once. A span whose parent is a span of another service is a call between the two;
+            the caller's own span of it (`http.client`, `queue.publish`) and the callee's are one call. A span with a
+            peer address that no other service answers is a call to that address.
           items:
             type: object
             required:
@@ -10354,6 +10358,7 @@ components:
             properties:
               span_id:
                 type: string
+                description: The span that describes the call, with its times and status; the caller's own, else the callee's.
               from:
                 type: string
               to:
@@ -10406,7 +10411,7 @@ components:
                 - integer
                 - 'null'
                 description: Callee end minus call end; above 0 the callee was still working after the caller stopped
-                  waiting.
+                  waiting. Null for a queue message, and when the caller sent no span of the call.
     Kind:
       type: object
       required: [project, kind, count, last_at]
