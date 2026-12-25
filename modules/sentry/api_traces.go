@@ -16,6 +16,20 @@ import (
 // no parent span, then the earliest. idx_sentry_txn_trace_root covers it.
 const rootOrder = `(r.parent_span_id IS NOT NULL), r.start_ts, r.id`
 
+// hasRoot: the trace's root, the transaction with no parent span, has come. A
+// request still running has sent only what ended before it. row is what
+// rootOrder put first, so without a project it is the root if there is one;
+// with a project the root may be in another one.
+func hasRoot(db *sql.DB, traceID string, rowParent sql.NullString, project string) bool {
+	if !rowParent.Valid || project == "" {
+		return !rowParent.Valid
+	}
+	var found bool
+	_ = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sentry_transactions r
+		WHERE r.trace_id = ? AND (r.parent_span_id IS NOT NULL) = 0)`, traceID).Scan(&found)
+	return found
+}
+
 // tracesByIDsMax caps ?ids of the traces list.
 const tracesByIDsMax = 100
 
@@ -151,7 +165,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 
 	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := db.Query(
-		`SELECT t.trace_id, t.id, t.transaction_name, t.op, t.status, t.duration_ms, t.start_ts
+		`SELECT t.trace_id, t.id, t.transaction_name, t.op, t.status, t.duration_ms, t.start_ts, t.parent_span_id
 		FROM sentry_transactions t
 		JOIN sentry_traces tr ON tr.trace_id = t.trace_id`+where+`
 		ORDER BY `+order+`
@@ -166,12 +180,12 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 		traceID, txnID, txnName string
 		op, status              sql.NullString
 		durationMS              sql.NullInt64
-		startTS                 sql.NullString
+		startTS, parent         sql.NullString
 	}
 	var traceRows []traceRow
 	for rows.Next() {
 		var tr traceRow
-		if err := rows.Scan(&tr.traceID, &tr.txnID, &tr.txnName, &tr.op, &tr.status, &tr.durationMS, &tr.startTS); err != nil {
+		if err := rows.Scan(&tr.traceID, &tr.txnID, &tr.txnName, &tr.op, &tr.status, &tr.durationMS, &tr.startTS, &tr.parent); err != nil {
 			rows.Close()
 			return nil, http.StatusInternalServerError, err
 		}
@@ -181,6 +195,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 
 	// Now build response with preview spans (connection is free).
 	pc, pa := projectClause(r, "project_id")
+	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	var data []map[string]any
 	for _, tr := range traceRows {
 		// The row spans the whole trace (other services' async work too),
@@ -199,6 +214,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 			"transaction_name": tr.txnName,
 			"op":               scanNullString(tr.op),
 			"root_status":      scanNullString(tr.status),
+			"has_root":         hasRoot(db, tr.traceID, tr.parent, project),
 			"duration_ms":      scanNullInt(duration),
 			"received_at":      scanNullString(tr.startTS),
 			"preview_spans":    previewSpans,
@@ -272,11 +288,12 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 		durationMS     sql.NullInt64
 		txnSource      string
 		txnService     sql.NullString
+		txnParent      sql.NullString
 	)
 	err := db.QueryRow(
-		`SELECT id, transaction_name, op, status, start_ts, end_ts, duration_ms, source, service_name
+		`SELECT id, transaction_name, op, status, start_ts, end_ts, duration_ms, source, service_name, parent_span_id
 		FROM sentry_transactions r WHERE trace_id = ?`+pc+` ORDER BY `+rootOrder+` LIMIT 1`, targs...,
-	).Scan(&txnID, &txnName, &op, &status, &startTS, &endTS, &durationMS, &txnSource, &txnService)
+	).Scan(&txnID, &txnName, &op, &status, &startTS, &endTS, &durationMS, &txnSource, &txnService, &txnParent)
 	if err == sql.ErrNoRows {
 		return nil, http.StatusNotFound, errors.New("trace not found")
 	}
@@ -302,6 +319,7 @@ func traceDetail(db *sql.DB, r *http.Request, traceID string) (map[string]any, i
 
 	result := map[string]any{
 		"trace_id": traceID,
+		"has_root": hasRoot(db, traceID, txnParent, strings.TrimSpace(r.URL.Query().Get("project"))),
 		"transaction": map[string]any{
 			"id":               txnID,
 			"transaction_name": txnName,
