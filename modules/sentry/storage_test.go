@@ -455,6 +455,12 @@ func TestSpanClassifier(t *testing.T) {
 			wantAddress: "orders-queue",
 		},
 		{
+			name:        "queue.publish of sentry-laravel",
+			span:        RawSpan{Op: "queue.publish", Data: SpanData{"messaging.destination.name": "default"}},
+			wantType:    "queue",
+			wantAddress: "default",
+		},
+		{
 			name:     "unknown op",
 			span:     RawSpan{Op: "custom.op"},
 			wantType: "unknown",
