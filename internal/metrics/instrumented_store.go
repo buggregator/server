@@ -108,15 +108,15 @@ func (s *InstrumentedStore) Delete(ctx context.Context, uuid string) error {
 	return err
 }
 
-func (s *InstrumentedStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) error {
+func (s *InstrumentedStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) ([]string, error) {
 	start := time.Now()
-	err := s.inner.DeleteAll(ctx, opts)
+	uuids, err := s.inner.DeleteAll(ctx, opts)
 	s.collector.StorageQueryDuration.WithLabelValues("delete_all").Observe(time.Since(start).Seconds())
 	if err == nil {
 		// Re-seed gauge after bulk delete since we don't know exactly what was removed.
 		s.collector.EventsStoredTotal.Reset()
 	}
-	return err
+	return uuids, err
 }
 
 func (s *InstrumentedStore) UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error {

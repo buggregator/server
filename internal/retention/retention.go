@@ -151,7 +151,7 @@ func (c *Cleaner) deleteWhile(ctx context.Context, query string, args ...any) (i
 		for i, v := range victims {
 			uuids[i] = v.uuid
 		}
-		if err := c.store.DeleteAll(ctx, event.DeleteOptions{UUIDs: uuids, KeepPinned: true}); err != nil {
+		if _, err := c.store.DeleteAll(ctx, event.DeleteOptions{UUIDs: uuids, KeepPinned: true}); err != nil {
 			return total, err
 		}
 		total += len(victims)

@@ -198,7 +198,7 @@ func TestSQLiteStore_DeleteAll(t *testing.T) {
 	}
 
 	t.Run("delete by UUIDs", func(t *testing.T) {
-		if err := store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"d1"}}); err != nil {
+		if _, err := store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"d1"}}); err != nil {
 			t.Fatal(err)
 		}
 		all, _ := store.FindAll(ctx, event.FindOptions{})
@@ -208,7 +208,7 @@ func TestSQLiteStore_DeleteAll(t *testing.T) {
 	})
 
 	t.Run("delete by type", func(t *testing.T) {
-		if err := store.DeleteAll(ctx, event.DeleteOptions{Type: "sentry"}); err != nil {
+		if _, err := store.DeleteAll(ctx, event.DeleteOptions{Type: "sentry"}); err != nil {
 			t.Fatal(err)
 		}
 		all, _ := store.FindAll(ctx, event.FindOptions{})
@@ -218,7 +218,7 @@ func TestSQLiteStore_DeleteAll(t *testing.T) {
 	})
 
 	t.Run("delete all", func(t *testing.T) {
-		if err := store.DeleteAll(ctx, event.DeleteOptions{}); err != nil {
+		if _, err := store.DeleteAll(ctx, event.DeleteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		all, _ := store.FindAll(ctx, event.FindOptions{})
@@ -413,7 +413,7 @@ func TestSQLiteStore_DeleteAll_KeepPinned(t *testing.T) {
 	store.Pin(ctx, "s7")
 	store.Pin(ctx, "s599")
 
-	if err := store.DeleteAll(ctx, event.DeleteOptions{Type: "sentry", Project: "a", KeepPinned: true}); err != nil {
+	if _, err := store.DeleteAll(ctx, event.DeleteOptions{Type: "sentry", Project: "a", KeepPinned: true}); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := store.FindAll(ctx, event.FindOptions{Limit: 1000})
@@ -432,7 +432,7 @@ func TestSQLiteStore_DeleteAll_KeepPinned(t *testing.T) {
 	}
 
 	// keep_pinned with ids keeps a pinned id too.
-	if err := store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"s7", "other-type"}, KeepPinned: true}); err != nil {
+	if _, err := store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"s7", "other-type"}, KeepPinned: true}); err != nil {
 		t.Fatal(err)
 	}
 	if ev, _ := store.FindByUUID(ctx, "s7"); ev == nil {
@@ -485,13 +485,15 @@ func TestSQLiteStore_OnDelete(t *testing.T) {
 		{"single", func() error { return store.Delete(ctx, "h1") }, []string{"h1"}},
 		{"missing uuid", func() error { return store.Delete(ctx, "nope") }, nil},
 		{"ids keep pinned", func() error {
-			return store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"h4", "h5"}, KeepPinned: true})
+			_, err := store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"h4", "h5"}, KeepPinned: true})
+			return err
 		}, []string{"h4"}},
 		{"type and project", func() error {
-			return store.DeleteAll(ctx, event.DeleteOptions{Type: "sentry", Project: "a"})
+			_, err := store.DeleteAll(ctx, event.DeleteOptions{Type: "sentry", Project: "a"})
+			return err
 		}, []string{"h2"}},
-		{"all", func() error { return store.DeleteAll(ctx, event.DeleteOptions{}) }, []string{"h3", "h5"}},
-		{"empty table", func() error { return store.DeleteAll(ctx, event.DeleteOptions{}) }, nil},
+		{"all", func() error { _, err := store.DeleteAll(ctx, event.DeleteOptions{}); return err }, []string{"h3", "h5"}},
+		{"empty table", func() error { _, err := store.DeleteAll(ctx, event.DeleteOptions{}); return err }, nil},
 	}
 	for _, st := range steps {
 		if err := st.run(); err != nil {
@@ -537,7 +539,7 @@ func TestSQLiteStore_DeleteAll_Until(t *testing.T) {
 			add("later", "ray", "b", at+3_000_000, false)
 
 			tc.opts.Until = bound
-			if err := store.DeleteAll(ctx, tc.opts); err != nil {
+			if _, err := store.DeleteAll(ctx, tc.opts); err != nil {
 				t.Fatal(err)
 			}
 			all, err := store.FindAll(ctx, event.FindOptions{})

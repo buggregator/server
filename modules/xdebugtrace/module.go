@@ -158,7 +158,7 @@ func (m *Module) OnEventStored(ev event.Event) {
 	if len(uuids) == 0 {
 		return
 	}
-	if err := m.store.DeleteAll(ctx, event.DeleteOptions{UUIDs: uuids, KeepPinned: true}); err != nil {
+	if _, err := m.store.DeleteAll(ctx, event.DeleteOptions{UUIDs: uuids, KeepPinned: true}); err != nil {
 		slog.Warn("xdebug-trace: failed to delete old traces", "err", err)
 	}
 }
