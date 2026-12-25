@@ -3137,7 +3137,7 @@ paths:
       operationId: sentryListExceptions
       summary: List Sentry error events, one by one or grouped by fingerprint.
       description: 'Without `grouped=true` returns error events newest first (items are SentryExceptionEvent). With `grouped=true`
-        returns one row per fingerprint, most frequent first (items are SentryExceptionGroup).
+        returns one row per fingerprint, most frequent first unless `sort` says otherwise (items are SentryExceptionGroup).
 
         '
       security:
@@ -3152,6 +3152,16 @@ paths:
           - 'true'
           - 'false'
           default: 'false'
+      - name: sort
+        in: query
+        description: 'Order of the groups, only with `grouped=true`: `count` (most frequent first) or `last_seen` (the group
+          with the newest error first). Any other value gives 400.'
+        schema:
+          type: string
+          enum:
+          - count
+          - last_seen
+          default: count
       - name: level
         in: query
         description: Exact error level, for example `error` or `warning`.
@@ -3213,6 +3223,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SentryExceptionList'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
