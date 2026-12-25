@@ -74,7 +74,7 @@ func TestRelated_AroundTheParts(t *testing.T) {
 			t.Errorf("%s: host %q, want %q", it.ID, it.Host, hosts[it.ID])
 		}
 	}
-	if a.Window == nil || a.Window.From != "2025-12-17T19:49:58Z" || a.Window.To != "2025-12-17T19:51:02Z" {
+	if a.Window == nil || a.Window.From != "2025-12-17T19:49:58.000Z" || a.Window.To != "2025-12-17T19:51:02.000Z" {
 		t.Errorf("window %+v", a.Window)
 	}
 	// Wide enough, the periods meet: everything of the minute.
