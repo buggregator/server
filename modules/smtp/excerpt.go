@@ -277,7 +277,7 @@ var (
 	voidElements    = map[string]bool{"area": true, "base": true, "br": true, "col": true, "hr": true, "img": true, "input": true, "link": true, "meta": true, "source": true, "wbr": true}
 	// Line breaks around an element: a line, or a paragraph.
 	blockElements = map[string]int{
-		"br": 1, "div": 1, "tr": 1, "li": 1, "table": 1, "section": 1, "article": 1, "header": 1, "footer": 1, "center": 1, "dt": 1, "dd": 1, "pre": 1,
+		"br": 1, "div": 1, "tr": 1, "li": 1, "table": 1, "section": 1, "article": 1, "header": 1, "footer": 1, "center": 1, "address": 1, "main": 1, "aside": 1, "nav": 1, "figure": 1, "figcaption": 1, "dt": 1, "dd": 1, "pre": 1,
 		"p": 2, "h1": 2, "h2": 2, "h3": 2, "h4": 2, "h5": 2, "h6": 2, "ul": 2, "ol": 2, "blockquote": 2, "hr": 2,
 	}
 
@@ -348,7 +348,11 @@ func htmlText(s string, limit int) string {
 			continue
 		}
 		if n := blockElements[name]; n > 0 {
-			w.lineBreak(n)
+			if name == "br" { // two of them are an empty line
+				w.brk++
+			} else {
+				w.lineBreak(n)
+			}
 		} else if name == "td" || name == "th" {
 			w.space = true
 		}
@@ -373,7 +377,7 @@ func readTag(s string) (name string, closing bool, end int) {
 		return "", false, 0
 	}
 	start := i
-	for i < len(s) && (s[i]|0x20 >= 'a' && s[i]|0x20 <= 'z' || s[i] >= '0' && s[i] <= '9') {
+	for i < len(s) && nameByte(s[i]) {
 		i++
 	}
 	name = strings.ToLower(s[start:i])
@@ -392,6 +396,10 @@ func readTag(s string) (name string, closing bool, end int) {
 	return name, closing, len(s)
 }
 
+func nameByte(c byte) bool {
+	return c|0x20 >= 'a' && c|0x20 <= 'z' || c >= '0' && c <= '9'
+}
+
 // cutElement splits s after an opening tag into the element's content and
 // what follows its closing tag.
 func cutElement(s, name string) (content, rest string) {
@@ -401,7 +409,11 @@ func cutElement(s, name string) (content, rest string) {
 			return s, ""
 		}
 		at := from + i
-		if n, _, end := readTag(s[at:]); n == name && end > 0 {
+		// The whole name first: readTag looks for the end of the tag, which may
+		// be far away, and must not do so for every "</" of a script.
+		n := at + 2 + len(name)
+		if n <= len(s) && strings.EqualFold(s[at+2:n], name) && (n == len(s) || !nameByte(s[n])) {
+			_, _, end := readTag(s[at:])
 			return s[:at], s[at+end:]
 		}
 		from = at + 2
