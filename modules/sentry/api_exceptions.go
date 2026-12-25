@@ -399,7 +399,8 @@ func loadBreadcrumbs(db *sql.DB, errorEventID string) []map[string]any {
 }
 
 func loadTraceSummary(db *sql.DB, traceID string) map[string]any {
-	// Load transaction for this trace.
+	// The trace's earliest transaction, by time: as text "40.15Z" sorts
+	// before "40Z".
 	var (
 		txnName    sql.NullString
 		op         sql.NullString
@@ -409,7 +410,7 @@ func loadTraceSummary(db *sql.DB, traceID string) map[string]any {
 
 	err := db.QueryRow(
 		`SELECT transaction_name, op, duration_ms, start_ts
-		FROM sentry_transactions WHERE trace_id = ? ORDER BY start_ts LIMIT 1`, traceID,
+		FROM sentry_transactions WHERE trace_id = ? ORDER BY julianday(start_ts), start_ts, id LIMIT 1`, traceID,
 	).Scan(&txnName, &op, &durationMS, &startTS)
 	if err != nil {
 		return nil
