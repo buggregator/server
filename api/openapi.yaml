@@ -9499,6 +9499,7 @@ components:
       type: object
       required:
       - trace_id
+      - has_root
       - transaction_id
       - transaction_name
       - op
@@ -9526,6 +9527,12 @@ components:
           - string
           - 'null'
           description: The root transaction's own status.
+        has_root:
+          type: boolean
+          description: >-
+            The trace's root, the transaction with no parent span, has come. False while the request that began the
+            trace still runs, and for good when its sender does not report here. With `project` the root may be in
+            another project.
         duration_ms:
           type:
           - integer
@@ -9645,6 +9652,7 @@ components:
       type: object
       required:
       - trace_id
+      - has_root
       - transaction
       - spans
       - related_errors
@@ -9656,6 +9664,12 @@ components:
           type: string
         transaction:
           $ref: '#/components/schemas/SentryTransaction'
+        has_root:
+          type: boolean
+          description: >-
+            The trace's root, the transaction with no parent span, has come. False while the request that began the
+            trace still runs, and for good when its sender does not report here. With `project` the root may be in
+            another project.
         summary:
           $ref: '#/components/schemas/SentryTraceCounts'
         spans:
