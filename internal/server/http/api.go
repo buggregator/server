@@ -276,11 +276,12 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			KeepPinned: body.KeepPinned,
 			Until:      until,
 		}
-		if err := store.DeleteAll(r.Context(), opts); err != nil {
+		deleted, err := store.DeleteAll(r.Context(), opts)
+		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		es.BroadcastCleared(opts)
+		es.BroadcastCleared(opts, deleted)
 		writeJSON(w, map[string]any{"status": true})
 	})
 

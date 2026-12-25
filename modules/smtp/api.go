@@ -177,7 +177,7 @@ func handleDeleteMessages(store event.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		project := r.URL.Query().Get("project")
 		opts := event.DeleteOptions{Type: "smtp", Project: project}
-		if err := store.DeleteAll(r.Context(), opts); err != nil {
+		if _, err := store.DeleteAll(r.Context(), opts); err != nil {
 			smtpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

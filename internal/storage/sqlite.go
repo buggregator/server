@@ -116,34 +116,34 @@ func (s *SQLiteStore) OnDelete(fn func(uuids []string)) {
 }
 
 // deleteReturning runs a DELETE ... RETURNING uuid and passes the removed
-// UUIDs to the OnDelete hooks.
-func (s *SQLiteStore) deleteReturning(ctx context.Context, query string, args ...any) error {
+// UUIDs to the OnDelete hooks and to the caller.
+func (s *SQLiteStore) deleteReturning(ctx context.Context, query string, args ...any) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, query+" RETURNING uuid", args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var uuids []string
 	for rows.Next() {
 		var u string
 		if err := rows.Scan(&u); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		uuids = append(uuids, u)
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if len(uuids) == 0 {
-		return nil
+		return uuids, nil
 	}
 	for _, fn := range s.onDelete {
 		fn(uuids)
 	}
-	return nil
+	return uuids, nil
 }
 
 func (s *SQLiteStore) Store(ctx context.Context, ev event.Event) error {
@@ -227,10 +227,11 @@ func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]ev
 }
 
 func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {
-	return s.deleteReturning(ctx, `DELETE FROM events WHERE uuid = ?`, uuid)
+	_, err := s.deleteReturning(ctx, `DELETE FROM events WHERE uuid = ?`, uuid)
+	return err
 }
 
-func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) error {
+func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) ([]string, error) {
 	keep := ""
 	var keepArgs []any
 	if opts.KeepPinned {

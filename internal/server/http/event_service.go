@@ -236,13 +236,14 @@ func (s *EventService) BroadcastDeleted(uuid, project string) {
 // BroadcastCleared broadcasts events cleared. A clear without a project
 // deletes every project's events, so it is announced on every project channel.
 // Only a clear with a time bound has data: the bound, and what else narrowed
-// the clear, so a page knows which of its events went.
-func (s *EventService) BroadcastCleared(opts event.DeleteOptions) {
+// the clear, so a page knows which of its events went. A clear by uuids names
+// those of deleted: a pinned or a newer event it asked for may have stayed.
+func (s *EventService) BroadcastCleared(opts event.DeleteOptions, deleted []string) {
 	var data any
 	if opts.Until > 0 {
 		d := map[string]any{"until": opts.Until.Seconds()}
 		if len(opts.UUIDs) > 0 {
-			d["uuids"] = opts.UUIDs
+			d["uuids"] = append([]string{}, deleted...) // [] and not null: none of them went
 		} else if opts.Type != "" {
 			d["type"] = opts.Type
 		}

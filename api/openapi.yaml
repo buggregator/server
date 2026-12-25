@@ -663,8 +663,9 @@ paths:
 
         A body that is not valid JSON is refused with 400 and deletes nothing.
 
-        Open pages get `events.cleared` over the WebSocket. With `until` its data is `until` with the `type`, `uuids`
-        and `keep_pinned` of the request; without `until` there is no data.'
+        Open pages get `events.cleared` over the WebSocket. With `until` its data is `until` with the `type`
+        and `keep_pinned` of the request, and for a request with `uuids` the `uuids` really deleted: not a pinned or a
+        newer event that stayed, `[]` when none went. Without `until` there is no data.'
       security:
       - authToken: []
       requestBody:

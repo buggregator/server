@@ -117,7 +117,7 @@ func TestSearch_UpdateAndDelete(t *testing.T) {
 	if ids, fts := searchRows(t, db); ids != 1 || fts != 1 {
 		t.Errorf("after delete: %d ids, %d fts rows, want 1 and 1", ids, fts)
 	}
-	if err := s.DeleteAll(ctx, event.DeleteOptions{}); err != nil {
+	if _, err := s.DeleteAll(ctx, event.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if ids, fts := searchRows(t, db); ids != 0 || fts != 0 {

@@ -42,7 +42,9 @@ func (s *spyStore) FindAll(_ context.Context, _ event.FindOptions) ([]event.Even
 	return nil, nil
 }
 func (s *spyStore) Delete(_ context.Context, _ string) error              { return nil }
-func (s *spyStore) DeleteAll(_ context.Context, _ event.DeleteOptions) error { return nil }
+func (s *spyStore) DeleteAll(_ context.Context, _ event.DeleteOptions) ([]string, error) {
+	return nil, nil
+}
 func (s *spyStore) Pin(_ context.Context, _ string) error                 { return nil }
 func (s *spyStore) Unpin(_ context.Context, _ string) error               { return nil }
 func (s *spyStore) FindByReplaceKey(_ context.Context, _, _, _ string) (*event.Event, error) {

@@ -42,6 +42,10 @@ func clearedPushes(t *testing.T, body string) (got, payloads []string) {
 		)`,
 		`CREATE TABLE IF NOT EXISTS projects (key TEXT PRIMARY KEY, name TEXT NOT NULL)`,
 		`INSERT INTO projects (key, name) VALUES ('default', 'Default'), ('shop', 'Shop API')`,
+		`INSERT INTO events (uuid, type, payload, timestamp, project, is_pinned) VALUES
+			('a', 'sentry', '{}', '1767323000.000000', 'shop', 0),
+			('pinned', 'sentry', '{}', '1767323000.000000', 'shop', 1),
+			('newer', 'sentry', '{}', '1767323046.000000', 'shop', 0)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -140,13 +144,17 @@ func TestAPI_DeleteAll_WithProject_AnnouncedOnItsChannelOnly(t *testing.T) {
 }
 
 // A bounded clear says its bound and what else narrowed it, on every channel;
-// a clear without one has no data, as before.
+// a clear without one has no data, as before. uuids are the events that went,
+// not those asked for.
 func TestAPI_DeleteAll_Until_Announced(t *testing.T) {
 	for body, want := range map[string]string{
 		`{}`: "null,null",
-		`{"until":1767323045.25,"type":"sentry","keep_pinned":true}`: `{"keep_pinned":true,"type":"sentry","until":1767323045.25},{"keep_pinned":true,"type":"sentry","until":1767323045.25}`,
-		`{"until":1767323045.25,"project":"shop"}`:                   `{"until":1767323045.25}`,
-		`{"until":1767323045.25,"project":"shop","uuids":["a"]}`:     `{"until":1767323045.25,"uuids":["a"]}`,
+		`{"until":1767323045.25,"type":"sentry","keep_pinned":true}`:                                        `{"keep_pinned":true,"type":"sentry","until":1767323045.25},{"keep_pinned":true,"type":"sentry","until":1767323045.25}`,
+		`{"until":1767323045.25,"project":"shop"}`:                                                          `{"until":1767323045.25}`,
+		`{"until":1767323045.25,"project":"shop","uuids":["a"]}`:                                            `{"until":1767323045.25,"uuids":["a"]}`,
+		`{"until":1767323045.25,"project":"shop","uuids":["a","pinned","newer","gone"],"keep_pinned":true}`: `{"keep_pinned":true,"until":1767323045.25,"uuids":["a"]}`,
+		`{"until":1767323045.25,"project":"shop","uuids":["pinned"],"keep_pinned":true}`:                    `{"keep_pinned":true,"until":1767323045.25,"uuids":[]}`,
+		`{"project":"shop","uuids":["a"]}`:                                                                  "null",
 	} {
 		if _, got := clearedPushes(t, body); strings.Join(got, ",") != want {
 			t.Errorf("%s: data %v, want %s", body, got, want)
