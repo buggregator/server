@@ -25,12 +25,12 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 	limit, offset := pagination(r, 50)
 	q := r.URL.Query()
 
-	order := "g.count DESC"
+	order, lastRowid := "count DESC", ""
 	switch q.Get("sort") {
 	case "", "count":
 	case "last_seen":
 		// received_at counts whole seconds: within one the last stored first.
-		order = "g.last_seen DESC, g.last_rowid DESC"
+		order, lastRowid = "last_seen DESC, last_rowid DESC", "MAX(e.rowid) as last_rowid,"
 	default:
 		apiError(w, "sort must be count or last_seen", http.StatusBadRequest)
 		return
@@ -53,7 +53,7 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 			COUNT(*) as count,
 			MIN(e.received_at) as first_seen,
 			MAX(e.received_at) as last_seen,
-			MAX(e.rowid) as last_rowid,
+			` + lastRowid + `
 			MAX(e.level) as level,
 			MIN(e.handled) as handled
 		FROM sentry_error_events e`
@@ -96,13 +96,13 @@ func handleExceptionsGrouped(db *sql.DB, w http.ResponseWriter, r *http.Request)
 	// Looked up after LIMIT, for the page's groups only.
 	sampleWhere := " WHERE " + strings.Join(append([]string{"e.received_at = g.last_seen", "e.fingerprint = g.fingerprint"}, conditions...), " AND ")
 	query += where + ` GROUP BY e.fingerprint
-		ORDER BY ` + strings.ReplaceAll(order, "g.", "") + ` LIMIT ? OFFSET ?
+		ORDER BY ` + order + ` LIMIT ? OFFSET ?
 	) g
 	LEFT JOIN sentry_error_events sample_e ON sample_e.rowid = (
 		SELECT e.rowid FROM sentry_error_events e INDEXED BY idx_sentry_errors_received_at` + sampleWhere + `
 		ORDER BY e.rowid DESC LIMIT 1)
 	LEFT JOIN sentry_exceptions se ON se.error_event_id = sample_e.id AND se.position = 0
-	ORDER BY ` + order
+	ORDER BY g.` + strings.ReplaceAll(order, ", ", ", g.")
 	countQuery += where
 
 	// Get total.
