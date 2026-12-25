@@ -1,0 +1,29 @@
+From: Northwind <orders@northwind.example>
+To: anna@example.com
+Subject: Your order is on its way
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.=
+w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html><head><title>Not for the reader</title>
+<!--[if mso]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><![endif]-->
+<style type=3D"text/css">
+  body > p { color: #111 }
+  .preheader { display: none !important; }
+</style></head>
+<body>
+<div style=3D"display:none;font-size:1px;max-height:0px;overflow:hidden">Hidden=
+ teaser <div>nested</div> &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;</div>
+<span class=3D"preheader">Hidden by a class</span>
+<div style=3D"font-size:0px">&#847; &zwnj; &nbsp;
+<table role=3D"presentation"><tr><td style=3D"font-size:16px">
+<h1>Good news, Anna&nbsp;&amp; Tom!</h1>
+<p>Your order <b>NW-20</b><b>418</b> left
+   the warehouse.<br>It weighs &lt; 2&nbsp;kg.</p>
+<!--[if !mso]><!--><p>Caf=C3=A9 cr=C3=A8me: 4.50 =E2=82=AC</p><!--<![endif]-->
+<script>track("a</b>")</script>
+</td></tr>
+<tr><td>Shoes</td><td>84.50</td></tr></table></div>
+</body></html>

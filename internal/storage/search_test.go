@@ -233,3 +233,70 @@ func TestHistogram(t *testing.T) {
 		t.Errorf("empty = %v %v, want []", got, err)
 	}
 }
+
+// Mails stored before their text was searchable are indexed after the update,
+// also when a first run stopped before or after them; what another module
+// indexed stays when that module is off now.
+func TestSearch_ReindexForMails(t *testing.T) {
+	const name = "2024_01_01_000057_reindex_search_for_mails.sql"
+	raw, err := storage.CoreMigrations.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                   string
+		types                  []string
+		cursor, cutoff         int64 // before the update
+		wantCursor, wantCutoff int64
+	}{
+		{"first run done", []string{"monolog", "smtp", "monolog", "smtp"}, 1, 1, 1, 4},
+		{"first run stopped before", []string{"monolog", "monolog", "smtp"}, 1, 3, 1, 3},
+		{"first run stopped after", []string{"smtp", "monolog", "monolog"}, 2, 3, 0, 3},
+		{"SMS too", []string{"monolog", "sms"}, 1, 1, 1, 2},
+		{"no mails", []string{"monolog", "monolog"}, 2, 2, 2, 2},
+		{"no events", nil, 0, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db := setupSearchStore(t)
+			t.Cleanup(storage.SetFacetBackfillPause(0))
+			s.SetSearchFunc(func(typ string, payload json.RawMessage) string {
+				if typ == "smtp" || typ == "sms" {
+					return ""
+				}
+				return testSearch(typ, payload)
+			})
+			for i, typ := range tc.types {
+				storeAt(t, s, strconv.Itoa(i), typ, "", `{"text":"needle"}`, float64(i))
+			}
+			if _, err := db.Exec(`UPDATE event_search_backfill SET cursor = ?, cutoff = ?`, tc.cursor, tc.cutoff); err != nil {
+				t.Fatal(err)
+			}
+			m := storage.NewMigrator(db)
+			m.AddSQL("again", name, string(raw))
+			if err := m.Run(); err != nil {
+				t.Fatal(err)
+			}
+			var cursor, cutoff int64
+			if err := db.QueryRow(`SELECT cursor, cutoff FROM event_search_backfill`).Scan(&cursor, &cutoff); err != nil {
+				t.Fatal(err)
+			}
+			if cursor != tc.wantCursor || cutoff != tc.wantCutoff {
+				t.Errorf("cursor %d, cutoff %d, want %d and %d", cursor, cutoff, tc.wantCursor, tc.wantCutoff)
+			}
+
+			s.SetSearchFunc(func(typ string, payload json.RawMessage) string {
+				if typ != "smtp" && typ != "sms" {
+					return "" // its module is off
+				}
+				return "needle"
+			})
+			if err := s.BackfillSearch(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			evs, err := s.FindAll(context.Background(), event.FindOptions{Search: "needle"})
+			if err != nil || len(evs) != len(tc.types) {
+				t.Errorf("found %d of %d events, %v", len(evs), len(tc.types), err)
+			}
+		})
+	}
+}

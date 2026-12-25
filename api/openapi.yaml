@@ -7729,7 +7729,8 @@ components:
         Full-text search: events whose indexed text contains every word of q, as a substring, case-insensitive
         (words shorter than 3 characters: case-insensitive for ASCII letters only)
         (Monolog: message, channel, keys and values of context and extra; SMS: sender, recipients, text;
-        first 4 KB). Quotes and other characters are literal (encode a phone's `+` as `%2B`). Types without indexed text never match.
+        mails since 2.24.0: subject, sender, recipients, invitation and the beginning of the text, without a text part the
+        HTML as text; first 4 KB). Quotes and other characters are literal (encode a phone's `+` as `%2B`). Types without indexed text never match.
       schema:
         type: string
     FacetChannel:
@@ -8852,13 +8853,15 @@ components:
         type:
           type: string
         payload:
-          description: A reduced payload for lists; its shape depends on `type`.
+          description: A reduced payload for lists; its shape depends on `type`. For `smtp` see `MailPreview`.
         timestamp:
           type: number
         project:
           type: string
         searchable_text:
           type: string
+          description: What the search field of the feed looks in. For a mail and an SMS also the text, of a mail its first
+            2 to 4 KB, line breaks as spaces.
         is_pinned:
           type: boolean
         facets:
@@ -8869,6 +8872,65 @@ components:
             type: array
             items:
               type: string
+    MailPreview:
+      type: object
+      description: The `payload` of an `smtp` event preview, in the list and in live events. Built on read, so mails stored
+        by an older version have it too. `excerpt`, `has_html` and `attachments` since 2.24.0. Also there when the mail has
+        them - `parts`, `rejected`, `attempt`, `rejected_recipients`.
+      required:
+      - subject
+      - from
+      - to
+      - has_html
+      properties:
+        subject:
+          type: string
+        from:
+          type: array
+          items:
+            type: object
+        to:
+          type: array
+          items:
+            type: object
+        excerpt:
+          type: string
+          description: The beginning of the text, up to 600 characters, cut at a word with `…` when the mail goes on. A line
+            break is `\n`, a paragraph `\n\n`. The text part, without one the HTML as text (no styles, no hidden elements),
+            for a bare invitation its description. Absent when there is no text.
+        has_html:
+          type: boolean
+        calendar:
+          type: object
+          description: The invitation of the mail, absent when it has none. `end` since 2.24.0, empty when the invitation
+            has no end.
+          properties:
+            summary:
+              type: string
+            method:
+              type: string
+            start:
+              type: string
+            end:
+              type: string
+            tz:
+              type: string
+            all_day:
+              type: boolean
+        attachments:
+          type: object
+          description: The files of the mail, absent when it has none. A picture shown inside the HTML is not counted.
+          required:
+          - count
+          - names
+          properties:
+            count:
+              type: integer
+            names:
+              type: array
+              maxItems: 5
+              items:
+                type: string
     FacetCount:
       type: object
       required:
