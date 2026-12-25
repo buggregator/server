@@ -159,7 +159,7 @@ func TestPreviewMapper_PartsAndInvite(t *testing.T) {
 	payload, _ := json.Marshal(p)
 	out, _ := m.ToPreview(payload)
 	if !strings.Contains(string(out), `"parts":[{"label":"Calendar","type":"text/calendar"}]`) ||
-		!strings.Contains(string(out), `"calendar":{"all_day":false,"method":"REQUEST","start":"2026-12-01T09:00:00Z","summary":"Release sync","tz":"UTC"}`) {
+		!strings.Contains(string(out), `"calendar":{"all_day":false,"end":"2026-12-01T09:30:00Z","method":"REQUEST","start":"2026-12-01T09:00:00Z","summary":"Release sync","tz":"UTC"}`) {
 		t.Errorf("preview %s", out)
 	}
 	if !strings.Contains(m.ToSearchableText(payload), "Release sync") {

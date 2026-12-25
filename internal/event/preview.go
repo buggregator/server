@@ -12,6 +12,12 @@ type PreviewMapper interface {
 	ToSearchableText(payload json.RawMessage) string
 }
 
+// EventPreviewMapper is implemented by a PreviewMapper whose preview needs
+// more than the payload (the attachments of a mail); it replaces ToPreview.
+type EventPreviewMapper interface {
+	ToEventPreview(ev Event) (json.RawMessage, error)
+}
+
 // PreviewRegistry maps event types to their PreviewMapper.
 type PreviewRegistry struct {
 	mappers map[string]PreviewMapper
@@ -44,7 +50,11 @@ func (r *PreviewRegistry) BuildPreview(ev Event) Preview {
 
 	mapper := r.Get(ev.Type)
 	if mapper != nil {
-		if preview, err := mapper.ToPreview(ev.Payload); err == nil {
+		toPreview := func(ev Event) (json.RawMessage, error) { return mapper.ToPreview(ev.Payload) }
+		if em, ok := mapper.(EventPreviewMapper); ok {
+			toPreview = em.ToEventPreview
+		}
+		if preview, err := toPreview(ev); err == nil {
 			p.Payload = preview
 		}
 		p.SearchableText = mapper.ToSearchableText(ev.Payload)

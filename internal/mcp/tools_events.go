@@ -29,7 +29,7 @@ type eventFilterInput struct {
 	Tag         []string `json:"tag,omitempty" jsonschema:"Only events with these tags, each as name:value (Sentry and profiler tags)"`
 	Trace       []string `json:"trace,omitempty" jsonschema:"Only events of these trace ids: Monolog extra.trace_id or context.trace_id, mails and HTTP dumps with an X-Trace-Id / sentry-trace / traceparent header, Sentry errors, profiles made by a Sentry SDK"`
 	ExcludeHost []string `json:"exclude_host,omitempty" jsonschema:"Leave out events from these machines"`
-	Query       string   `json:"query,omitempty" jsonschema:"Full-text search: every word must occur as a substring, case-insensitive (Monolog message, channel, context, extra; SMS sender, recipient, text)"`
+	Query       string   `json:"query,omitempty" jsonschema:"Full-text search: every word must occur as a substring, case-insensitive (Monolog message, channel, context, extra; SMS sender, recipient, text; mail subject, addresses and the first 2 to 4 KB of its text)"`
 }
 
 // filters converts the input to store filters.

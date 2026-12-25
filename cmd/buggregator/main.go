@@ -304,7 +304,7 @@ func run() bool {
 	// Index each event's filterable values (machine, environment, tags…)
 	// with it, for feed filters.
 	store.SetFacetFunc(registry.Previews().Facets)
-	// Index the text full-text search finds events by (Monolog lines).
+	// Index the text full-text search finds events by (Monolog lines, mails, SMS…).
 	store.SetSearchFunc(registry.Previews().SearchText)
 
 	store.OnDelete(func(uuids []string) {

@@ -159,5 +159,5 @@ func (m *Module) OnEventsDeleted(uuids []string) {
 }
 
 func (m *Module) PreviewMapper() event.PreviewMapper {
-	return &previewMapper{}
+	return &previewMapper{db: m.db}
 }

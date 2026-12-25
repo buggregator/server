@@ -208,13 +208,18 @@ func (s *SQLiteStore) BackfillFacets(ctx context.Context) error {
 	})
 }
 
-// BackfillSearch indexes the search text of events stored before search existed.
+// BackfillSearch indexes the search text of events stored before search
+// existed. An event that gives none keeps what it has, as in BackfillFacets.
 func (s *SQLiteStore) BackfillSearch(ctx context.Context) error {
 	if s.search == nil {
 		return nil
 	}
 	return s.backfill(ctx, "search", "event_search_backfill", func(ctx context.Context, tx *sql.Tx, uuid, typ, payload string) error {
-		return writeSearch(ctx, tx, uuid, s.search(typ, json.RawMessage(payload)))
+		text := s.search(typ, json.RawMessage(payload))
+		if text == "" {
+			return nil
+		}
+		return writeSearch(ctx, tx, uuid, text)
 	})
 }
 
