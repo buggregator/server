@@ -82,20 +82,21 @@ func testDB(t *testing.T) (*sql.DB, string) {
 }
 
 type answer struct {
-	TraceIDs []string `json:"trace_ids"`
-	Window   *struct{ From, To string }
-	Items    []answerItem
-	Nearby   []answerItem
-	Counts   map[string]int
-	Near     map[string]int       `json:"nearby_counts"`
-	Cause    *struct{ ID string } `json:"likely_cause"`
-	Omitted  int
-	Others   int `json:"other_traces"`
+	TraceIDs   []string `json:"trace_ids"`
+	Window     *struct{ From, To string }
+	Items      []answerItem
+	Nearby     []answerItem
+	Counts     map[string]int
+	Near       map[string]int       `json:"nearby_counts"`
+	Cause      *struct{ ID string } `json:"likely_cause"`
+	Omitted    int
+	Others     int `json:"other_traces"`
+	OtherHosts int `json:"other_hosts"`
 }
 
 type answerItem struct {
-	ID, Kind, Type string
-	MatchedBy      string `json:"matched_by"`
+	ID, Kind, Type, Host string
+	MatchedBy            string `json:"matched_by"`
 }
 
 func ids(items []answerItem) string {

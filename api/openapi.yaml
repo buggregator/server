@@ -3038,7 +3038,8 @@ paths:
       summary: Everything about one request - its exceptions, requests, failed spans, logs, calls, mail, dumps and profiles.
       description: >-
         Start from an event of any type (`uuid`) or from a trace (`trace_id`), exactly one of them. `items` belong to the
-        same request, by an id. `nearby` only happened at about the same time and may be unrelated. Unknown uuid or trace
+        same request, by an id. `nearby` only happened at about the same time as some part of it, on the same machine as
+        far as they say, and may be unrelated. Unknown uuid or trace
         is 404. An event without a trace id is the only one in `items`.
       security:
       - authToken: []
@@ -3062,12 +3063,15 @@ paths:
           type: string
       - name: window_sec
         in: query
-        description: How many seconds before and after to look for `nearby`. 0 leaves only what an id ties.
+        description: >-
+          How many seconds before and after to look for `nearby`: around the start and the end of each of `items`, not
+          over all the time between them. 0 leaves only what an id ties. A request longer than 10 minutes is looked
+          around at one moment, the event asked or the likely cause.
         schema:
           type: number
           minimum: 0
           maximum: 300
-          default: 5
+          default: 2
       - name: limit
         in: query
         description: Most items to return, `items` and `nearby` together. What an id ties and failures are kept first.
@@ -10446,7 +10450,7 @@ components:
           description: Time of the newest one. Null for monitors that never reported.
     Related:
       type: object
-      required: [trace_ids, anchor_time, window, items, nearby, counts, nearby_counts, likely_cause, truncated, omitted, other_traces]
+      required: [trace_ids, anchor_time, window, items, nearby, counts, nearby_counts, likely_cause, truncated, omitted, other_traces, other_hosts]
       properties:
         trace_ids:
           type: array
@@ -10460,7 +10464,9 @@ components:
           type:
           - object
           - 'null'
-          description: The period `nearby` was read from; null with `window_sec=0`.
+          description: >-
+            From the first to the last moment `nearby` was looked for; in between only what is within `window_sec` of an
+            item counts. Null with `window_sec=0`.
           required: [from, to]
           properties:
             from:
@@ -10517,7 +10523,10 @@ components:
           description: Items left out by `limit`.
         other_traces:
           type: integer
-          description: Items of the window that belong to another trace and are left out.
+          description: Items close in time that belong to another trace and are left out.
+        other_hosts:
+          type: integer
+          description: Items close in time that came from another machine than `items` did and are left out.
     RelatedItem:
       type: object
       required: [time, offset_ms, kind, id, matched_by]
@@ -10548,6 +10557,11 @@ components:
           type: integer
         service:
           type: string
+        host:
+          type: string
+          description: >-
+            The machine it came from (`server_name`, `hostname`, OpenTelemetry `host.name`). Absent when it does not say,
+            as mail, HTTP calls and dumps do not.
         project:
           type: string
         trace_id:
