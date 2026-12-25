@@ -25,6 +25,10 @@ type seqSpan struct {
 // OTel's client and producer.
 var callOp = regexp.MustCompile(`client|publish|producer`)
 
+// consumeOp matches the span that handles a queue message. It names the queue
+// too, but calls nobody.
+var consumeOp = regexp.MustCompile(`^queue\.(process|receive|task)`)
+
 // isCall: the span is the caller's side of a call, so it says how long the
 // caller waited. A consumer has the queue's address too, but calls nobody.
 func (s seqSpan) isCall() bool {
@@ -200,7 +204,7 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 		}
 
 		// Spans whose call is drawn already: to the service that answered it,
-		// or by the client span inside it (an HTTP library over another).
+		// or by the client span to the same host inside it (an HTTP library over another).
 		drawn := map[int]bool{}
 		for i, s := range spans {
 			if s.ownTxn != "" && s.service != "" {
@@ -213,16 +217,12 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 			parent := spans[p]
 			from, to := serviceOf(parent), serviceOf(s)
 			if from == to {
-				if parent.peerType == "http" && s.peerType == "http" && s.peerAddr != "" {
+				if parent.peerType == "http" && s.peerType == "http" && s.peerAddr != "" && s.peerAddr == parent.peerAddr {
 					drawn[p] = true
 				}
 				continue
 			}
 			drawn[p] = true
-			// The consumer's span of a message names the queue: not one more call.
-			if s.peerType == "queue" && !s.isCall() {
-				drawn[i] = true
-			}
 			note(from, parent.start)
 			note(to, s.start)
 			if parent.isCall() {
@@ -232,7 +232,7 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 			}
 		}
 		for i, s := range spans {
-			if s.peerAddr == "" || drawn[i] {
+			if s.peerAddr == "" || drawn[i] || consumeOp.MatchString(s.op) {
 				continue
 			}
 			note(serviceOf(s), s.start)

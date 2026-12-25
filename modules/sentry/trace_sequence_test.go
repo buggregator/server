@@ -67,6 +67,31 @@ func TestTraceSequence_CallsFromParentAndChild(t *testing.T) {
 			calls:    []string{"shop->checkout http curl -7"},
 		},
 		{
+			// A middleware fetches a token inside the call: two hosts, two calls.
+			name: "a client span to another host inside a client span",
+			spans: []span{
+				{txn: true, id: "root", service: "shop", op: "http.server", duration: 100},
+				{id: "outer", parent: "root", service: "shop", op: "http.client", peerType: "http", peerAddr: "payments", start: 10, duration: 50},
+				{id: "token", parent: "outer", service: "shop", op: "http.client", peerType: "http", peerAddr: "auth", start: 11, duration: 5},
+			},
+			services: "shop",
+			calls: []string{
+				"shop->payments http outer -",
+				"shop->auth http token -",
+			},
+		},
+		{
+			name: "queue message handled by its sender, and one without its sender",
+			spans: []span{
+				{txn: true, id: "root", service: "shop", op: "http.server", duration: 100},
+				{id: "pub", parent: "root", service: "shop", op: "queue.publish", peerType: "queue", peerAddr: "mails", start: 10, duration: 2},
+				{id: "job", parent: "pub", service: "shop", op: "queue.process", peerType: "queue", peerAddr: "mails", start: 50, duration: 30},
+				{id: "orphan", parent: "gone", service: "mailer", op: "queue.process", peerType: "queue", peerAddr: "mails", start: 60, duration: 30},
+			},
+			services: "shop",
+			calls:    []string{"shop->mails queue pub -"},
+		},
+		{
 			name: "queue message",
 			spans: []span{
 				{txn: true, id: "root", service: "shop", op: "http.server", duration: 100},
