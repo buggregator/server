@@ -91,10 +91,11 @@ var (
 	// Line breaks around an element: a line, or a paragraph.
 	blockElements = map[string]int{
 		"br": 1, "div": 1, "tr": 1, "li": 1, "table": 1, "section": 1, "article": 1, "header": 1, "footer": 1, "center": 1, "address": 1, "main": 1, "aside": 1, "nav": 1, "figure": 1, "figcaption": 1, "dt": 1, "dd": 1, "pre": 1,
+		"dl": 1, "form": 1, "fieldset": 1, "details": 1, "summary": 1, "dialog": 1,
 		"p": 2, "h1": 2, "h2": 2, "h3": 2, "h4": 2, "h5": 2, "h6": 2, "ul": 2, "ol": 2, "blockquote": 2, "hr": 2,
 	}
 	// Elements of one line that stand apart without a space in the source.
-	apartElements = map[string]bool{"td": true, "th": true, "button": true, "option": true, "select": true, "textarea": true}
+	apartElements = map[string]bool{"td": true, "th": true, "legend": true, "button": true, "option": true, "select": true, "textarea": true}
 
 	styleAttr  = regexp.MustCompile(`(?is)\sstyle\s*=\s*("[^"]*"|'[^']*')`)
 	classAttr  = regexp.MustCompile(`(?is)\sclass\s*=\s*("[^"]*"|'[^']*')`)
@@ -154,7 +155,8 @@ func FromHTML(s string, limit int) string {
 		if hidden.name != "" && !hidden.endsBefore(name, closing) {
 			continue
 		}
-		if !closing && !voidElements[name] && isHidden(tag, hidesPreheader) {
+		// A page is not hidden as a whole: its script shows it.
+		if !closing && !voidElements[name] && name != "body" && name != "html" && isHidden(tag, hidesPreheader) {
 			hidden = hiddenElement{name: name, depth: 1}
 			continue
 		}
@@ -205,7 +207,7 @@ var optionalEnds = func() map[string]optionalEnd {
 	cell := optionalEnd{table, set("td th tr" + groups), set("tr table" + groups)}
 	term := optionalEnd{set("dl"), set("dt dd"), set("dl")}
 	// A paragraph ends at any block, and with the block around it.
-	p := optionalEnd{opening: set("form fieldset dl"), closing: set("form fieldset dl td th body html")}
+	p := optionalEnd{opening: set("td th"), closing: set("td th body html")}
 	for n := range blockElements {
 		if n != "br" {
 			p.opening[n], p.closing[n] = true, true
