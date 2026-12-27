@@ -42,6 +42,9 @@ const (
 	// maxDrainBytes is how much of a response is read so that its connection
 	// can be reused.
 	maxDrainBytes = 8 << 10
+	// maxRedirects is the limit of Go's client, which a custom CheckRedirect
+	// turns off.
+	maxRedirects = 10
 )
 
 // queue holds the deliveries of one webhook. Every webhook has its own, so an
@@ -212,8 +215,15 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 		var status statusError
 		if errors.As(lastErr, &status) && !status.temporary() {
 			m.recordMetric(ev.Type, wh.URL, false)
+			if status.location != "" {
+				slog.Error("webhook address redirects without the event, not retrying; set the new address in its url",
+					"url", safeURL(wh.URL), "event", ev.Type, "status", status.code,
+					"redirects_to", status.location,
+				)
+				return
+			}
 			slog.Error("webhook rejected the event, not retrying",
-				"url", safeURL(wh.URL), "event", ev.Type, "status", int(status),
+				"url", safeURL(wh.URL), "event", ev.Type, "status", status.code,
 			)
 			return
 		}
@@ -231,23 +241,30 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 }
 
 // statusError is an HTTP status that means the event was not accepted.
-type statusError int
-
-func (s statusError) Error() string {
-	if s >= 500 {
-		return fmt.Sprintf("server error: status %d", int(s))
-	}
-	return fmt.Sprintf("client error: status %d", int(s))
+type statusError struct {
+	code     int
+	location string // where a redirect that was not followed leads, as safeURL
 }
 
-// temporary reports whether the same request may succeed later. Other 4xx
-// (wrong address, no access, bad request) give the same answer every time.
+func (s statusError) Error() string {
+	switch {
+	case s.code >= 500:
+		return fmt.Sprintf("server error: status %d", s.code)
+	case s.code >= 400:
+		return fmt.Sprintf("client error: status %d", s.code)
+	}
+	return fmt.Sprintf("not delivered: status %d", s.code)
+}
+
+// temporary reports whether the same request may succeed later. A 3xx and the
+// other 4xx (wrong address, no access, bad request) give the same answer every
+// time.
 func (s statusError) temporary() bool {
-	switch s {
+	switch s.code {
 	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
 		return true
 	}
-	return s >= 500
+	return s.code >= 500
 }
 
 // doRequest performs a single HTTP POST to the webhook URL.
@@ -285,8 +302,12 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 	// Without reading the body the connection is closed instead of reused.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
 
-	if resp.StatusCode >= 400 {
-		return statusError(resp.StatusCode)
+	if resp.StatusCode >= 300 {
+		status := statusError{code: resp.StatusCode}
+		if loc, err := resp.Location(); err == nil {
+			status.location = safeURL(loc.String())
+		}
+		return status
 	}
 
 	return nil
@@ -336,7 +357,30 @@ func newHTTPClient(verifySSL bool) *http.Client {
 	transport.MaxIdleConnsPerHost = workersPerWebhook
 
 	return &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: transport,
+		Timeout:       10 * time.Second,
+		Transport:     transport,
+		CheckRedirect: checkRedirect,
 	}
+}
+
+// checkRedirect follows only the redirects that repeat the POST with its body
+// (307, 308). After 301, 302 and 303 Go's client sends a GET without the event,
+// so the redirect itself becomes the answer.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if req.Method != http.MethodPost {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	// The configured headers often hold a secret, and so does the webhook URL,
+	// which Go puts into Referer. Go itself removes only Authorization and
+	// cookies, and keeps them for subdomains.
+	if !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+		req.Header = http.Header{
+			"Content-Type": req.Header["Content-Type"],
+			"User-Agent":   req.Header["User-Agent"],
+		}
+	}
+	return nil
 }

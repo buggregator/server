@@ -373,6 +373,139 @@ func TestModule_FailedStatuses(t *testing.T) {
 	}
 }
 
+func TestModule_RedirectWithoutTheEventIsAFailure(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	tests := []struct {
+		status   int
+		location string
+		logged   string
+	}{
+		{http.StatusMovedPermanently, "https://new.example/SECRET?token=SECRET", "redirects_to=https://new.example"},
+		{http.StatusFound, "https://new.example/SECRET?token=SECRET", "redirects_to=https://new.example"},
+		{http.StatusSeeOther, "https://new.example/SECRET?token=SECRET", "redirects_to=https://new.example"},
+		{http.StatusMovedPermanently, "/new", "redirects_to=http://127.0.0.1"},
+		{http.StatusNotModified, "", "webhook rejected the event"},
+		{http.StatusPermanentRedirect, "", "webhook rejected the event"},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.status, tt.location), func(t *testing.T) {
+			logs.Reset()
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				if r.URL.Path == "/new" {
+					return // 200 to the GET without the event
+				}
+				if tt.location != "" {
+					w.Header().Set("Location", tt.location)
+				}
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+
+			sent := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sent"}, []string{"event", "url", "success"})
+			mod := newTestModule(t, nil)
+			mod.metrics = &metrics.Collector{WebhooksSentTotal: sent}
+			mod.deliver(
+				WebhookConfig{URL: srv.URL + "/SECRET", Retry: true},
+				event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)},
+			)
+
+			if v := count.Load(); v != 1 {
+				t.Errorf("requests = %d, want 1", v)
+			}
+			for success, want := range map[string]float64{"true": 0, "false": 1} {
+				var got dto.Metric
+				if err := sent.WithLabelValues("sentry", srv.URL, success).Write(&got); err != nil {
+					t.Fatal(err)
+				}
+				if v := got.GetCounter().GetValue(); v != want {
+					t.Errorf("sent{success=%s} = %v, want %v", success, v, want)
+				}
+			}
+			out := logs.String()
+			for _, want := range []string{srv.URL, fmt.Sprintf("status=%d", tt.status), tt.logged} {
+				if !strings.Contains(out, want) {
+					t.Errorf("no %q in the log: %s", want, out)
+				}
+			}
+			if strings.Contains(out, "SECRET") {
+				t.Errorf("secret in the log: %s", out)
+			}
+		})
+	}
+}
+
+func TestModule_RedirectKeepsThePost(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		for _, otherHost := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d other host %v", status, otherHost), func(t *testing.T) {
+				var got *http.Request
+				var body []byte
+				var srv *httptest.Server
+				srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/new" {
+						got = r
+						body, _ = io.ReadAll(r.Body)
+						return
+					}
+					target := srv.URL + "/new"
+					if otherHost {
+						target = strings.Replace(target, "127.0.0.1", "localhost", 1)
+					}
+					http.Redirect(w, r, target, status)
+				}))
+				defer srv.Close()
+
+				mod := newTestModule(t, nil)
+				err := mod.doRequest(WebhookConfig{
+					URL:     srv.URL + "/SECRET",
+					Headers: map[string]string{"X-Api-Key": "SECRET", "Authorization": "SECRET"},
+				}, []byte(`{"uuid":"u"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got == nil {
+					t.Fatal("the redirect was not followed")
+				}
+				if got.Method != http.MethodPost || string(body) != `{"uuid":"u"}` {
+					t.Errorf("got %s with body %q", got.Method, body)
+				}
+				if v := got.Header.Get("Content-Type"); v != "application/json" {
+					t.Errorf("Content-Type = %q", v)
+				}
+				if otherHost {
+					if out := fmt.Sprint(got.Header); strings.Contains(out, "SECRET") {
+						t.Errorf("secret sent to another host: %s", out)
+					}
+				} else if got.Header.Get("X-Api-Key") != "SECRET" || got.Header.Get("Authorization") != "SECRET" {
+					t.Errorf("configured headers lost on the same host: %v", got.Header)
+				}
+			})
+		}
+	}
+}
+
+func TestModule_RedirectLoopStops(t *testing.T) {
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		http.Redirect(w, r, "/", http.StatusPermanentRedirect)
+	}))
+	defer srv.Close()
+
+	if err := newTestModule(t, nil).doRequest(WebhookConfig{URL: srv.URL}, []byte(`{}`)); err == nil {
+		t.Error("a redirect loop counts as delivered")
+	}
+	if v := count.Load(); v != maxRedirects {
+		t.Errorf("requests = %d, want %d", v, maxRedirects)
+	}
+}
+
 func TestModule_VerifySSLIsPerWebhook(t *testing.T) {
 	var strictHits, insecureHits atomic.Int32
 
