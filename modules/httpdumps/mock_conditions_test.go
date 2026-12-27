@@ -151,7 +151,7 @@ func TestMockServer_Conditions(t *testing.T) {
 	// The captured request keeps its whole body after the conditions read it.
 	for _, ev := range env.requests(t, "") {
 		req := ev["payload"].(map[string]any)["request"].(map[string]any)
-		if req["uri"] == "mock/payments" && req["body"] == "" {
+		if req["uri"] == "/mock/payments" && req["body"] == "" {
 			t.Errorf("captured request lost its body: %v", req)
 		}
 	}

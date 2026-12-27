@@ -206,7 +206,7 @@ func TestMockServer_CapturesEveryRequest(t *testing.T) {
 		byURI[p["request"].(map[string]any)["uri"].(string)] = ev
 	}
 
-	matched := byURI["mock/orders"]["payload"].(map[string]any)
+	matched := byURI["/mock/orders"]["payload"].(map[string]any)
 	info, _ := matched["mock"].(map[string]any)
 	if info == nil || info["rule_id"] != rule.ID || info["status"] != float64(201) {
 		t.Errorf("matched request mock = %v, want rule %s status 201", matched["mock"], rule.ID)
@@ -215,7 +215,7 @@ func TestMockServer_CapturesEveryRequest(t *testing.T) {
 		t.Errorf("captured body = %v", body)
 	}
 
-	missing := byURI["mock/missing"]
+	missing := byURI["/mock/missing"]
 	if v, _ := missing["payload"].(map[string]any)["mock"].(map[string]any); v == nil || v["matched"] != false || v["rule_id"] != nil || v["status"] != float64(404) {
 		t.Errorf("unmatched request mock = %v, want matched false, rule_id null, status 404", v)
 	}
@@ -498,7 +498,7 @@ func TestMockServer_Near(t *testing.T) {
 
 	env.do(t, "GET", "/mock/nothing", "", nil)
 	for _, ev := range env.requests(t, "") {
-		if p := ev["payload"].(map[string]any)["request"].(map[string]any)["uri"]; p == "mock/nothing" {
+		if p := ev["payload"].(map[string]any)["request"].(map[string]any)["uri"]; p == "/mock/nothing" {
 			if near, _ := mockField(t, ev)["near"].([]any); near == nil || len(near) != 0 {
 				t.Errorf("near for no candidates = %v, want []", mockField(t, ev)["near"])
 			}
