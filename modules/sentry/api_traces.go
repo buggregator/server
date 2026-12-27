@@ -533,7 +533,7 @@ func traceSourcesServices(db *sql.DB, traceID string, projectClause string, proj
 			SELECT service_name, start_ts FROM sentry_transactions WHERE trace_id = ? AND service_name IS NOT NULL`+projectClause+`
 			UNION ALL
 			SELECT service_name, start_ts FROM sentry_spans WHERE trace_id = ? AND service_name IS NOT NULL`+projectClause+`)
-		GROUP BY service_name ORDER BY MIN(start_ts), service_name`, args...,
+		GROUP BY service_name ORDER BY MIN(rtrim(start_ts, 'Z')), service_name`, args...,
 	); err == nil {
 		for rows.Next() {
 			var s string

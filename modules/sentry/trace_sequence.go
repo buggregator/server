@@ -126,26 +126,43 @@ func loadSequenceSpans(db *sql.DB, traceID, pc string, pa []any) ([]seqSpan, err
 	return spans, nil
 }
 
-// callAround is the nearest call of the same service around span i, i itself
-// included, or -1. A request or a message that the service handles is no part
-// of the call that brought it.
-func callAround(spans []seqSpan, byID map[string]int, i int) int {
-	service := spans[i].service
-	for range spans { // parents may form a loop
-		s := spans[i]
-		if s.service != service {
-			return -1
+// handleOp matches the span of a request or a message that the service handles.
+// OpenTelemetry sends it with its caller's span in one batch, when the service
+// called itself: then it is no transaction.
+var handleOp = regexp.MustCompile(`^(http\.server|server|consumer)$|` + consumeOp.String())
+
+// callsAround is, for each span, the nearest call of the same service around
+// it, the span itself included, or -1. A request or a message that the service
+// handles is no part of the call that brought it. Each span is walked once.
+func callsAround(spans []seqSpan, byID map[string]int) []int {
+	around, seen := make([]int, len(spans)), make([]bool, len(spans))
+	var path []int
+	for i := range spans {
+		path = path[:0]
+		found := -1
+		for j := i; ; {
+			if seen[j] { // walked before, or parents form a loop
+				found = around[j]
+				break
+			}
+			seen[j], around[j] = true, -1
+			path = append(path, j)
+			s := &spans[j]
+			if s.isCall() {
+				found = j
+				break
+			}
+			p, ok := byID[s.parent]
+			if !ok || s.parent == "" || s.ownTxn != "" || handleOp.MatchString(s.op) || spans[p].service != s.service {
+				break
+			}
+			j = p
 		}
-		if s.isCall() {
-			return i
+		for _, j := range path {
+			around[j] = found
 		}
-		p, ok := byID[s.parent]
-		if !ok || s.parent == "" || s.ownTxn != "" || consumeOp.MatchString(s.op) {
-			return -1
-		}
-		i = p
 	}
-	return -1
+	return around
 }
 
 // carries: the call c, with spans of its own service between, is the one that
@@ -234,10 +251,11 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 		}
 
 		// How many spans of other services answered inside a call.
+		callAround := callsAround(spans, byID)
 		answers := map[int]int{}
 		for i, s := range spans {
 			if p, ok := byID[s.parent]; ok && s.parent != "" && p != i && serviceOf(spans[p]) != serviceOf(s) {
-				answers[callAround(spans, byID, p)]++
+				answers[callAround[p]]++
 			}
 		}
 
@@ -254,7 +272,7 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 			}
 			parent := spans[p]
 			from, to := serviceOf(parent), serviceOf(s)
-			around := callAround(spans, byID, p)
+			around := callAround[p]
 			if from == to {
 				if around >= 0 && s.peerType == "http" && s.peerAddr != "" &&
 					spans[around].peerType == "http" && s.peerAddr == spans[around].peerAddr {
@@ -262,12 +280,13 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 				}
 				continue
 			}
+			drawn[p] = true
 			if around >= 0 && around != p && answers[around] == 1 && spans[around].carries(s) {
 				p, parent = around, spans[around]
 			}
 			drawn[p] = true
 			// It handled the message, whatever its op is called.
-			if s.peerType == "queue" && !callOp.MatchString(s.op) {
+			if s.peerType == "queue" && !callOp.MatchString(s.op) && (!parent.isCall() || parent.opType() == "queue") {
 				drawn[i] = true
 			}
 			note(from, parent.start)
