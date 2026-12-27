@@ -86,7 +86,7 @@ func TestMCP_Mail(t *testing.T) {
 	session, add := captureSession(t)
 	add("m1", "smtp", 1000, `{"subject":"Welcome","from":[{"email":"shop@x.io"}],"to":[{"email":"ann@x.io"}],"text":"hi","html":"","raw":"SECRET-RAW"}`)
 	add("m2", "smtp", 1010, `{"subject":"Your code","from":[{"email":"shop@x.io"}],"to":[{"email":"bob@x.io"}],"text":"",
-		"html":"<style>p{color:#112233}</style><p>Code <b>481516</b></p><a href=\"https://x.io/v?a=1&amp;b=2\">Confirm</a>","raw":"SECRET-RAW"}`)
+		"html":"<div hidden>Teaser</div><style>p{color:#112233}</style><p>Code <b>481516</b></p><a href=\"https://x.io/v?a=1&amp;b=2\">Confirm</a>","raw":"SECRET-RAW"}`)
 
 	for _, tt := range []struct {
 		args map[string]any

@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	stdhtml "html"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/htmltext"
 	"golang.org/x/text/encoding/ianaindex"
 )
 
@@ -114,18 +116,11 @@ func pageTitle(markup string) string {
 	return strings.Join(strings.Fields(stdhtml.UnescapeString(m[1])), " ")
 }
 
-var (
-	hiddenBlocks = regexp.MustCompile(`(?is)<(script|style|head|template)\b.*?</(script|style|head|template)\s*>`)
-	anyTag       = regexp.MustCompile(`(?s)<[^>]*>`)
-)
-
 // plainText is the visible text of the markup, whitespace collapsed, at most
 // n runes: for the feed card and search.
 func plainText(markup string, n int) string {
-	s := hiddenBlocks.ReplaceAllString(markup, " ")
-	s = anyTag.ReplaceAllString(s, " ")
-	s = strings.Join(strings.Fields(stdhtml.UnescapeString(s)), " ")
-	return cut(s, n)
+	s := htmltext.FromHTML(markup, n*utf8.UTFMax)
+	return cut(strings.Join(strings.Fields(s), " "), n)
 }
 
 func cut(s string, n int) string {

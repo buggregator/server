@@ -13,8 +13,10 @@ import (
 )
 
 // rootOrder sorts a trace's transactions (alias r) root first: the one with
-// no parent span, then the earliest. idx_sentry_txn_trace_root covers it.
-const rootOrder = `(r.parent_span_id IS NOT NULL), r.start_ts, r.id`
+// no parent span, then the earliest. Without its Z the text of a time sorts as
+// the time: "…:40.15Z" is before "…:40Z". idx_sentry_txn_trace_root has the
+// same expressions.
+const rootOrder = `(r.parent_span_id IS NOT NULL), rtrim(r.start_ts, 'Z'), r.id`
 
 // hasRoot: the trace's root, the transaction with no parent span, has come. A
 // request still running has sent only what ended before it. row is what
@@ -531,7 +533,7 @@ func traceSourcesServices(db *sql.DB, traceID string, projectClause string, proj
 			SELECT service_name, start_ts FROM sentry_transactions WHERE trace_id = ? AND service_name IS NOT NULL`+projectClause+`
 			UNION ALL
 			SELECT service_name, start_ts FROM sentry_spans WHERE trace_id = ? AND service_name IS NOT NULL`+projectClause+`)
-		GROUP BY service_name ORDER BY MIN(start_ts), service_name`, args...,
+		GROUP BY service_name ORDER BY MIN(rtrim(start_ts, 'Z')), service_name`, args...,
 	); err == nil {
 		for rows.Next() {
 			var s string

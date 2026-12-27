@@ -10472,8 +10472,9 @@ components:
           type: array
           description: >-
             In time order, each call once. A span whose parent is a span of another service is a call between the two;
-            the caller's own span of it (`http.client`, `queue.publish`) and the callee's are one call. A span with a
-            peer address that no other service answers is a call to that address.
+            the caller's own span of it (`http.client`, `queue.publish`) and the callee's are one call, also with other
+            spans of the caller (a middleware) between them. A span with a peer address that no other service answers is
+            a call to that address.
           items:
             type: object
             required:

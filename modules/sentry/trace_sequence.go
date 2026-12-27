@@ -27,7 +27,7 @@ var callOp = regexp.MustCompile(`client|publish|producer`)
 
 // consumeOp matches the span that handles a queue message. It names the queue
 // too, but calls nobody.
-var consumeOp = regexp.MustCompile(`^queue\.(process|receive|task)`)
+var consumeOp = regexp.MustCompile(`^queue\.(process|receive|consume|settle|task)`)
 
 // isCall: the span is the caller's side of a call, so it says how long the
 // caller waited. A consumer has the queue's address too, but calls nobody.
@@ -126,6 +126,51 @@ func loadSequenceSpans(db *sql.DB, traceID, pc string, pa []any) ([]seqSpan, err
 	return spans, nil
 }
 
+// handleOp matches the span of a request or a message that the service handles.
+// OpenTelemetry sends it with its caller's span in one batch, when the service
+// called itself: then it is no transaction.
+var handleOp = regexp.MustCompile(`^(http\.server|server|consumer)$|` + consumeOp.String())
+
+// callsAround is, for each span, the nearest call of the same service around
+// it, the span itself included, or -1. A request or a message that the service
+// handles is no part of the call that brought it. Each span is walked once.
+func callsAround(spans []seqSpan, byID map[string]int) []int {
+	around, seen := make([]int, len(spans)), make([]bool, len(spans))
+	var path []int
+	for i := range spans {
+		path = path[:0]
+		found := -1
+		for j := i; ; {
+			if seen[j] { // walked before, or parents form a loop
+				found = around[j]
+				break
+			}
+			seen[j], around[j] = true, -1
+			path = append(path, j)
+			s := &spans[j]
+			if s.isCall() {
+				found = j
+				break
+			}
+			p, ok := byID[s.parent]
+			if !ok || s.parent == "" || s.ownTxn != "" || handleOp.MatchString(s.op) || spans[p].service != s.service {
+				break
+			}
+			j = p
+		}
+		for _, j := range path {
+			around[j] = found
+		}
+	}
+	return around
+}
+
+// carries: the call c, with spans of its own service between, is the one that
+// callee answered. A message sent during an HTTP call is another call.
+func (c seqSpan) carries(callee seqSpan) bool {
+	return callOp.MatchString(c.op) && (c.opType() == "queue") == (callee.opType() == "queue")
+}
+
 // handleTraceSequence lists a trace's calls in time order: who called whom,
 // how long the caller waited, and whether the callee was still working after
 // the caller stopped waiting (late_ms > 0).
@@ -133,8 +178,10 @@ func loadSequenceSpans(db *sql.DB, traceID, pc string, pa []any) ([]seqSpan, err
 // A span whose parent is a span of another service is a call between the two,
 // as the UI's call graph draws it. The caller's own span of the call
 // (http.client, queue.publish) and the callee's are one call; without the
-// caller's, the callee's span describes it. A span with a peer address that no
-// other service answers is a call to that address.
+// caller's, the callee's span describes it. Spans of the caller between the two
+// (a middleware) change nothing, unless several services answered inside the
+// caller's span: then it is not known whose call it was. A span with a peer
+// address that no other service answers is a call to that address.
 func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		traceID := r.PathValue("traceId")
@@ -203,6 +250,15 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 			calls = append(calls, c)
 		}
 
+		// How many spans of other services answered inside a call.
+		callAround := callsAround(spans, byID)
+		answers := map[int]int{}
+		for i, s := range spans {
+			if p, ok := byID[s.parent]; ok && s.parent != "" && p != i && serviceOf(spans[p]) != serviceOf(s) {
+				answers[callAround[p]]++
+			}
+		}
+
 		// Spans whose call is drawn already: to the service that answered it,
 		// or by the client span to the same host inside it (an HTTP library over another).
 		drawn := map[int]bool{}
@@ -216,13 +272,23 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 			}
 			parent := spans[p]
 			from, to := serviceOf(parent), serviceOf(s)
+			around := callAround[p]
 			if from == to {
-				if parent.peerType == "http" && s.peerType == "http" && s.peerAddr != "" && s.peerAddr == parent.peerAddr {
-					drawn[p] = true
+				if around >= 0 && s.peerType == "http" && s.peerAddr != "" &&
+					spans[around].peerType == "http" && s.peerAddr == spans[around].peerAddr {
+					drawn[around] = true
 				}
 				continue
 			}
 			drawn[p] = true
+			if around >= 0 && around != p && answers[around] == 1 && spans[around].carries(s) {
+				p, parent = around, spans[around]
+			}
+			drawn[p] = true
+			// It handled the message, whatever its op is called.
+			if s.peerType == "queue" && !callOp.MatchString(s.op) && (!parent.isCall() || parent.opType() == "queue") {
+				drawn[i] = true
+			}
 			note(from, parent.start)
 			note(to, s.start)
 			if parent.isCall() {
