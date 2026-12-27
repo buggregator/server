@@ -125,7 +125,7 @@ func (u *Updater) Info() Info {
 	in := Info{
 		Mode: u.mode.Mode, Reason: u.mode.Reason, Install: u.mode.Install, OS: u.goos,
 		RestartManual: u.mode.RestartManual,
-		MemoryDB:      dbFile(u.cfg.DSN) == "",
+		MemoryDB:      DBFile(u.cfg.DSN) == "",
 		CheckEnabled:  u.cfg.Checker != nil,
 	}
 	if c := u.cfg.Checker; c != nil {
@@ -269,7 +269,7 @@ func (u *Updater) fetch(ctx context.Context, version string, rel updates.Release
 // install copies the database, swaps the binaries and restarts.
 func (u *Updater) install(ctx context.Context, tmp, version, current string) (string, error) {
 	u.set(func(s *State) { s.Phase = PhaseInstalling }, true)
-	r := record{DB: dbFile(u.cfg.DSN)}
+	r := record{DB: DBFile(u.cfg.DSN)}
 	if r.DB != "" && !u.mode.RestartManual && u.cfg.DB != nil {
 		r.DBBackup = r.DB + ".pre-" + current + ".bak"
 		os.Remove(r.DBBackup)
@@ -401,8 +401,8 @@ func (c *counter) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// dbFile is the database file of a DSN; "" for an in-memory database.
-func dbFile(dsn string) string {
+// DBFile is the database file of a DSN; "" for an in-memory database.
+func DBFile(dsn string) string {
 	s := strings.TrimPrefix(dsn, "file:")
 	if i := strings.IndexByte(s, '?'); i >= 0 {
 		if strings.Contains(s[i:], "mode=memory") {

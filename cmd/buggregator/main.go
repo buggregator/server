@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,6 +15,7 @@ import (
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
 	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/runas"
 	"github.com/buggregator/server/v2/internal/selfupdate"
 	"github.com/buggregator/server/v2/internal/server/ws"
 	"github.com/buggregator/server/v2/internal/storage"
@@ -66,6 +69,16 @@ func main() {
 		os.Exit(proxyCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
+	// "buggregator healthcheck": is the running server able to store events?
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
+	// The helper process of runas.Drop.
+	if runas.Probe(os.Args, os.Stdin, os.Stdout) {
+		return
+	}
+
 	// After a self-update, Boot keeps the start-up log and Exit rolls back.
 	logOut := selfupdate.Boot(version)
 	slog.SetDefault(slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -94,12 +107,20 @@ func run() bool {
 		slog.Info("go memory limit", "mib", limit>>20, "source", source)
 	}
 
+	// Before anything is opened or created, so new files belong to that user.
+	runas.Drop(serverFiles(cfg))
+
 	db, err := storage.OpenPooled(cfg.DatabaseDSN, cfg.Database.MaxOpenConns)
 	if err != nil {
 		slog.Error("failed to open database", "err", err)
 		return false
 	}
 	defer db.Close()
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := storage.CheckWritable(checkCtx, db); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		slog.Error("EVENTS ARE NOT STORED", "err", err, "db", cfg.DatabaseDSN)
+	}
+	cancelCheck()
 
 	// Create metrics collector if enabled.
 	var collector *metrics.Collector

@@ -27,9 +27,9 @@ info:
     DSN user (`http://sentry@host:8000/1`) or Basic Auth `type:project`.
 
 
-    **Health check.** `GET /api/version` is public, cheap and answers 200
+    **Health check.** `GET /healthz` is public and answers 200 while the
 
-    once the server is up.
+    server can store events, 503 when it cannot.
 
     '
   license:
@@ -6034,7 +6034,7 @@ paths:
       tags:
       - Server
       operationId: getVersion
-      summary: Server version; also the health check
+      summary: Server version
       security: []
       responses:
         '200':
@@ -6050,6 +6050,42 @@ paths:
                     type: string
                     examples:
                     - 2.10.0
+  /healthz:
+    get:
+      tags:
+      - Server
+      operationId: getHealth
+      summary: Whether the server can store events
+      description: For Docker, Kubernetes and monitors. A database busy with a long write is healthy.
+      security: []
+      responses:
+        '200':
+          description: Events can be stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    type: string
+                    const: ok
+        '503':
+          description: Events cannot be stored, e.g. the database is read-only
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - error
+                properties:
+                  status:
+                    type: string
+                    const: error
+                  error:
+                    type: string
   /api/xdebug:
     get:
       tags:
