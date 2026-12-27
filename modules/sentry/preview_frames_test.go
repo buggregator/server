@@ -37,6 +37,8 @@ func TestPreview_ExceptionFrames(t *testing.T) {
 		{"thrown in the app", "a:ac b:ac c:ac Lib:lc d:ac", "b c d"},
 		{"no app frame", "a:lc b:lc c:lc d:lc", "b c d"},
 		{"no app frame with code", "a:a L1:lc L2:lc L3:lc", "L1 L2 L3"},
+		{"no code in the stack, app frame under four library frames", "main:a handler:a L1:l L2:l L3:l L4:l", "main handler L4"},
+		{"no code in the stack, no app frame", "a:l b:l c:l d:l", "b c d"},
 		{"no flags", "a:c b:c c:c d:c", "b c d"},
 		{"three frames stay", "a:ac L1:lc L2:lc", "a L1 L2"},
 	} {
