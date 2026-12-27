@@ -230,7 +230,7 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 				// Nobody waits for a message to be handled, and without the
 				// caller's span nobody knows how long it waited.
 				if opType != "queue" && by.spanID != callee.spanID && !callee.end.IsZero() && !by.end.IsZero() {
-					late = callee.end.Sub(by.end).Milliseconds()
+					late = RoundMS(callee.end.Sub(by.end))
 				}
 			}
 			c.json = map[string]any{

@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/buggregator/server/v2/modules/sentry"
 )
@@ -119,10 +120,10 @@ func spanCall(s *sentry.ObservedSpan) *Call {
 		c.Provider = short
 	}
 	if !s.End.IsZero() && s.End.After(s.Start) {
-		c.DurationMs = s.End.Sub(s.Start).Milliseconds()
+		c.DurationMs = sentry.RoundMS(s.End.Sub(s.Start))
 	}
 	if f, ok := float(a.get("gen_ai.response.time_to_first_chunk", "gen_ai.response.time_to_first_token")); ok && f > 0 {
-		ms := int64(f * 1000)
+		ms := sentry.RoundMS(time.Duration(f * float64(time.Second)))
 		c.TTFTMs = &ms
 	}
 	if code, ok := float(a.get("http.response.status_code")); ok {

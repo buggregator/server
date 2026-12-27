@@ -505,7 +505,7 @@ func computeOffsetMS(baseTSStr, spanTSStr sql.NullString) int {
 	if err1 != nil || err2 != nil {
 		return 0
 	}
-	return int(spanTime.Sub(baseTime).Milliseconds())
+	return int(RoundMS(spanTime.Sub(baseTime)))
 }
 
 // eventMessageSQL is the event's message stored in <alias>.payload: message
