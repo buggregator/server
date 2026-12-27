@@ -240,28 +240,44 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 // traceExtent is a trace's span in time, over the transactions and spans
 // of the selected project (all when none).
 type traceExtent struct {
-	start      sql.NullString // the earliest start, RFC3339 with ms
+	start      sql.NullString // the earliest start, RFC3339 with µs
 	durationMS sql.NullInt64  // earliest start → latest end
 }
 
 // loadTraceExtent reads a trace's earliest start and latest end over its
 // transactions and spans, so every span of the trace sits within
-// [start, start+duration]. Times are compared as julianday: the stored
-// strings differ in precision and zone form. A span without an end ends
-// after its duration.
+// [start, start+duration], up to the rounding to ms. A span without an end
+// ends after its duration.
 func loadTraceExtent(db *sql.DB, traceID, projectClause string, projectArgs []any) traceExtent {
 	var ext traceExtent
-	const bounds = `julianday(start_ts) AS s,
+	start, end := unixMicroSQL("start_ts"), unixMicroSQL("end_ts")
+	var from, to sql.NullInt64
+	// julianday is several times faster than the exact time but keeps only
+	// milliseconds: it finds the rows at both ends, they are read exactly.
+	const row = `SELECT start_ts, end_ts, duration_ms, julianday(start_ts) AS s,
 		COALESCE(julianday(end_ts), julianday(start_ts) + COALESCE(duration_ms, 0) / 86400000.0) AS e`
+	const twoMS = `2 / 86400000.0`
 	args := append(append(append([]any{traceID}, projectArgs...), traceID), projectArgs...)
-	scanCount(db.QueryRow(`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MIN(s)), CAST(ROUND((MAX(e) - MIN(s)) * 86400000) AS INTEGER)
-		FROM (SELECT `+bounds+` FROM sentry_transactions WHERE trace_id = ?`+projectClause+`
-			UNION ALL SELECT `+bounds+` FROM sentry_spans WHERE trace_id = ?`+projectClause+`)
-		WHERE s IS NOT NULL`, args...), &ext.start, &ext.durationMS)
-	if ext.durationMS.Valid && ext.durationMS.Int64 < 0 {
-		ext.durationMS.Int64 = 0
+	scanCount(db.QueryRow(`WITH b AS MATERIALIZED (
+			`+row+` FROM sentry_transactions WHERE trace_id = ?`+projectClause+`
+			UNION ALL `+row+` FROM sentry_spans WHERE trace_id = ?`+projectClause+`),
+		x AS MATERIALIZED (SELECT MIN(s) AS lo, MAX(e) AS hi FROM b WHERE s IS NOT NULL)
+		SELECT MIN(`+start+`), MAX(COALESCE(`+end+`, `+start+` + COALESCE(duration_ms, 0) * 1000))
+		FROM b, x WHERE s IS NOT NULL AND (s <= lo + `+twoMS+` OR e >= hi - `+twoMS+`)`, args...), &from, &to)
+	if from.Valid {
+		first, last := time.UnixMicro(from.Int64), time.UnixMicro(to.Int64)
+		ext.start = sql.NullString{String: formatTS(first), Valid: true}
+		ext.durationMS = sql.NullInt64{Int64: max(RoundMS(last.Sub(first)), 0), Valid: true}
 	}
 	return ext
+}
+
+// unixMicroSQL is a stored time as epoch microseconds. julianday keeps only
+// milliseconds, so a difference of two moved by 1 ms with the start. The
+// seconds are read without their fraction, which strftime would round up.
+func unixMicroSQL(column string) string {
+	return fmt.Sprintf(`(CAST(strftime('%%s', substr(%[1]s, 1, 19) || ltrim(substr(%[1]s, 20), '.0123456789')) AS INTEGER) * 1000000
+		+ CAST(round(CAST('0' || substr(%[1]s, 20) AS REAL) * 1000000) AS INTEGER))`, column)
 }
 
 func handleTraceDetail(db *sql.DB) http.HandlerFunc {

@@ -4,10 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strconv"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
-	"time"
 )
 
 // storeTransaction stores a parsed transaction with its spans, upserting the
@@ -419,19 +418,17 @@ func isErrorStatus(status string) bool {
 	return status == "internal_error" || status == "unknown_error" || status == "error"
 }
 
+// RoundMS is a time difference in whole milliseconds, rounded: cutting it
+// showed a span of 7.9 ms as 7. Every duration and offset goes through it.
+func RoundMS(d time.Duration) int64 { return d.Round(time.Millisecond).Milliseconds() }
+
 // computeDurationMS calculates the duration in milliseconds between two JSON number timestamps.
 func computeDurationMS(start, end json.Number) *int {
-	if start == "" || end == "" {
+	s, ok1 := epochToTime(string(start))
+	e, ok2 := epochToTime(string(end))
+	if !ok1 || !ok2 {
 		return nil
 	}
-	s, err1 := strconv.ParseFloat(string(start), 64)
-	e, err2 := strconv.ParseFloat(string(end), 64)
-	if err1 != nil || err2 != nil {
-		return nil
-	}
-	ms := int((e - s) * 1000)
-	if ms < 0 {
-		ms = 0
-	}
+	ms := max(int(RoundMS(e.Sub(s))), 0)
 	return &ms
 }
