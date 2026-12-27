@@ -8,3 +8,6 @@ func SetFacetBackfillPause(d time.Duration) (restore func()) {
 	facetBackfillPause = d
 	return func() { facetBackfillPause = old }
 }
+
+// FindAllQuery is the query FindAll runs.
+var FindAllQuery = findAllQuery

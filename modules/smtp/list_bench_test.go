@@ -3,10 +3,14 @@ package smtp
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // BenchmarkMailPreview: what one mail of GET /api/events/preview costs after
@@ -24,6 +28,47 @@ func BenchmarkMailPreview(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				previews.BuildPreview(event.Event{UUID: "u", Type: "smtp", Payload: payload})
+			}
+		})
+	}
+}
+
+// BenchmarkMailAPI: the testing API over 1000 stored mails with a 200 KB file.
+func BenchmarkMailAPI(b *testing.B) {
+	db, err := storage.OpenPooled(filepath.Join(b.TempDir(), "bench.db")+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)", 4)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { db.Close() })
+	m := storage.NewMigrator(db)
+	if err := m.AddFromFS("core", storage.CoreMigrations, "migrations"); err != nil {
+		b.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		b.Fatal(err)
+	}
+	store := storage.NewSQLiteStore(db)
+	raw := strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2\r\n", 200<<10/68)
+	for i := range 1000 {
+		payload, _ := json.Marshal(ParsedEmail{Subject: fmt.Sprintf("Order %d", i), To: []EmailAddress{{Email: "a@b.c"}}, Text: "hi", Raw: raw})
+		if err := store.Store(b.Context(), event.Event{UUID: fmt.Sprintf("m%d", i), Type: "smtp", Payload: payload, Timestamp: float64(1700000000 + i), Project: "default"}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	mod := New("", nil, db)
+	mod.RegisterRoutes(mux, store)
+	mod.RegisterProtectedRoutes(mux, func(next http.Handler) http.Handler { return next })
+
+	for _, path := range []string{"stats", "messages?limit=20", "messages?limit=20&subject_regex=^Order", "messages/wait?subject=Order+999"} {
+		b.Run(path, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/smtp/"+path, nil))
+				if w.Code != 200 {
+					b.Fatal(w.Code, w.Body)
+				}
 			}
 		})
 	}
