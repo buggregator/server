@@ -4,13 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/mail"
-	"regexp"
 	"strings"
+
+	"github.com/buggregator/server/v2/internal/htmltext"
 )
 
 // Sizes of a mail's text for the agents.
@@ -136,7 +136,7 @@ func smtpBody(payload json.RawMessage) string {
 
 	body, from := strings.TrimSpace(m.Text), "text part"
 	if body == "" && strings.TrimSpace(m.HTML) != "" {
-		body, from = htmlText(m.HTML), "HTML part read as text"
+		body, from = htmltext.FromHTML(m.HTML, mailBodyBytes+1), "HTML part read as text"
 	}
 	if body != "" {
 		b.WriteString("\nBody (" + from + "):\n" + cut(body, mailBodyBytes) + "\n")
@@ -250,27 +250,6 @@ func walkParts(mr *multipart.Reader, atts *[]mailAttachment, depth int) {
 		}
 		*atts = append(*atts, mailAttachment{name: name, mime: mediaType, size: n})
 	}
-}
-
-var (
-	htmlDrop   = regexp.MustCompile(`(?is)<(head|style|script|title)\b.*?</(head|style|script|title)\s*>|<!--.*?-->`)
-	htmlBreak  = regexp.MustCompile(`(?i)<br\s*/?>|</(p|div|tr|li|h[1-6]|table|blockquote)\s*>`)
-	htmlCell   = regexp.MustCompile(`(?i)</t[dh]\s*>`)
-	blankLines = regexp.MustCompile(`\n{3,}`)
-)
-
-// htmlText reads an HTML mail as plain text: no head, styles or scripts,
-// a line break per block, entities decoded.
-func htmlText(s string) string {
-	s = htmlDrop.ReplaceAllString(s, "")
-	s = htmlBreak.ReplaceAllString(s, "\n")
-	s = htmlCell.ReplaceAllString(s, " ")
-	s = html.UnescapeString(htmlTag.ReplaceAllString(s, ""))
-	lines := strings.Split(strings.ReplaceAll(s, "\r", ""), "\n")
-	for i, l := range lines {
-		lines[i] = strings.Join(strings.Fields(strings.ReplaceAll(l, " ", " ")), " ")
-	}
-	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
 func indent(s, pad string) string {

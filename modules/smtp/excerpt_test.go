@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -78,30 +77,6 @@ func TestPreview_Excerpt(t *testing.T) {
 				t.Errorf("has_html %v", got["has_html"])
 			}
 		})
-	}
-}
-
-func TestHTMLText(t *testing.T) {
-	for in, want := range map[string]string{
-		`a <b>b</b>c`:                            "a bc",
-		`1 < 2 and 3 > 2`:                        "1 < 2 and 3 > 2",
-		`x<div hidden>no</div>y`:                 "xy",
-		`<div data-hidden="1">yes</div>`:         "yes",
-		`<p style="opacity:0.8">yes</p>`:         "yes",
-		`<p style="opacity:0">no</p>yes`:         "yes",
-		`<p style='max-height:0'>no</p>yes`:      "yes",
-		`<a href="x?a>b">link</a>`:               "link",
-		`<ul><li>one<li>two</ul>end`:             "one\ntwo\n\nend",
-		`Hi,<br><br />one<br>two`:                "Hi,\n\none\ntwo",
-		`<address>a</address>b`:                  "a\nb",
-		`<style>a</styles>b</STYLE >c`:           "c",
-		`<style>p{}</style>a<STYLE>b`:            "a",
-		`<div style="display:none">never closed`: "",
-		"می\u200cخواهم \u200c":                   "می\u200cخواهم",
-	} {
-		if got := htmlText(in, 1000); got != want {
-			t.Errorf("%s\n%q, want %q", in, got, want)
-		}
 	}
 }
 
@@ -236,21 +211,5 @@ func TestSearch_FindsMailByText(t *testing.T) {
 	payload, _ := json.Marshal(ParsedEmail{Subject: "big", Text: strings.Repeat("слово ", 100_000)})
 	if n := len(mod.PreviewMapper().ToSearchableText(payload)); n > event.MaxSearchTextLen {
 		t.Errorf("searchable text of a big mail: %d bytes", n)
-	}
-}
-
-// A broken mail must not stall the list: reading it takes time in proportion
-// to its size. Quadratic, one of these takes minutes.
-func TestHTMLText_BrokenIsFast(t *testing.T) {
-	const size = 2 << 20
-	for _, tc := range []struct{ open, unit string }{
-		{"<style>", "</a "}, {"<style>", "</stylex "}, {"<script>", "</"}, {"", "<"}, {"", "</ "}, {"", "<!--"}, {"", "<a "},
-		{"<div hidden>", "<div>"}, {"", `<p style="`}, {"", "&"}, {"<i ", ` style="`},
-	} {
-		start := time.Now()
-		htmlText(tc.open+strings.Repeat(tc.unit, size/len(tc.unit)), 4000)
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%s%s…: %s", tc.open, tc.unit, d)
-		}
 	}
 }
