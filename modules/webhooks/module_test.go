@@ -314,6 +314,65 @@ func TestModule_OnEventStored_NoRetryWhenDisabled(t *testing.T) {
 	}
 }
 
+func TestModule_FailedStatuses(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	tests := []struct {
+		status   int
+		attempts int32
+	}{
+		{http.StatusBadRequest, 1},
+		{http.StatusUnauthorized, 1},
+		{http.StatusNotFound, 1},
+		{http.StatusRequestTimeout, 3},
+		{http.StatusTooEarly, 3},
+		{http.StatusTooManyRequests, 3},
+		{http.StatusBadGateway, 3},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
+			logs.Reset()
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+
+			sent := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sent"}, []string{"event", "url", "success"})
+			mod := newTestModule(t, nil)
+			mod.metrics = &metrics.Collector{WebhooksSentTotal: sent}
+			mod.deliver(
+				WebhookConfig{URL: srv.URL + "/SECRET", Retry: true},
+				event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)},
+			)
+
+			if v := count.Load(); v != tt.attempts {
+				t.Errorf("attempts = %d, want %d", v, tt.attempts)
+			}
+			for success, want := range map[string]float64{"true": 0, "false": 1} {
+				var got dto.Metric
+				if err := sent.WithLabelValues("sentry", srv.URL, success).Write(&got); err != nil {
+					t.Fatal(err)
+				}
+				if v := got.GetCounter().GetValue(); v != want {
+					t.Errorf("sent{success=%s} = %v, want %v", success, v, want)
+				}
+			}
+			out := logs.String()
+			if !strings.Contains(out, srv.URL) || !strings.Contains(out, fmt.Sprint(tt.status)) {
+				t.Errorf("no address or status in the log: %s", out)
+			}
+			if strings.Contains(out, "SECRET") {
+				t.Errorf("secret in the log: %s", out)
+			}
+		})
+	}
+}
+
 func TestModule_VerifySSLIsPerWebhook(t *testing.T) {
 	var strictHits, insecureHits atomic.Int32
 
