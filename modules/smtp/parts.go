@@ -1,6 +1,8 @@
 package smtp
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -196,6 +198,51 @@ func icsTime(l icsLine) (value, tz string, allDay bool) {
 	return v, tzid, false
 }
 
+// icsDuration is an RFC 5545 DURATION: P2W, P1D, PT1H30M, P1DT12H. The digits
+// are capped so that the sum fits a time.Duration.
+var icsDuration = regexp.MustCompile(`^\+?P(?:(\d{1,6})W)?(?:(\d{1,6})D)?(?:T(?:(\d{1,6})H)?(?:(\d{1,6})M)?(?:(\d{1,6})S)?)?$`)
+
+// icsEnd adds a DURATION to a start made by icsTime and returns the end in the
+// same form; "" when either is not readable. Weeks and days are calendar days,
+// hours and less are exact time, so a change of the clocks in between counts.
+func icsEnd(start, tz string, allDay bool, duration string) string {
+	m := icsDuration.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(duration)))
+	if m == nil || strings.Join(m[1:], "") == "" {
+		return ""
+	}
+	var n [5]int // weeks, days, hours, minutes, seconds
+	for i := range n {
+		n[i], _ = strconv.Atoi(m[i+1]) // a missing one is 0
+	}
+
+	layout := "2006-01-02"
+	if !allDay {
+		layout = time.RFC3339
+	}
+	t, err := time.Parse(layout, start)
+	if err != nil && !allDay {
+		layout = "2006-01-02T15:04:05" // a zone this server does not know
+		t, err = time.Parse(layout, start)
+	} else if err == nil && !allDay {
+		if loc, lerr := time.LoadLocation(tz); lerr == nil {
+			t = t.In(loc)
+		}
+	}
+	if err != nil {
+		return ""
+	}
+	end := t.AddDate(0, 0, 7*n[0]+n[1]).Add(time.Duration(n[2])*time.Hour +
+		time.Duration(n[3])*time.Minute + time.Duration(n[4])*time.Second)
+	if end.Year() > 9999 {
+		return ""
+	}
+	v := end.Format(layout)
+	if allDay && v == start {
+		return "" // less than a day says nothing about an all-day event
+	}
+	return v
+}
+
 // parseCalendar reads the first VEVENT of an iCalendar text; nil when there
 // is none.
 func parseCalendar(data string) *CalendarInvite {
@@ -205,7 +252,8 @@ func parseCalendar(data string) *CalendarInvite {
 	data = strings.ReplaceAll(data, "\n\t", "")
 
 	var inv CalendarInvite
-	method, inEvent, found, depth := "", false, false, 0
+	method, duration := "", ""
+	inEvent, found, depth := false, false, 0
 	for _, raw := range strings.Split(data, "\n") {
 		l, ok := parseICSLine(strings.TrimRight(raw, "\r"))
 		if !ok {
@@ -240,6 +288,8 @@ func parseCalendar(data string) *CalendarInvite {
 			inv.Start, inv.TZ, inv.AllDay = icsTime(l)
 		case "DTEND":
 			inv.End, _, _ = icsTime(l)
+		case "DURATION":
+			duration = l.value
 		case "LOCATION":
 			inv.Location = icsText(l.value)
 		case "DESCRIPTION":
@@ -271,6 +321,9 @@ func parseCalendar(data string) *CalendarInvite {
 		return nil
 	}
 	inv.Method = method
+	if inv.End == "" { // an event has DTEND or DURATION, in any order with DTSTART
+		inv.End = icsEnd(inv.Start, inv.TZ, inv.AllDay, duration)
+	}
 	return &inv
 }
 
