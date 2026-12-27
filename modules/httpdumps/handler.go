@@ -40,9 +40,13 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		eventUUID = event.GenerateUUID()
 	}
 
-	// Headers as arrays (PSR-7 format).
+	// Headers as arrays (PSR-7 format). The detected ones are set by the
+	// ingestion pipeline: the client never sent them.
 	headers := make(map[string][]string)
 	for k, v := range r.Header {
+		if strings.HasPrefix(k, "X-Buggregator-Detected-") {
+			continue
+		}
 		headers[k] = v
 	}
 
@@ -61,7 +65,7 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		cookies[c.Name] = c.Value
 	}
 
-	uri := strings.TrimPrefix(r.URL.Path, "/")
+	uri := r.URL.Path
 	ct := r.Header.Get("Content-Type")
 	post := make(map[string]any)
 	var bodyStr string

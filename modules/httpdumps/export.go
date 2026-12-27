@@ -261,7 +261,7 @@ func harEntryOf(d *dumpRequest) harEntry {
 	req := harRequest{
 		Method: d.Method, URL: d.URL, HTTPVersion: "HTTP/1.1",
 		Cookies: harCookies((&http.Request{Header: d.Headers}).Cookies()),
-		Headers: harHeaders(d.Headers), QueryString: []harNameValue{},
+		Headers: harHeaders(d.clientHeaders()), QueryString: []harNameValue{},
 		HeadersSize: -1, BodySize: len(d.Body),
 	}
 	if u, err := url.Parse(d.URL); err == nil {
