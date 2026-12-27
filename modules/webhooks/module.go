@@ -209,6 +209,15 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 			return // cancelled by Stop, not a failure of the webhook
 		}
 
+		var status statusError
+		if errors.As(lastErr, &status) && !status.temporary() {
+			m.recordMetric(ev.Type, wh.URL, false)
+			slog.Error("webhook rejected the event, not retrying",
+				"url", safeURL(wh.URL), "event", ev.Type, "status", int(status),
+			)
+			return
+		}
+
 		slog.Warn("webhook delivery failed",
 			"url", safeURL(wh.URL), "event", ev.Type, "attempt", attempt+1,
 			"max_attempts", maxAttempts, "err", lastErr,
@@ -219,6 +228,26 @@ func (m *Module) deliver(wh WebhookConfig, ev event.Event) {
 	slog.Error("webhook delivery exhausted all retries",
 		"url", safeURL(wh.URL), "event", ev.Type, "err", lastErr,
 	)
+}
+
+// statusError is an HTTP status that means the event was not accepted.
+type statusError int
+
+func (s statusError) Error() string {
+	if s >= 500 {
+		return fmt.Sprintf("server error: status %d", int(s))
+	}
+	return fmt.Sprintf("client error: status %d", int(s))
+}
+
+// temporary reports whether the same request may succeed later. Other 4xx
+// (wrong address, no access, bad request) give the same answer every time.
+func (s statusError) temporary() bool {
+	switch s {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return s >= 500
 }
 
 // doRequest performs a single HTTP POST to the webhook URL.
@@ -256,8 +285,8 @@ func (m *Module) doRequest(wh WebhookConfig, body []byte) error {
 	// Without reading the body the connection is closed instead of reused.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
 
-	if resp.StatusCode >= 500 {
-		return fmt.Errorf("server error: status %d", resp.StatusCode)
+	if resp.StatusCode >= 400 {
+		return statusError(resp.StatusCode)
 	}
 
 	return nil
