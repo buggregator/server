@@ -31,7 +31,7 @@ func TestSmtpBody(t *testing.T) {
 	// A real-size HTML mail: the payload carries the body in html and raw;
 	// the agents get it once, as text.
 	rows := strings.Repeat(`<tr><td style="padding:4px">Item&nbsp;#15</td><td>&euro;9.99</td></tr>`, 300)
-	bigHTML := `<html><head><title>Receipt</title><style>td{color:red}</style></head><body><p>Hello&nbsp;Ann,</p><p>Your order &amp; receipt:</p><table>` + rows + `</table><script>track()</script></body></html>`
+	bigHTML := `<html><head><title>Receipt</title><style>td{color:red}</style></head><body><div style="display:none">Teaser nobody sees</div><p>Hello&nbsp;Ann,</p><p>Your order &amp; receipt:</p><table>` + rows + `</table><script>track()</script></body></html>`
 	bigRaw := "From: Shop <shop@example.com>\r\nTo: ann@example.com\r\nSubject: Receipt\r\nDate: Wed, 25 Nov 2026 10:00:00 +0000\r\nMessage-ID: <r-15@shop.test>\r\nList-Unsubscribe: <https://shop.test/u>\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n" +
 		"--m\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + bigHTML + "\r\n" +
 		"--m\r\nContent-Type: application/pdf; name=\"receipt.pdf\"\r\nContent-Disposition: attachment; filename=\"=?utf-8?Q?r=C3=A9ceipt.pdf?=\"\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8g\r\nd29ybGQh\r\n--m--\r\n"
@@ -51,7 +51,7 @@ func TestSmtpBody(t *testing.T) {
 			"Date: Wed, 25 Nov 2026 10:00:00 +0000", "Message-ID: <r-15@shop.test>", "List-Unsubscribe: <https://shop.test/u>",
 			"Body (HTML part read as text):\nHello Ann,", "Your order & receipt:", "Item #15 €9.99", "[cut to fit]",
 			"Attachments (1, contents not included):\n  réceipt.pdf (application/pdf, 12 B)",
-		}, []string{"<td", "color:red", "track()", "&nbsp;", "SGVsbG8g", "<title>"}},
+		}, []string{"<td", "color:red", "track()", "&nbsp;", "SGVsbG8g", "<title>", "Teaser"}},
 
 		{"calendar invite", mailPayload(t, map[string]any{
 			"subject": "Invitation: Release sync", "from": []map[string]string{{"email": "ann@example.com", "name": "Ann Lee"}},
