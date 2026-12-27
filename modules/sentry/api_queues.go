@@ -287,7 +287,7 @@ func queueJobDetail(db *sql.DB, r *http.Request, id string) (map[string]any, int
 		a.end, _ = parseRFC3339(finished.String)
 		if len(attempts) > 0 {
 			if prev := attempts[len(attempts)-1]; !prev.end.IsZero() && !a.start.IsZero() {
-				a.data["gap_ms"] = a.start.Sub(prev.end).Milliseconds()
+				a.data["gap_ms"] = RoundMS(a.start.Sub(prev.end))
 			}
 		}
 		attempts = append(attempts, a)
