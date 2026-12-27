@@ -289,7 +289,7 @@ func handleFlameChart(db *sql.DB) http.HandlerFunc {
 		}
 
 		peaks, _, _ := LoadPeaks(db, uuid)
-		tree, nodes, truncated := buildFlameChart(edges, metric, float64(peakMetricValue(peaks, metric)))
+		tree, nodes, truncated := buildFlameChart(edges, metric, float64(peakMetricValue(shareTotals(edges, peaks), metric)))
 		if truncated {
 			slog.Warn("profiler: flame chart truncated at node/depth cap",
 				"uuid", uuid, "nodes", nodes, "edges", len(edges),

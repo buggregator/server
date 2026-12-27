@@ -158,12 +158,14 @@ func registerProfilerTools(server *sdkmcp.Server, db *sql.DB) {
 			percentage = 1
 		}
 
-		// Build nodes (one per unique callee).
-		nodeMap := make(map[string]*profiler.EdgeRow)
+		// Build nodes (one per unique callee), in the profile's order.
+		seen := make(map[string]bool)
+		var nodeRows []*profiler.EdgeRow
 		for i := range edges {
 			e := &edges[i]
-			if _, ok := nodeMap[e.Callee]; !ok {
-				nodeMap[e.Callee] = e
+			if !seen[e.Callee] {
+				seen[e.Callee] = true
+				nodeRows = append(nodeRows, e)
 			}
 		}
 
@@ -186,7 +188,7 @@ func registerProfilerTools(server *sdkmcp.Server, db *sql.DB) {
 		registeredCallees := make(map[string]bool)
 		var nodes []graphNode
 
-		for _, e := range nodeMap {
+		for _, e := range nodeRows {
 			pct := profiler.GetEdgePercent(e, metric)
 			isImportant := pct >= percentage
 			isSatisfied := pct <= threshold

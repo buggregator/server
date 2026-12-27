@@ -2,17 +2,36 @@ package profiler
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 // Process takes raw XHProf data and produces processed edges with diffs/percentages.
+// The same data always gives the same edges: ids e1, e2… follow the call
+// order from the roots, the calls of one function by name.
+//
+// peaks are the costs of main(), but Calls counts every call of the profile.
+// Where counts already include the callees (samples, pprof objects), main()
+// has them all and its count stays: such a profile says it is sampled, or its
+// main() counts more than the one call XHProf gives it.
 func Process(incoming *IncomingProfile) (peaks Metrics, edges map[string]Edge) {
 	profile := incoming.Profile
+
+	names := make([]string, 0, len(profile))
+	var calls int64
+	for name, values := range profile {
+		names = append(names, name)
+		calls += values.Calls
+	}
+	sort.Strings(names)
 
 	// Extract peaks from main().
 	if main, ok := profile["main()"]; ok {
 		peaks = main
+	}
+	if !incoming.Sampled && peaks.Calls <= 1 {
+		peaks.Calls = calls
 	}
 
 	// Calculate children sum per parent.
@@ -31,110 +50,149 @@ func Process(incoming *IncomingProfile) (peaks Metrics, edges map[string]Edge) {
 	}
 
 	// Calculate diffs (exclusive = inclusive - children).
-	diffs := make(map[string]Diffs)
-	for name, values := range profile {
-		_, callee := splitEdgeName(name)
+	rows := make([]EdgeRow, len(names))
+	for i, name := range names {
+		values := profile[name]
+		caller, callee := splitEdgeName(name)
 		children := childrenSum[callee]
-		diffs[name] = Diffs{
-			WallTime: max64(0, values.WallTime-children.WallTime),
-			CPU:      max64(0, values.CPU-children.CPU),
-			Memory:   max64(0, values.Memory-children.Memory),
-			PeakMem:  max64(0, values.PeakMem-children.PeakMem),
-			Calls:    max64(0, values.Calls-children.Calls),
-		}
-	}
-
-	// Build edges with parent resolution.
-	type tempEdge struct {
-		id     string
-		caller *string
-		callee string
-		cost   Metrics
-		diff   Diffs
-		parent *string
-	}
-
-	edgesTemp := make(map[string]*tempEdge)
-	calleeToEdgeID := make(map[string]string)
-
-	id := 1
-	for name, values := range profile {
-		parent, callee := splitEdgeName(name)
-		edgeID := "e" + strconv.Itoa(id)
-
-		edgesTemp[edgeID] = &tempEdge{
-			id:     edgeID,
-			caller: parent,
-			callee: callee,
-			cost:   values,
-			diff:   diffs[name],
-		}
-
-		if _, exists := calleeToEdgeID[callee]; !exists {
-			calleeToEdgeID[callee] = edgeID
-		}
-		id++
-	}
-
-	// Resolve parent references.
-	for _, edge := range edgesTemp {
-		if edge.caller != nil {
-			if parentEdgeID, ok := calleeToEdgeID[*edge.caller]; ok {
-				p := parentEdgeID
-				edge.parent = &p
-			}
-		}
-	}
-
-	// BFS ordering.
-	childrenMap := make(map[string][]string)
-	var roots []string
-	for edgeID, edge := range edgesTemp {
-		if edge.parent == nil {
-			roots = append(roots, edgeID)
-		} else {
-			childrenMap[*edge.parent] = append(childrenMap[*edge.parent], edgeID)
-		}
-	}
-
-	edges = make(map[string]Edge)
-	queue := append([]string{}, roots...)
-
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-
-		te := edgesTemp[current]
-		edges[current] = Edge{
-			ID:     te.id,
-			Caller: te.caller,
-			Callee: te.callee,
-			Cost:   te.cost,
-			Diff:   te.diff,
-			Percents: Percentages{
-				WallTime: pct(te.cost.WallTime, peaks.WallTime),
-				CPU:      pct(te.cost.CPU, peaks.CPU),
-				Memory:   pct(te.cost.Memory, peaks.Memory),
-				PeakMem:  pct(te.cost.PeakMem, peaks.PeakMem),
-				Calls:    pct(te.cost.Calls, peaks.Calls),
+		rows[i] = EdgeRow{
+			Caller: caller,
+			Callee: callee,
+			Cost:   values,
+			Diff: Diffs{
+				WallTime: max64(0, values.WallTime-children.WallTime),
+				CPU:      max64(0, values.CPU-children.CPU),
+				Memory:   max64(0, values.Memory-children.Memory),
+				PeakMem:  max64(0, values.PeakMem-children.PeakMem),
+				Calls:    max64(0, values.Calls-children.Calls),
 			},
-			Parent: te.parent,
 		}
-
-		queue = append(queue, childrenMap[current]...)
 	}
 
-	// Add orphaned edges.
-	for edgeID, te := range edgesTemp {
-		if _, exists := edges[edgeID]; !exists {
-			edges[edgeID] = Edge{
-				ID: te.id, Caller: te.caller, Callee: te.callee,
-				Cost: te.cost, Diff: te.diff, Parent: te.parent,
-			}
+	shares := shareTotals(rows, peaks)
+	order, parents := callOrder(rows)
+	edges = make(map[string]Edge, len(rows))
+	ids := make([]string, len(rows))
+	for n, i := range order {
+		ids[i] = "e" + strconv.Itoa(n+1)
+		e := rows[i]
+		edge := Edge{
+			ID:     ids[i],
+			Caller: e.Caller,
+			Callee: e.Callee,
+			Cost:   e.Cost,
+			Diff:   e.Diff,
+			Percents: Percentages{
+				WallTime: pct(e.Cost.WallTime, shares.WallTime),
+				CPU:      pct(e.Cost.CPU, shares.CPU),
+				Memory:   pct(e.Cost.Memory, shares.Memory),
+				PeakMem:  pct(e.Cost.PeakMem, shares.PeakMem),
+				Calls:    pct(e.Cost.Calls, shares.Calls),
+			},
 		}
+		if p := parents[i]; p >= 0 {
+			edge.Parent = &ids[p]
+		}
+		edges[ids[i]] = edge
 	}
 
 	return peaks, edges
+}
+
+// callOrder lists the edges breadth first from the roots, keeping the order
+// of rows among the calls of one function. parents holds, per edge, the edge
+// that first reached its caller, or -1. Edges no root leads to (a cycle) come
+// last.
+func callOrder(rows []EdgeRow) (order, parents []int) {
+	callees := make(map[string]bool, len(rows))
+	children := make(map[string][]int)
+	for i, e := range rows {
+		callees[e.Callee] = true
+		if e.Caller != nil {
+			children[*e.Caller] = append(children[*e.Caller], i)
+		}
+	}
+
+	parents = make([]int, len(rows))
+	placed := make([]bool, len(rows))
+	expanded := make(map[string]bool, len(rows))
+	order = make([]int, 0, len(rows))
+	visit := func(root int) {
+		if placed[root] {
+			return
+		}
+		placed[root], parents[root] = true, -1
+		for queue := []int{root}; len(queue) > 0; queue = queue[1:] {
+			cur := queue[0]
+			order = append(order, cur)
+			callee := rows[cur].Callee
+			if expanded[callee] {
+				continue
+			}
+			expanded[callee] = true
+			for _, c := range children[callee] {
+				if !placed[c] {
+					placed[c], parents[c] = true, cur
+					queue = append(queue, c)
+				}
+			}
+		}
+	}
+	for i, e := range rows {
+		if e.Caller == nil {
+			visit(i)
+		}
+	}
+	for i, e := range rows {
+		if e.Caller != nil && !callees[*e.Caller] {
+			visit(i)
+		}
+	}
+	for i := range rows {
+		visit(i)
+	}
+	return order, parents
+}
+
+// shareTotals is what the shares (percents) are taken of: peaks, except for
+// memory. main()'s memory is what was still held at its end, and functions
+// that allocate and free again take many times that; their shares are of the
+// net memory each function took itself, summed (what a function frees within
+// itself XHProf does not show).
+func shareTotals(edges []EdgeRow, peaks Metrics) Metrics {
+	type memory struct {
+		incl, children, excl int64
+		called               bool // false: known as a caller only, no cost of its own
+	}
+	sum := func(of func(*EdgeRow) (cost, excl int64)) int64 {
+		funcs := make(map[string]memory)
+		for i := range edges {
+			e := &edges[i]
+			cost, excl := of(e)
+			f := funcs[e.Callee]
+			f.incl += cost
+			f.excl += excl
+			f.called = true
+			funcs[e.Callee] = f
+			if e.Caller != nil {
+				c := funcs[*e.Caller]
+				c.children += cost
+				funcs[*e.Caller] = c
+			}
+		}
+		var total, largest int64
+		for _, f := range funcs {
+			if !f.called {
+				continue
+			}
+			total += max(0, f.incl-f.children, f.excl)
+			largest = max(largest, f.incl)
+		}
+		return max(total, largest)
+	}
+	peaks.Memory = max(peaks.Memory, sum(func(e *EdgeRow) (int64, int64) { return e.Cost.Memory, e.Diff.Memory }))
+	peaks.PeakMem = max(peaks.PeakMem, sum(func(e *EdgeRow) (int64, int64) { return e.Cost.PeakMem, e.Diff.PeakMem }))
+	return peaks
 }
 
 func splitEdgeName(name string) (*string, string) {

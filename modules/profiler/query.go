@@ -73,14 +73,18 @@ func (f *FuncStats) ToMap() map[string]any {
 	}
 }
 
-// AggregateFunctions aggregates edge data into per-function statistics.
+// AggregateFunctions aggregates edge data into per-function statistics,
+// in the order the functions first appear. Shares are of shareTotals.
 func AggregateFunctions(edges []EdgeRow, peaks Metrics) []FuncStats {
+	totals := shareTotals(edges, peaks)
 	agg := make(map[string]*FuncStats)
+	var order []*FuncStats
 	for _, e := range edges {
 		f, ok := agg[e.Callee]
 		if !ok {
 			f = &FuncStats{Callee: e.Callee}
 			agg[e.Callee] = f
+			order = append(order, f)
 		}
 		f.Ct += e.Cost.Calls
 		f.CPU += e.Cost.CPU
@@ -95,15 +99,15 @@ func AggregateFunctions(edges []EdgeRow, peaks Metrics) []FuncStats {
 	}
 
 	result := make([]FuncStats, 0, len(agg))
-	for _, f := range agg {
-		f.PCPU = pctF(f.CPU, peaks.CPU)
-		f.PWt = pctF(f.Wt, peaks.WallTime)
-		f.PMu = pctF(f.Mu, peaks.Memory)
-		f.PPmu = pctF(f.Pmu, peaks.PeakMem)
-		f.PExclCPU = pctF(f.ExclCPU, peaks.CPU)
-		f.PExclWt = pctF(f.ExclWt, peaks.WallTime)
-		f.PExclMu = pctF(f.ExclMu, peaks.Memory)
-		f.PExclPmu = pctF(f.ExclPmu, peaks.PeakMem)
+	for _, f := range order {
+		f.PCPU = pctF(f.CPU, totals.CPU)
+		f.PWt = pctF(f.Wt, totals.WallTime)
+		f.PMu = pctF(f.Mu, totals.Memory)
+		f.PPmu = pctF(f.Pmu, totals.PeakMem)
+		f.PExclCPU = pctF(f.ExclCPU, totals.CPU)
+		f.PExclWt = pctF(f.ExclWt, totals.WallTime)
+		f.PExclMu = pctF(f.ExclMu, totals.Memory)
+		f.PExclPmu = pctF(f.ExclPmu, totals.PeakMem)
 		result = append(result, *f)
 	}
 	return result
