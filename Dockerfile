@@ -65,7 +65,7 @@ LABEL io.modelcontextprotocol.server.name="io.github.buggregator/server"
 RUN apk add --no-cache ca-certificates \
     && addgroup -S -g 10001 buggregator \
     && adduser -S -D -u 10001 -G buggregator -h /home/buggregator buggregator \
-    && install -d -o root -g buggregator -m 1775 /data \
+    && install -d -o root -g buggregator -m 775 /data \
     && chmod 711 /root
 COPY --from=go-builder /build/buggregator /usr/local/bin/buggregator
 

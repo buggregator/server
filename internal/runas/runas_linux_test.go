@@ -172,3 +172,57 @@ func TestPrepareChangesNothingBehindALink(t *testing.T) {
 		t.Error("a directory was made behind the link")
 	}
 }
+
+// Attachments behind a link of a user: root stored them, uid cannot.
+func TestPrepareRefusesALinkedAttachmentsDir(t *testing.T) {
+	needRoot(t)
+	root := tree(t, "real/")
+	if err := os.Symlink(root+"/real", root+"/files"); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepare(Files{Attachments: root + "/files"}, testUID); err == nil {
+		t.Error("no error, the server must stay root")
+	}
+	if uid, gid := owner(t, root+"/real"); uid != 0 || gid != 0 {
+		t.Errorf("real changed: %d:%d", uid, gid)
+	}
+}
+
+// Root again (BUGGREGATOR_USER=0, a rollback to an older image) must still
+// write to the database uid served. SQLite opens it with O_CREAT, which the
+// kernel refuses in a sticky folder (fs.protected_regular).
+func TestPrepareLeavesTheDatabaseToRootToo(t *testing.T) {
+	needRoot(t)
+	root := tree(t, "data/e.db")
+	if err := prepare(Files{DB: root + "/data/e.db"}, testUID); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(root + "/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSticky != 0 {
+		t.Errorf("the folder got the sticky bit: %v", info.Mode())
+	}
+	f, err := os.OpenFile(root+"/data/e.db", os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatalf("root cannot write to the database: %v", err)
+	}
+	f.Close()
+}
+
+func TestFolderMode(t *testing.T) {
+	for _, tt := range []struct {
+		path       string
+		mode, want os.FileMode
+	}{
+		{"/data", 0o755, 0o775},
+		{"/data", 0o700, 0o770},
+		{"/shared", 0o755 | os.ModeSticky, 0o775 | os.ModeSticky},
+		{"/", 0o755, 0o775 | os.ModeSticky},
+	} {
+		if got := folderMode(tt.path, os.ModeDir|tt.mode); got != tt.want {
+			t.Errorf("%s %v: %v, want %v", tt.path, tt.mode, got, tt.want)
+		}
+	}
+}

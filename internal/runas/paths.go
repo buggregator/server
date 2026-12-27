@@ -100,7 +100,10 @@ func targets(f Files) []target {
 			}
 		}
 	}
-	if f.Attachments != "" && add(own, f.Attachments) {
+	if f.Attachments != "" {
+		if !add(own, f.Attachments) {
+			add(write, f.Attachments) // a link: usable as it is, or not at all
+		}
 		each(f.Attachments, func(e os.DirEntry, path string) {
 			if e.IsDir() && (eventDir.MatchString(e.Name()) || e.Name() == "xdebug-traces") {
 				add(own, path)

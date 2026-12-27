@@ -119,8 +119,7 @@ func grant(t target, uid int) error {
 	case own:
 		return os.Lchown(t.path, uid, uid)
 	case folder:
-		// The owner stays. The sticky bit keeps other files in the folder safe
-		// from uid: it can remove only its own.
+		// The owner stays.
 		info, err := os.Stat(t.path)
 		if err != nil {
 			return err
@@ -128,9 +127,24 @@ func grant(t target, uid int) error {
 		if err := os.Chown(t.path, -1, uid); err != nil {
 			return err
 		}
-		return os.Chmod(t.path, info.Mode().Perm()|0o070|os.ModeSticky)
+		return os.Chmod(t.path, folderMode(t.path, info.Mode()))
 	}
 	return fmt.Errorf("no access to %s", t.path)
+}
+
+// folderMode adds the group's access to a folder that holds the server's files.
+//
+// No sticky bit: with it the kernel (fs.protected_regular) lets no other user,
+// root included, write to the files of uid, and a server that is root again (an
+// older image, BUGGREGATOR_USER=0) could not store events. The container's own
+// "/" (DATABASE_DSN=data.db) does get it, or uid could replace /usr and /etc,
+// from which root runs the health check; "/" is new with every container.
+func folderMode(path string, mode os.FileMode) os.FileMode {
+	add := mode & os.ModeSticky
+	if abs, err := filepath.Abs(path); err != nil || abs == "/" {
+		add = os.ModeSticky
+	}
+	return mode.Perm() | 0o070 | add
 }
 
 // denied returns the targets uid cannot use. A child process running as uid
