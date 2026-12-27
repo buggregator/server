@@ -32,6 +32,8 @@ type Hub struct {
 	// connect reply promises it, and centrifuge-js drops a socket that gets
 	// none within ping + its maxServerPingDelay (10 s).
 	pingInterval time.Duration
+	// writeTimeout bounds one write to a socket.
+	writeTimeout time.Duration
 }
 
 // DefaultPingInterval is the server ping period announced in the connect
@@ -41,6 +43,15 @@ const DefaultPingInterval = 25 * time.Second
 // DefaultConnectTimeout is how long, with auth on, a socket may stay open
 // without a connect that passed.
 const DefaultConnectTimeout = 10 * time.Second
+
+// DefaultWriteTimeout is how long one write to a socket may take before the
+// socket is given up.
+const DefaultWriteTimeout = 10 * time.Second
+
+// sendQueueSize is how many messages may wait for one socket. A client that
+// falls further behind is closed; centrifuge-js reconnects and the page
+// reloads its lists.
+const sendQueueSize = 256
 
 // TokenValidator reports whether an API auth token is valid and when it
 // expires (zero time: never).
@@ -65,6 +76,12 @@ type client struct {
 	// remoteAddr is the peer of the socket, passed on to RPC calls.
 	remoteAddr string
 
+	// send is written to the socket by writePump alone, so a slow peer holds
+	// up nobody else.
+	send chan []byte
+	// slow is closed (once, under mu) when a push found send full.
+	slow chan struct{}
+
 	// mu guards the server-side subscriptions below and orders the connect
 	// reply before any push that depends on it.
 	mu        sync.Mutex
@@ -79,6 +96,7 @@ func NewHub() *Hub {
 		clients:        make(map[*client]struct{}),
 		connectTimeout: DefaultConnectTimeout,
 		pingInterval:   DefaultPingInterval,
+		writeTimeout:   DefaultWriteTimeout,
 	}
 }
 
@@ -140,7 +158,15 @@ func (h *Hub) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := &client{conn: conn, ctx: r.Context(), remoteAddr: r.RemoteAddr}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &client{
+		conn:       conn,
+		ctx:        ctx,
+		remoteAddr: r.RemoteAddr,
+		send:       make(chan []byte, sendQueueSize),
+		slow:       make(chan struct{}),
+	}
 	if h.validToken != nil {
 		deadline := time.AfterFunc(h.connectTimeout, func() {
 			if !c.isConnected() {
@@ -172,6 +198,11 @@ func (h *Hub) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	go func() {
+		// A socket that cannot be written to is over: end its read loop too.
+		defer cancel()
+		h.writePump(c)
+	}()
 	go h.pingLoop(c)
 
 	// Read loop — handle Centrifugo protocol commands.
@@ -181,6 +212,60 @@ func (h *Hub) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		h.handleClientMessage(c, data)
+	}
+}
+
+// writePump writes the queued messages to the socket until the socket ends, a
+// write fails or times out, or the client fell too far behind.
+func (h *Hub) writePump(c *client) {
+	for {
+		select {
+		case <-c.slow:
+			c.conn.Close(websocket.StatusPolicyViolation, "client too slow")
+			return
+		default:
+		}
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-c.slow:
+			// Closed at the top of the loop.
+		case msg := <-c.send:
+			ctx, cancel := context.WithTimeout(c.ctx, h.writeTimeout)
+			err := c.conn.Write(ctx, websocket.MessageText, msg)
+			cancel()
+			if err != nil {
+				slog.Debug("websocket write error", "err", err)
+				return
+			}
+		}
+	}
+}
+
+// push queues a message without waiting; a full queue marks the client slow
+// and writePump closes it. The caller holds c.mu.
+func (c *client) push(msg []byte) {
+	select {
+	case <-c.slow:
+		return
+	default:
+	}
+	select {
+	case c.send <- msg:
+	default:
+		slog.Debug("websocket client too slow, closing", "remote", c.remoteAddr)
+		close(c.slow)
+	}
+}
+
+// reply queues the answer to a command. It waits for room: only the client's
+// own read loop calls it, so a client that sends many commands at once waits
+// for its own answers and is not closed as slow. Never call it with c.mu held.
+func (c *client) reply(msg []byte) {
+	select {
+	case c.send <- msg:
+	case <-c.slow:
+	case <-c.ctx.Done():
 	}
 }
 
@@ -196,15 +281,11 @@ func (h *Hub) pingLoop(c *client) {
 		case <-c.ctx.Done():
 			return
 		case <-t.C:
-			if !c.isConnected() {
-				continue
+			c.mu.Lock()
+			if c.connected {
+				c.push([]byte("{}"))
 			}
-			ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-			err := c.conn.Write(ctx, websocket.MessageText, []byte("{}"))
-			cancel()
-			if err != nil {
-				return
-			}
+			c.mu.Unlock()
 		}
 	}
 }
@@ -242,7 +323,7 @@ func (h *Hub) handleClientMessage(c *client, data []byte) {
 		}
 		reply := h.processCommand(c, cmd)
 		replyBytes, _ := json.Marshal(reply)
-		_ = c.conn.Write(c.ctx, websocket.MessageText, replyBytes)
+		c.reply(replyBytes)
 	}
 }
 
@@ -275,7 +356,7 @@ func (h *Hub) connectClient(c *client, id uint32, token string) bool {
 	for ch := range reply.Connect.Subs {
 		c.subs[ch] = true
 	}
-	_ = c.conn.Write(c.ctx, websocket.MessageText, replyBytes)
+	c.push(replyBytes)
 	c.connected = true
 	c.token = token
 	if !expires.IsZero() {
@@ -315,15 +396,16 @@ func (h *Hub) RecheckTokens() {
 	}
 }
 
-// refuseConnect answers a connect with error 109 and closes the socket.
+// refuseConnect answers a connect with error 109 and closes the socket. It
+// writes past the queue: the answer must be out before the close.
 func (h *Hub) refuseConnect(c *client, id uint32) bool {
 	reply, _ := json.Marshal(centrifugoReply{
 		ID:    id,
 		Error: &centrifugoError{Code: 109, Message: "unauthorized"},
 	})
-	c.mu.Lock()
-	_ = c.conn.Write(c.ctx, websocket.MessageText, reply)
-	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(c.ctx, h.writeTimeout)
+	_ = c.conn.Write(ctx, websocket.MessageText, reply)
+	cancel()
 	c.conn.Close(websocket.StatusPolicyViolation, "unauthorized")
 	return false
 }
@@ -420,7 +502,8 @@ func (h *Hub) handleRPC(c *client, id uint32, rpc *rpcRequest) centrifugoReply {
 	}
 }
 
-// Broadcast sends a publication push to all connected clients.
+// Broadcast queues a publication push for all connected clients. It never
+// waits for a socket.
 func (h *Hub) Broadcast(channel, eventName string, payload any) {
 	pubData := map[string]any{
 		"event": eventName,
@@ -459,13 +542,9 @@ func (h *Hub) Broadcast(channel, eventName string, payload any) {
 		}
 		if c.connected && !c.subs[channel] {
 			c.subs[channel] = true
-			if err := c.conn.Write(c.ctx, websocket.MessageText, subMsg); err != nil {
-				slog.Debug("websocket write error", "err", err)
-			}
+			c.push(subMsg)
 		}
-		if err := c.conn.Write(c.ctx, websocket.MessageText, msg); err != nil {
-			slog.Debug("websocket write error", "err", err)
-		}
+		c.push(msg)
 		c.mu.Unlock()
 	}
 
