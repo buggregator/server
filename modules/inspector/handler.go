@@ -42,8 +42,13 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		return nil, err
 	}
 
-	return &event.Incoming{
+	inc := &event.Incoming{
 		Type:    "inspector",
 		Payload: payload,
-	}, nil
+	}
+	if hash := runHash(payload); hash != "" {
+		inc.UUID = runUUID(r.Header.Get("X-Buggregator-Detected-Project"), hash)
+		inc.Merge = mergePart(payload)
+	}
+	return inc, nil
 }
