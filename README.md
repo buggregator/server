@@ -66,7 +66,7 @@ Open http://127.0.0.1:8000. The UI stays empty until your app sends something.
 
 Events live in memory and are gone after a restart. To keep them: `buggregator -db ./buggregator.db`.
 
-The container serves as a non-root user (uid 10001). Volumes written by older images keep working: at the start it gives that user access to Buggregator's own files. To never have root in the container, add `--user 10001` (`runAsNonRoot` in Kubernetes) and make the volume writable for that user.
+The container serves as a non-root user (uid 10001). Volumes written by older images keep working: at the start it gives that user access to Buggregator's own files. Keep the database on a volume, `-v buggregator-data:/data -e DATABASE_DSN=/data/data.db`: with a database in the container's `/` (`DATABASE_DSN=data.db`) the server stays root, as before. To never have root in the container, add `--user 10001` (`runAsNonRoot` in Kubernetes) and make the volume writable for that user.
 
 ## Run it in Kubernetes
 

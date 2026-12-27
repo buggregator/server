@@ -55,6 +55,21 @@ func prepare(f Files, uid int) error {
 	if _, err := denied(nil, uid); err != nil {
 		return fmt.Errorf("cannot start a process: %w", err)
 	}
+	// Look first. Some targets are never changed: without one of them the server
+	// stays root, and then it must find everything as it was.
+	missing, err := denied(targets(f), uid)
+	if err != nil {
+		return err
+	}
+	for _, t := range missing {
+		if t.kind == read || t.kind == write {
+			if abs, err := filepath.Abs(t.path); err == nil && abs == "/" {
+				return errors.New("its files are in /: keep the database on a volume, DATABASE_DSN=/data/data.db")
+			}
+			return fmt.Errorf("no access to %s", t.path)
+		}
+	}
+
 	if f.Attachments != "" {
 		if err := makeDir(f.Attachments, uid); err != nil {
 			return err
@@ -66,25 +81,14 @@ func prepare(f Files, uid int) error {
 			slog.Warn("the proxy's CA directory cannot be created", "dir", f.ProxyCA, "err", err)
 		}
 	}
-
-	missing, err := denied(targets(f), uid)
-	if err != nil {
-		return err
-	}
-	var failed error
 	for _, t := range missing {
-		if err := grant(t, uid); err != nil && failed == nil {
-			failed = err
-		}
-	}
-	if failed != nil {
-		return failed
-	}
-	// Ask again: on some mounts a change succeeds and has no effect.
-	if len(missing) > 0 {
-		if missing, err = denied(missing, uid); err != nil {
+		if err := grant(t, uid); err != nil {
 			return err
 		}
+	}
+	// Ask again: on some mounts a change succeeds and has no effect.
+	if missing, err = denied(targets(f), uid); err != nil {
+		return err
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("no access to %s", missing[0].path)
@@ -127,24 +131,9 @@ func grant(t target, uid int) error {
 		if err := os.Chown(t.path, -1, uid); err != nil {
 			return err
 		}
-		return os.Chmod(t.path, folderMode(t.path, info.Mode()))
+		return os.Chmod(t.path, info.Mode().Perm()|0o070)
 	}
 	return fmt.Errorf("no access to %s", t.path)
-}
-
-// folderMode adds the group's access to a folder that holds the server's files.
-//
-// No sticky bit: with it the kernel (fs.protected_regular) lets no other user,
-// root included, write to the files of uid, and a server that is root again (an
-// older image, BUGGREGATOR_USER=0) could not store events. The container's own
-// "/" (DATABASE_DSN=data.db) does get it, or uid could replace /usr and /etc,
-// from which root runs the health check; "/" is new with every container.
-func folderMode(path string, mode os.FileMode) os.FileMode {
-	add := mode & os.ModeSticky
-	if abs, err := filepath.Abs(path); err != nil || abs == "/" {
-		add = os.ModeSticky
-	}
-	return mode.Perm() | 0o070 | add
 }
 
 // denied returns the targets uid cannot use. A child process running as uid

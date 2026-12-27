@@ -211,18 +211,40 @@ func TestPrepareLeavesTheDatabaseToRootToo(t *testing.T) {
 	f.Close()
 }
 
-func TestFolderMode(t *testing.T) {
-	for _, tt := range []struct {
-		path       string
-		mode, want os.FileMode
-	}{
-		{"/data", 0o755, 0o775},
-		{"/data", 0o700, 0o770},
-		{"/shared", 0o755 | os.ModeSticky, 0o775 | os.ModeSticky},
-		{"/", 0o755, 0o775 | os.ModeSticky},
-	} {
-		if got := folderMode(tt.path, os.ModeDir|tt.mode); got != tt.want {
-			t.Errorf("%s %v: %v, want %v", tt.path, tt.mode, got, tt.want)
+// A server that stays root must find its files as they were.
+func TestPrepareChangesNothingWhenItStaysRoot(t *testing.T) {
+	needRoot(t)
+	root := tree(t, "data/e.db", "spec.yaml")
+	if err := os.Chmod(root+"/spec.yaml", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := Files{DB: root + "/data/e.db", Attachments: root + "/new", Read: []string{root + "/spec.yaml"}}
+	if err := prepare(f, testUID); err == nil {
+		t.Fatal("no error, the server must stay root")
+	}
+	for _, p := range []string{"/data", "/data/e.db"} {
+		if uid, gid := owner(t, root+p); uid != 0 || gid != 0 {
+			t.Errorf("%s changed: %d:%d", p, uid, gid)
+		}
+	}
+	if _, err := os.Stat(root + "/new"); err == nil {
+		t.Error("a directory was made")
+	}
+}
+
+// The container's "/" and a sticky folder keep everything as it is.
+func TestTargetsInAFixedFolder(t *testing.T) {
+	root := tree(t, "e.db", "e.db-wal")
+	if err := os.Chmod(root, 0o755|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	got := targets(Files{DB: root + "/e.db"})
+	if len(got) != 3 {
+		t.Fatalf("got %v", got)
+	}
+	for _, x := range append(got, targets(Files{DB: "/e.db"})...) {
+		if x.kind != write {
+			t.Errorf("%s may be changed: %c", x.path, x.kind)
 		}
 	}
 }

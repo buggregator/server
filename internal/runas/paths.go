@@ -63,6 +63,15 @@ func direct(path string) bool {
 	}
 }
 
+// fixed reports whether a folder keeps its mode, and a database in it its
+// owner: the container's "/", from which root runs programs, and a folder with
+// the sticky bit, where the kernel (fs.protected_regular) would let root no
+// longer write to a database given to uid.
+func fixed(path string, info os.FileInfo) bool {
+	abs, err := filepath.Abs(path)
+	return err != nil || abs == "/" || info.Mode()&os.ModeSticky != 0
+}
+
 // targets lists the paths the server needs, existing ones only. Links are
 // left out: what they point to is not the server's to change.
 func targets(f Files) []target {
@@ -72,8 +81,8 @@ func targets(f Files) []target {
 		if err != nil || k == own && info.Mode()&os.ModeSymlink != 0 {
 			return false
 		}
-		if (k == own || k == folder) && !direct(path) {
-			k = write // reached through a link: usable as it is, or not at all
+		if (k == own || k == folder) && !direct(path) || k == folder && fixed(path, info) {
+			k = write // usable as it is, or not at all
 		}
 		out = append(out, target{k, path})
 		return true
@@ -93,9 +102,13 @@ func targets(f Files) []target {
 	}
 
 	if f.DB != "" {
-		add(folder, filepath.Dir(f.DB))
+		dir, k := filepath.Dir(f.DB), own
+		add(folder, dir)
+		if info, err := os.Stat(dir); err == nil && fixed(dir, info) {
+			k = write
+		}
 		for _, ext := range []string{"", "-wal", "-shm", "-journal"} {
-			if !add(own, f.DB+ext) && ext == "" {
+			if !add(k, f.DB+ext) && ext == "" {
 				add(write, f.DB) // a link: usable as it is, or not at all
 			}
 		}
