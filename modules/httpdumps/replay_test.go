@@ -313,6 +313,42 @@ func TestExport_HAR(t *testing.T) {
 	}
 }
 
+// A request captured by Buggregator itself keeps its path, and no export
+// carries the headers that only tell Buggregator what to do with it.
+func TestExport_DirectDumpHasNoBuggregatorHeaders(t *testing.T) {
+	env := newMockEnv(t, nil)
+	r := httptest.NewRequest("POST", "/webhooks/payments", strings.NewReader(`{"a":1}`))
+	r.Host = "localhost:8000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Buggregator-Event", "http-dump")
+	r.Header.Set("X-Buggregator-Detected-Type", "http-dump")
+	r.Header.Set("X-Buggregator-Detected-Project", "shop")
+	inc, err := (&handler{}).Handle(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(inc.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(inc.Payload), "X-Buggregator-Detected-") {
+		t.Errorf("the pipeline's headers are stored: %s", inc.Payload)
+	}
+	uuid := storePayload(t, env, payload)
+	// Dumps stored before still have them.
+	payload["request"].(map[string]any)["headers"].(map[string]any)["X-Buggregator-Detected-Type"] = []string{"http-dump"}
+	old := storePayload(t, env, payload)
+	for _, id := range []string{uuid, old} {
+		for _, format := range []string{"curl", "http", "har"} {
+			got := export(t, env, format, id)
+			if strings.Contains(got, "X-Buggregator-") || !strings.Contains(got, "http://localhost:8000/webhooks/payments") ||
+				!strings.Contains(got, "Content-Type") {
+				t.Errorf("%s:\n%s", format, got)
+			}
+		}
+	}
+}
+
 func TestExport_BadInput(t *testing.T) {
 	env := newMockEnv(t, nil)
 	for query, code := range map[string]int{"format=curl": 400, "format=pdf&uuids=a": 400, "format=har&uuids=none": 404} {
