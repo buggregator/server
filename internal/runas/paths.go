@@ -1,0 +1,102 @@
+// Package runas lets a container start as root and serve as a plain user: it
+// gives that user access to what the server writes, then drops root. Data
+// written by older images, which served as root, keeps working.
+package runas
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+// EnvUser names the uid (and gid) to serve as. The Docker image sets it;
+// empty means the user the process was started with.
+const EnvUser = "BUGGREGATOR_USER"
+
+// Files lists what the server uses on disk.
+type Files struct {
+	DB          string   // database file, "" in memory
+	Attachments string   // attachment directory, "" in memory
+	ProxyCA     string   // directory of the proxy's CA, "" in memory
+	Socket      string   // MCP socket, "" without one
+	Write       []string // must be writable as they are (the temp directory)
+	Read        []string // must be readable as they are
+	Ports       []int    // ports to listen on
+}
+
+// kind says what the server needs of a path and what may be changed to get it.
+type kind byte
+
+const (
+	own    kind = 'o' // the server's own file or directory: may change owner
+	folder kind = 'f' // holds the server's files, maybe others': group access only
+	write  kind = 'w' // writable as it is, never changed
+	read   kind = 'r' // readable as it is, never changed
+)
+
+type target struct {
+	kind kind
+	path string
+}
+
+// eventDir: attachments are stored as {event UUID}/{file}. Anything else in
+// the directory is not the server's.
+var eventDir = regexp.MustCompile(`^[0-9a-fA-F-]{32,36}$`)
+
+// targets lists the paths the server needs, existing ones only. Links are
+// left out: what they point to is not the server's to change.
+func targets(f Files) []target {
+	var out []target
+	add := func(k kind, path string) bool {
+		info, err := os.Lstat(path)
+		if err != nil || k == own && info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		out = append(out, target{k, path})
+		return true
+	}
+	each := func(dir string, fn func(e os.DirEntry, path string)) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			fn(e, filepath.Join(dir, e.Name()))
+		}
+	}
+	files := func(dir string) {
+		each(dir, func(e os.DirEntry, path string) {
+			if e.Type().IsRegular() {
+				add(own, path)
+			}
+		})
+	}
+
+	if f.DB != "" {
+		add(folder, filepath.Dir(f.DB))
+		for _, ext := range []string{"", "-wal", "-shm", "-journal"} {
+			if !add(own, f.DB+ext) && ext == "" {
+				add(write, f.DB) // a link: usable as it is, or not at all
+			}
+		}
+	}
+	if f.Attachments != "" && add(own, f.Attachments) {
+		each(f.Attachments, func(e os.DirEntry, path string) {
+			if e.IsDir() && (eventDir.MatchString(e.Name()) || e.Name() == "xdebug-traces") {
+				add(own, path)
+				files(path)
+			}
+		})
+	}
+	if f.ProxyCA != "" && add(own, f.ProxyCA) {
+		files(f.ProxyCA)
+	}
+	if f.Socket != "" {
+		add(folder, filepath.Dir(f.Socket))
+		add(own, f.Socket)
+	}
+	for _, p := range f.Write {
+		add(write, p)
+	}
+	for _, p := range f.Read {
+		add(read, p)
+	}
+	return out
+}

@@ -271,6 +271,7 @@ func (a *App) Run() bool {
 	// Register ingestion pipeline + frontend fallback as catch-all.
 	pipeline := httpserver.NewIngestionPipeline(a.registry.Handlers(), eventService, frontendFS)
 	mux.Handle("/", pipeline)
+	mux.Handle("GET /healthz", httpserver.HealthHandler(a.db, pipeline))
 
 	if a.metrics != nil {
 		a.registerMetrics(mux, authMiddleware, pipeline)
