@@ -48,6 +48,6 @@ type IncomingProfile struct {
 	Hostname string               `json:"hostname"`
 	Date     int64                `json:"date"`
 	Tags     phpjson.Map[any]     `json:"tags,omitempty"`
-	// Sampled: ct counts samples, not calls.
+	// Sampled: ct counts samples, not calls, and main() has them all.
 	Sampled bool `json:"-"`
 }

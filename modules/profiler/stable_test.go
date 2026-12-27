@@ -174,3 +174,30 @@ func TestProfile_CallsTotal(t *testing.T) {
 		})
 	}
 }
+
+// Counts of these senders already include the callees: main() has them all.
+// Trap's client sends an Excimer profile as plain XHProf JSON, without
+// `sampled`; a pprof profile names its counts in count_type.
+func TestProfile_InclusiveCountsTotal(t *testing.T) {
+	for name, fields := range map[string]string{
+		"trap client, Excimer": `"profile":{"main()":{"ct":100,"wt":1000,"cpu":0,"mu":0,"pmu":0},"main()==>a":{"ct":100,"wt":1000,"cpu":0,"mu":0,"pmu":0},"a==>b":{"ct":100,"wt":1000,"cpu":0,"mu":0,"pmu":0},"b==>c":{"ct":90,"wt":900,"cpu":0,"mu":0,"pmu":0}}`,
+		"pprof objects":        `"type":"Pprof","metrics":[],"count_type":"alloc_objects","profile":{"main()":{"ct":100},"main()==>a":{"ct":100},"a==>b":{"ct":100},"b==>c":{"ct":90}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload, get := profileAPI(t, fields)
+			var card struct {
+				Peaks profiler.Metrics `json:"peaks"`
+			}
+			if err := json.Unmarshal(payload, &card); err != nil {
+				t.Fatal(err)
+			}
+			var top struct {
+				Totals profiler.Metrics `json:"overall_totals"`
+			}
+			get("top", &top)
+			if card.Peaks.Calls != 100 || top.Totals.Calls != 100 {
+				t.Errorf("card %d, top %d, want 100", card.Peaks.Calls, top.Totals.Calls)
+			}
+		})
+	}
+}

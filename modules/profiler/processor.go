@@ -11,8 +11,10 @@ import (
 // The same data always gives the same edges: ids e1, e2… follow the call
 // order from the roots, the calls of one function by name.
 //
-// peaks are the costs of main(), but Calls counts every call of the profile;
-// in a sampled one it stays the number of samples, main()'s own count.
+// peaks are the costs of main(), but Calls counts every call of the profile.
+// Where counts already include the callees (samples, pprof objects), main()
+// has them all and its count stays: such a profile says it is sampled, or its
+// main() counts more than the one call XHProf gives it.
 func Process(incoming *IncomingProfile) (peaks Metrics, edges map[string]Edge) {
 	profile := incoming.Profile
 
@@ -28,7 +30,7 @@ func Process(incoming *IncomingProfile) (peaks Metrics, edges map[string]Edge) {
 	if main, ok := profile["main()"]; ok {
 		peaks = main
 	}
-	if !incoming.Sampled {
+	if !incoming.Sampled && peaks.Calls <= 1 {
 		peaks.Calls = calls
 	}
 
@@ -154,8 +156,9 @@ func callOrder(rows []EdgeRow) (order, parents []int) {
 
 // shareTotals is what the shares (percents) are taken of: peaks, except for
 // memory. main()'s memory is what was still held at its end, and functions
-// that allocate and free again take many times that; their shares are of all
-// the memory the functions allocated themselves.
+// that allocate and free again take many times that; their shares are of the
+// net memory each function took itself, summed (what a function frees within
+// itself XHProf does not show).
 func shareTotals(edges []EdgeRow, peaks Metrics) Metrics {
 	type memory struct {
 		incl, children, excl int64
