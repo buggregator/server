@@ -58,7 +58,7 @@ func TestHandler_Handle_GET(t *testing.T) {
 	if req["method"] != "GET" {
 		t.Errorf("method = %v", req["method"])
 	}
-	if req["uri"] != "test/path" {
+	if req["uri"] != "/test/path" {
 		t.Errorf("uri = %v", req["uri"])
 	}
 

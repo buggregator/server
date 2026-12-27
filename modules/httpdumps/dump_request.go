@@ -178,13 +178,9 @@ func dumpURL(p *dumpPayload) string {
 	return u.String()
 }
 
-// sendHeaders is what a client would set to repeat the request: without the
-// hop-by-hop headers, the ones the client works out itself (Host,
-// Content-Length) and Buggregator's own. Content-Encoding goes too: the
-// stored body is decoded.
-func (d *dumpRequest) sendHeaders() http.Header {
+// clientHeaders is the captured headers without Buggregator's own.
+func (d *dumpRequest) clientHeaders() http.Header {
 	h := d.Headers.Clone()
-	proxy.RemoveHopHeaders(h)
 	for k := range h {
 		if strings.HasPrefix(k, "X-Buggregator-") {
 			h.Del(k)
@@ -193,6 +189,16 @@ func (d *dumpRequest) sendHeaders() http.Header {
 	if user, _, ok := (&http.Request{Header: h}).BasicAuth(); ok && (user == "mock" || user == "http-dump") {
 		h.Del("Authorization") // names the project, as in forwardHeaders
 	}
+	return h
+}
+
+// sendHeaders is what a client would set to repeat the request: without the
+// hop-by-hop headers, the ones the client works out itself (Host,
+// Content-Length) and Buggregator's own. Content-Encoding goes too: the
+// stored body is decoded.
+func (d *dumpRequest) sendHeaders() http.Header {
+	h := d.clientHeaders()
+	proxy.RemoveHopHeaders(h)
 	h.Del("Host")
 	h.Del("Content-Length")
 	h.Del("Content-Encoding")
