@@ -10912,6 +10912,7 @@ components:
           type: string
         end:
           type: string
+          description: From `DTEND`, else the start plus `DURATION`. Omitted when the invite has neither
         tz:
           type: string
         all_day:

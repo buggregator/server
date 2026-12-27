@@ -137,6 +137,39 @@ func TestICSTime(t *testing.T) {
 	}
 }
 
+// An event names its end with DTEND or with DURATION.
+func TestParseCalendar_Duration(t *testing.T) {
+	const berlin = "DTSTART;TZID=Europe/Berlin:"
+	cases := []struct{ name, lines, end string }{
+		{"utc", "DTSTART:20261201T090000Z|DURATION:PT1H30M", "2026-12-01T10:30:00Z"},
+		{"before the start", "DURATION:PT45M|DTSTART:20261201T090000Z", "2026-12-01T09:45:00Z"},
+		{"past midnight", berlin + "20261205T230000|DURATION:PT2H", "2026-12-06T01:00:00+01:00"},
+		{"day over the clock change", berlin + "20261024T120000|DURATION:P1D", "2026-10-25T12:00:00+01:00"},
+		{"24 hours over the clock change", berlin + "20261024T120000|DURATION:PT24H", "2026-10-25T11:00:00+01:00"},
+		{"unknown zone", "DTSTART;TZID=W. Europe Standard Time:20261203T140000|DURATION:PT1H", "2026-12-03T15:00:00"},
+		{"no zone", "DTSTART:20261203T140000|DURATION:+P1DT1H1M5S", "2026-12-04T15:01:05"},
+		{"all-day", "DTSTART;VALUE=DATE:20261205|DURATION:P2D", "2026-12-07"},
+		{"all-day week", "DTSTART;VALUE=DATE:20261205|DURATION:P1W", "2026-12-12"},
+		{"all-day, hours only", "DTSTART;VALUE=DATE:20261205|DURATION:PT1H", ""},
+		{"DTEND wins", "DTSTART:20261201T090000Z|DTEND:20261201T093000Z|DURATION:PT5H", "2026-12-01T09:30:00Z"},
+		{"the alarm's own", "DTSTART:20261201T090000Z|BEGIN:VALARM|TRIGGER:-PT10M|DURATION:PT5M|END:VALARM", ""},
+		{"neither", "DTSTART:20261201T090000Z", ""},
+		{"no start", "DURATION:PT1H", ""},
+		{"negative", "DTSTART:20261201T090000Z|DURATION:-PT1H", ""},
+		{"empty", "DTSTART:20261201T090000Z|DURATION:P", ""},
+		{"garbage", "DTSTART:20261201T090000Z|DURATION:an hour", ""},
+		{"huge", "DTSTART:20261201T090000Z|DURATION:P999999W", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := parseCalendar("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" + strings.ReplaceAll(tc.lines, "|", "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+			if c == nil || c.End != tc.end {
+				t.Errorf("got %+v, want end %q", c, tc.end)
+			}
+		})
+	}
+}
+
 func TestParseEmail_PartsOmittedAndTruncated(t *testing.T) {
 	p, _, _ := parseEmail([]byte("From: a@b.c\r\nTo: d@e.f\r\nSubject: hi\r\n\r\nhello"), nil)
 	b, _ := json.Marshal(p)
