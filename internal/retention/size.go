@@ -116,8 +116,7 @@ func (c *Cleaner) oldest(ctx context.Context, share float64) (cutoff float64, ok
 		return 0, false, err
 	}
 	if n > 0 {
-		err := c.db.QueryRowContext(ctx, `SELECT CAST(timestamp AS REAL) AS ts FROM events
-			WHERE is_pinned = 0 ORDER BY ts LIMIT 1 OFFSET ?`, int(float64(n-1)*share)).Scan(&cutoff)
+		err := c.db.QueryRowContext(ctx, nthOldest, int(float64(n-1)*share)).Scan(&cutoff)
 		if err != nil && err != sql.ErrNoRows {
 			return 0, false, err
 		}
@@ -141,8 +140,7 @@ func (c *Cleaner) oldest(ctx context.Context, share float64) (cutoff float64, ok
 // deleteUntil deletes unpinned events up to and including cutoff, and the
 // pruners' rows up to the end of its second (their times have no fraction).
 func (c *Cleaner) deleteUntil(ctx context.Context, cutoff float64) (int, error) {
-	total, err := c.deleteWhile(ctx, `SELECT uuid, COALESCE(project, '') FROM events
-		WHERE is_pinned = 0 AND CAST(timestamp AS REAL) <= ? LIMIT ?`, cutoff, batch)
+	total, err := c.deleteWhile(ctx, upTo, cutoff, batch)
 	if err != nil {
 		return total, err
 	}

@@ -251,3 +251,20 @@ func TestReclaimWaitsForBackfill(t *testing.T) {
 		t.Fatalf("reclaim after the backfill: %v, auto_vacuum = %d; want 2", err, mode())
 	}
 }
+
+// A cleanup reads events by time from their index, not all unpinned ones.
+func TestQueriesUseTimeIndex(t *testing.T) {
+	_, _, db := setupSize(t, ":memory:", Policy{})
+	for query, args := range map[string][]any{
+		olderThan: {1.5, 1}, upTo: {1.5, 1}, beyondNewest: {1, 1}, nthOldest: {1},
+	} {
+		var id, parent, unused int
+		var step string
+		if err := db.QueryRow("EXPLAIN QUERY PLAN "+query, args...).Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(step, "events_idx_time") {
+			t.Errorf("%s in %s", step, query)
+		}
+	}
+}

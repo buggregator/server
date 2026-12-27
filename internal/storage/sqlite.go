@@ -187,7 +187,9 @@ func (s *SQLiteStore) FindByUUID(ctx context.Context, uuid string) (*event.Event
 	return scanEvent(row)
 }
 
-func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
+// findAllQuery builds the query of FindAll. With PinnedFirst its order is the
+// one of the events_idx_feed* indexes (migration 000058).
+func findAllQuery(opts event.FindOptions) (string, []any) {
 	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
 	conditions, args := eventConditions(opts, "", "")
 	if len(conditions) > 0 {
@@ -208,7 +210,11 @@ func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]ev
 	if opts.Offset > 0 {
 		query += fmt.Sprintf(" OFFSET %d", opts.Offset)
 	}
+	return query, args
+}
 
+func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
+	query, args := findAllQuery(opts)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

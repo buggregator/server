@@ -88,14 +88,27 @@ func (c *Cleaner) Run(ctx context.Context) {
 
 type victim struct{ uuid, project string }
 
+// The queries of a cleanup go by time and must read events_idx_time. The unary
+// + keeps them off events_idx_feed, which starts with is_pinned: nearly every
+// event is unpinned, so it would be read (and sorted) whole on every run.
+const (
+	olderThan = `SELECT uuid, COALESCE(project, '') FROM events
+		WHERE +is_pinned = 0 AND CAST(timestamp AS REAL) < ? LIMIT ?`
+	upTo = `SELECT uuid, COALESCE(project, '') FROM events
+		WHERE +is_pinned = 0 AND CAST(timestamp AS REAL) <= ? LIMIT ?`
+	beyondNewest = `SELECT uuid, COALESCE(project, '') FROM events
+		WHERE +is_pinned = 0 ORDER BY CAST(timestamp AS REAL) DESC LIMIT ? OFFSET ?`
+	nthOldest = `SELECT CAST(timestamp AS REAL) AS ts FROM events
+		WHERE +is_pinned = 0 ORDER BY ts LIMIT 1 OFFSET ?`
+)
+
 // RunOnce deletes what the policy allows to delete and returns how many rows
 // went: events, and with MaxAge or MaxBytes the pruners' rows.
 func (c *Cleaner) RunOnce(ctx context.Context) (int, error) {
 	total := 0
 	if c.policy.MaxAge > 0 {
 		cutoff := float64(c.now().Add(-c.policy.MaxAge).UnixNano()) / 1e9
-		n, err := c.deleteWhile(ctx, `SELECT uuid, COALESCE(project, '') FROM events
-			WHERE is_pinned = 0 AND CAST(timestamp AS REAL) < ? LIMIT ?`, cutoff, batch)
+		n, err := c.deleteWhile(ctx, olderThan, cutoff, batch)
 		total += n
 		if err != nil {
 			return total, err
@@ -107,8 +120,7 @@ func (c *Cleaner) RunOnce(ctx context.Context) (int, error) {
 		}
 	}
 	if c.policy.MaxEvents > 0 {
-		n, err := c.deleteWhile(ctx, `SELECT uuid, COALESCE(project, '') FROM events
-			WHERE is_pinned = 0 ORDER BY CAST(timestamp AS REAL) DESC LIMIT ? OFFSET ?`, batch, c.policy.MaxEvents)
+		n, err := c.deleteWhile(ctx, beyondNewest, batch, c.policy.MaxEvents)
 		total += n
 		if err != nil {
 			return total, err

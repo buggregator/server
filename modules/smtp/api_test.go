@@ -31,7 +31,7 @@ func setupAPITest(t *testing.T) (*http.ServeMux, *storage.SQLiteStore, *Module) 
 	t.Cleanup(func() { db.Close() })
 
 	store := storage.NewSQLiteStore(db)
-	mod := New(":1025", nil, nil)
+	mod := New(":1025", nil, db)
 
 	mux := http.NewServeMux()
 	mod.RegisterRoutes(mux, store)
@@ -254,6 +254,72 @@ func TestSMTPAPI_Messages_Filter(t *testing.T) {
 			t.Errorf("meta.total = %v, want 3", meta["total"])
 		}
 	})
+}
+
+// A filter that reads the message gives the same page, total and order as one
+// the database answers; a payload that is no message is skipped.
+func TestSMTPAPI_Messages_FilteredPage(t *testing.T) {
+	mux, store, _ := setupAPITest(t)
+	for i := range 5 {
+		storeSMTPEvent(t, store, fmt.Sprintf("m%d", i), ParsedEmail{
+			Subject: fmt.Sprintf("Order %d", i), HTML: "<p>\u00abpaid\u00bb</p>", Raw: "Subject: secret",
+		}, float64(1000+i), "default")
+	}
+	if err := store.Store(context.Background(), event.Event{UUID: "bad", Type: "smtp", Payload: json.RawMessage(`[]`), Timestamp: 1010, Project: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		"subject_regex=^Order&limit=2&offset=1":             "5: m3 m2",
+		"subject_contains=Order&order=asc&limit=2&offset=1": "5: m1 m2",
+		"body_contains=«paid»&since=1002&until=1003":        "2: m3 m2",
+		"since=1001&until=1003&limit=1":                     "3: m3",
+		"subject=Order+4&offset=7":                          "1:",
+		"body_contains=secret":                              "0:",
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/smtp/messages?"+query, nil))
+		var resp struct {
+			Data []event.Event
+			Meta struct{ Total int }
+		}
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		got := fmt.Sprintf("%d:", resp.Meta.Total)
+		for _, ev := range resp.Data {
+			got += " " + ev.UUID
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", query, got, want)
+		}
+	}
+}
+
+func TestSMTPAPI_InvalidSubjectRegex(t *testing.T) {
+	mux, _, _ := setupAPITest(t)
+	for _, path := range []string{"/api/smtp/messages", "/api/smtp/messages/wait"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path+"?timeout=1ms&subject_regex=^[invalid", nil))
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "subject_regex") {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+}
+
+// Stats read no message: only an index.
+func TestSMTPAPI_StatsPlan(t *testing.T) {
+	_, _, mod := mailStore(t, ":memory:")
+	for _, project := range []string{"", "default"} {
+		query, args := mailStatsQuery(project)
+		var id, parent, unused int
+		var step string
+		if err := mod.db.QueryRow("EXPLAIN QUERY PLAN "+query, args...).Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(step, "COVERING INDEX") {
+			t.Errorf("project %q: %s", project, step)
+		}
+	}
 }
 
 // TestSMTPAPI_Stats verifies the stats endpoint.
@@ -723,11 +789,11 @@ func TestMatchesFilter(t *testing.T) {
 
 	t.Run("subject_regex", func(t *testing.T) {
 		ev := makeEvent(ParsedEmail{Subject: "OTP: 123456"}, 1000)
-		if !matchesFilter(ev, MessageFilter{SubjectRegex: `OTP: \d+`}) {
+		if !matchesFilter(ev, MessageFilter{SubjectRegex: regexp.MustCompile(`OTP: \d+`)}) {
 			t.Error("expected regex match")
 		}
-		if matchesFilter(ev, MessageFilter{SubjectRegex: `^[invalid`}) {
-			t.Error("invalid regex should not match")
+		if matchesFilter(ev, MessageFilter{SubjectRegex: regexp.MustCompile(`^\d+`)}) {
+			t.Error("expected no regex match")
 		}
 	})
 
