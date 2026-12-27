@@ -29,6 +29,9 @@ func CheckWritable(ctx context.Context, db *sql.DB) error {
 	// Always: a cancelled BEGIN may still have taken the write lock, and the
 	// connection goes back to the pool.
 	_, rollbackErr := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	if isBusy(err) {
+		return nil // another connection is writing, so the database takes writes
+	}
 	if err != nil {
 		return readOnly(err)
 	}
@@ -41,4 +44,9 @@ func readOnly(err error) error {
 		return ErrReadOnly
 	}
 	return err
+}
+
+func isBusy(err error) bool {
+	var se *sqlite.Error
+	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
 }

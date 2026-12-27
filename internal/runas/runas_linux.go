@@ -94,6 +94,12 @@ func prepare(f Files, uid int) error {
 
 // makeDir creates a directory of the server's for uid, its parents for all.
 func makeDir(dir string, uid int) error {
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if !direct(dir) {
+		return fmt.Errorf("%s is behind a link", dir)
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}

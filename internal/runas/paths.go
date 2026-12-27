@@ -43,6 +43,26 @@ type target struct {
 // the directory is not the server's.
 var eventDir = regexp.MustCompile(`^[0-9a-fA-F-]{32,36}$`)
 
+// direct reports whether no part of path is a link. Root must not change what
+// a link leads to: uid can put links into its own folders. For a path that
+// does not exist yet the nearest existing parent counts.
+func direct(path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Lstat(abs); err == nil {
+			real, err := filepath.EvalSymlinks(abs)
+			return err == nil && real == abs
+		}
+		if abs == filepath.Dir(abs) {
+			return false
+		}
+		abs = filepath.Dir(abs)
+	}
+}
+
 // targets lists the paths the server needs, existing ones only. Links are
 // left out: what they point to is not the server's to change.
 func targets(f Files) []target {
@@ -51,6 +71,9 @@ func targets(f Files) []target {
 		info, err := os.Lstat(path)
 		if err != nil || k == own && info.Mode()&os.ModeSymlink != 0 {
 			return false
+		}
+		if (k == own || k == folder) && !direct(path) {
+			k = write // reached through a link: usable as it is, or not at all
 		}
 		out = append(out, target{k, path})
 		return true

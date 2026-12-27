@@ -47,3 +47,26 @@ func TestCheckWritable(t *testing.T) {
 		t.Fatalf("memory: %v", err)
 	}
 }
+
+// A long write is healthy with any busy_timeout of the DSN.
+func TestCheckWritableBusy(t *testing.T) {
+	db, err := OpenPooled("file:"+filepath.Join(t.TempDir(), "events.db")+"?_pragma=busy_timeout(50)", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(context.Background(), db); err != nil {
+		t.Errorf("busy: %v", err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+}

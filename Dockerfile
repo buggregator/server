@@ -60,11 +60,12 @@ FROM alpine:3.20
 # Ownership label for the official MCP Registry; must match "name" in server.json.
 LABEL io.modelcontextprotocol.server.name="io.github.buggregator/server"
 # /root is opened for passing through only: the proxy CA of an in-memory server
-# lives in /root/.config, where earlier images kept it.
+# lives in /root/.config, where earlier images kept it. /data stays root's, open
+# to the group: with --cap-drop ALL root cannot write to a folder of others.
 RUN apk add --no-cache ca-certificates \
     && addgroup -S -g 10001 buggregator \
     && adduser -S -D -u 10001 -G buggregator -h /home/buggregator buggregator \
-    && install -d -o buggregator -g buggregator /data \
+    && install -d -o root -g buggregator -m 1775 /data \
     && chmod 711 /root
 COPY --from=go-builder /build/buggregator /usr/local/bin/buggregator
 

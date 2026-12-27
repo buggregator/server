@@ -144,3 +144,31 @@ func TestPrepareRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareChangesNothingBehindALink(t *testing.T) {
+	needRoot(t)
+	root := tree(t, "victim/b.db", "data/")
+	if err := os.Symlink(root+"/victim", root+"/data/db"); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]Files{
+		"database":    {DB: root + "/data/db/b.db"},
+		"attachments": {Attachments: root + "/data/db/files"},
+	} {
+		if err := prepare(f, testUID); err == nil {
+			t.Errorf("%s: no error, the server must stay root", name)
+		}
+	}
+	for _, p := range []string{"/victim", "/victim/b.db"} {
+		info, err := os.Stat(root + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uid, gid := owner(t, root+p); uid != 0 || gid != 0 || info.Mode()&os.ModeSticky != 0 {
+			t.Errorf("%s changed: %d:%d %v", p, uid, gid, info.Mode())
+		}
+	}
+	if _, err := os.Stat(root + "/victim/files"); err == nil {
+		t.Error("a directory was made behind the link")
+	}
+}
