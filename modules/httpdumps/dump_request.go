@@ -178,9 +178,26 @@ func dumpURL(p *dumpPayload) string {
 	return u.String()
 }
 
-// clientHeaders is the captured headers without Buggregator's own.
-func (d *dumpRequest) clientHeaders() http.Header {
+// exportHeaders is the captured headers for a copy of the request. A request
+// sent to Buggregator itself keeps the ones that name its type and project:
+// without them the copy is not stored, or lands in another project. A copy for
+// a real API carries none of Buggregator's.
+func (d *dumpRequest) exportHeaders() http.Header {
+	if !d.Direct {
+		return withoutOwnHeaders(d.Headers)
+	}
 	h := d.Headers.Clone()
+	for k := range h {
+		if strings.HasPrefix(k, "X-Buggregator-Detected-") {
+			h.Del(k) // the pipeline's, in dumps stored before 2.24
+		}
+	}
+	return h
+}
+
+// withoutOwnHeaders is h without the headers meant for Buggregator.
+func withoutOwnHeaders(h http.Header) http.Header {
+	h = h.Clone()
 	for k := range h {
 		if strings.HasPrefix(k, "X-Buggregator-") {
 			h.Del(k)
@@ -192,12 +209,10 @@ func (d *dumpRequest) clientHeaders() http.Header {
 	return h
 }
 
-// sendHeaders is what a client would set to repeat the request: without the
-// hop-by-hop headers, the ones the client works out itself (Host,
-// Content-Length) and Buggregator's own. Content-Encoding goes too: the
-// stored body is decoded.
-func (d *dumpRequest) sendHeaders() http.Header {
-	h := d.clientHeaders()
+// sendable drops from h, in place, what a client does not set itself to repeat
+// a request: the hop-by-hop headers and the ones it works out (Host,
+// Content-Length). Content-Encoding goes too: the stored body is decoded.
+func sendable(h http.Header) http.Header {
 	proxy.RemoveHopHeaders(h)
 	h.Del("Host")
 	h.Del("Content-Length")

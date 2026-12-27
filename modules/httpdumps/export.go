@@ -118,7 +118,7 @@ func curlCommand(d *dumpRequest) string {
 	}
 	b.WriteString(" " + shellQuote(d.URL))
 
-	h := d.sendHeaders()
+	h := sendable(d.exportHeaders())
 	if h.Get("Accept-Encoding") != "" {
 		h.Del("Accept-Encoding")
 		b.WriteString(" \\\n  --compressed")
@@ -161,7 +161,7 @@ func httpFileRequest(d *dumpRequest) string {
 		fmt.Fprintf(&b, "# The body is not included: %s\n", oneLine(lost))
 	}
 	var headers strings.Builder
-	for _, kv := range headerPairs(d.sendHeaders()) {
+	for _, kv := range headerPairs(sendable(d.exportHeaders())) {
 		if strings.HasPrefix(kv[0], "#") || strings.Contains(kv[1], "{{") {
 			fmt.Fprintf(&b, "# The header %s is not included: .http files read it as a comment or a variable\n", oneLine(kv[0]))
 			continue
@@ -261,7 +261,7 @@ func harEntryOf(d *dumpRequest) harEntry {
 	req := harRequest{
 		Method: d.Method, URL: d.URL, HTTPVersion: "HTTP/1.1",
 		Cookies: harCookies((&http.Request{Header: d.Headers}).Cookies()),
-		Headers: harHeaders(d.clientHeaders()), QueryString: []harNameValue{},
+		Headers: harHeaders(d.exportHeaders()), QueryString: []harNameValue{},
 		HeadersSize: -1, BodySize: len(d.Body),
 	}
 	if u, err := url.Parse(d.URL); err == nil {
