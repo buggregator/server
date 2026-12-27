@@ -5404,8 +5404,8 @@ paths:
       - SMTP
       operationId: smtpListMessages
       summary: List SMTP messages matching a filter
-      description: All filters are optional and combined with AND. Filtering happens in memory; meta.total is the count after
-        filtering, before offset and limit.
+      description: All filters are optional and combined with AND. meta.total is the count after filtering, before
+        offset and limit.
       security:
       - authToken: []
       parameters:
@@ -5442,7 +5442,7 @@ paths:
       - name: subject_regex
         in: query
         required: false
-        description: Subject matches this Go regular expression. An invalid regex matches nothing.
+        description: Subject matches this Go regular expression. An invalid one is a 400.
         schema:
           type: string
       - name: body_contains
@@ -5502,6 +5502,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SmtpMessageList'
+        '400':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
         '401':
@@ -5576,7 +5578,7 @@ paths:
       - name: subject_regex
         in: query
         required: false
-        description: Subject matches this Go regular expression. An invalid regex matches nothing.
+        description: Subject matches this Go regular expression. An invalid one is a 400.
         schema:
           type: string
       - name: body_contains
@@ -5621,6 +5623,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SmtpEvent'
+        '400':
+          $ref: '#/components/responses/Error'
         '408':
           $ref: '#/components/responses/Error'
         '500':

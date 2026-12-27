@@ -2,10 +2,14 @@ package smtp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +25,7 @@ type MessageFilter struct {
 	Cc              string
 	Subject         string
 	SubjectContains string
-	SubjectRegex    string
+	SubjectRegex    *regexp.Regexp // nil: any subject
 	BodyContains    string
 	Project         string
 	Since           float64 // unix timestamp (seconds)
@@ -42,11 +46,11 @@ type Link struct {
 func registerSMTPAPI(mux *http.ServeMux, store event.Store, mod *Module, protect func(http.Handler) http.Handler) {
 	route := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, protect(h)) }
 	route("GET /api/smtp/cursor", handleCursor())
-	route("GET /api/smtp/stats", handleStats(store))
+	route("GET /api/smtp/stats", handleStats(mod.db))
 	route("DELETE /api/smtp/messages", handleDeleteMessages(store))
 	// /wait must be registered before the plain /messages pattern.
 	route("GET /api/smtp/messages/wait", handleMessagesWait(store, mod))
-	route("GET /api/smtp/messages", handleMessages(store))
+	route("GET /api/smtp/messages", handleMessages(store, mod))
 	route("GET /api/smtp/message/{uuid}/raw", handleRaw(store))
 	route("GET /api/smtp/message/{uuid}/links", handleLinks(store))
 	route("GET /api/smtp/message/{uuid}/codes", handleCodes(store))
@@ -69,44 +73,43 @@ func handleCursor() http.HandlerFunc {
 }
 
 // handleMessages returns SMTP messages matching the given filter.
-func handleMessages(store event.Store) http.HandlerFunc {
+func handleMessages(store event.Store, mod *Module) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		f := parseFilter(r)
+		f, err := parseFilter(r)
+		if err != nil {
+			smtpError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 
-		events, err := store.FindAll(r.Context(), event.FindOptions{Type: "smtp", Project: f.Project})
+		uuids, err := mod.findMails(r.Context(), f, 0)
 		if err != nil {
 			smtpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		filtered := applyFilter(events, f)
-
 		if f.Order == "asc" {
-			// Store returns desc; reverse for asc.
-			for i, j := 0, len(filtered)-1; i < j; i, j = i+1, j-1 {
-				filtered[i], filtered[j] = filtered[j], filtered[i]
-			}
+			slices.Reverse(uuids)
 		}
+		total := len(uuids)
 
-		total := len(filtered)
-
-		// Apply offset/limit after sorting.
-		if f.Offset > 0 {
-			if f.Offset >= len(filtered) {
-				filtered = nil
-			} else {
-				filtered = filtered[f.Offset:]
+		// Only the messages of the page are loaded whole.
+		uuids = uuids[min(f.Offset, total):]
+		if f.Limit > 0 && len(uuids) > f.Limit {
+			uuids = uuids[:f.Limit]
+		}
+		page := make([]event.Event, 0, len(uuids))
+		for _, uuid := range uuids {
+			ev, err := store.FindByUUID(r.Context(), uuid)
+			if err != nil {
+				smtpError(w, err.Error(), http.StatusInternalServerError)
+				return
 			}
-		}
-		if f.Limit > 0 && len(filtered) > f.Limit {
-			filtered = filtered[:f.Limit]
-		}
-		if filtered == nil {
-			filtered = []event.Event{}
+			if ev != nil { // nil: deleted meanwhile
+				page = append(page, *ev)
+			}
 		}
 
 		smtpJSON(w, map[string]any{
-			"data": filtered,
+			"data": page,
 			"meta": map[string]any{
 				"total":  total,
 				"limit":  f.Limit,
@@ -116,12 +119,87 @@ func handleMessages(store event.Store) http.HandlerFunc {
 	}
 }
 
+// findMails returns the uuids of the stored messages that match f, newest
+// first, at most limit (0: all). Project and time are matched by the
+// database. The rest is in the payload: it is read one message at a time, as
+// the source of a mail with attachments takes megabytes.
+func (m *Module) findMails(ctx context.Context, f MessageFilter, limit int) ([]string, error) {
+	query, args := `SELECT uuid FROM events WHERE type = 'smtp'`, []any{}
+	if f.Project != "" {
+		query += ` AND project = ?`
+		args = append(args, f.Project)
+	}
+	if f.Since > 0 {
+		query += ` AND CAST(timestamp AS REAL) >= ?`
+		args = append(args, f.Since)
+	}
+	if f.Until > 0 {
+		query += ` AND CAST(timestamp AS REAL) <= ?`
+		args = append(args, f.Until)
+	}
+	uuids, err := m.mailUUIDs(ctx, query+` ORDER BY timestamp DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	if !f.readsPayload() {
+		if limit > 0 && len(uuids) > limit {
+			uuids = uuids[:limit]
+		}
+		return uuids, nil
+	}
+
+	stmt, err := m.db.PrepareContext(ctx, `SELECT payload FROM events WHERE uuid = ?`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	var found []string
+	for _, uuid := range uuids {
+		var payload []byte
+		err := stmt.QueryRowContext(ctx, uuid).Scan(&payload)
+		if errors.Is(err, sql.ErrNoRows) { // deleted meanwhile
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !matchesPayload(payload, f) {
+			continue
+		}
+		if found = append(found, uuid); len(found) == limit {
+			break
+		}
+	}
+	return found, nil
+}
+
+func (m *Module) mailUUIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := m.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var uuids []string
+	for rows.Next() {
+		var uuid string
+		if err := rows.Scan(&uuid); err != nil {
+			return nil, err
+		}
+		uuids = append(uuids, uuid)
+	}
+	return uuids, rows.Err()
+}
+
 // handleMessagesWait long-polls for a matching SMTP message.
 // It holds the connection until a match arrives or the timeout expires.
 // Returns 200 with the first matching event, or 408 on timeout.
 func handleMessagesWait(store event.Store, mod *Module) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		f := parseFilter(r)
+		f, err := parseFilter(r)
+		if err != nil {
+			smtpError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 
 		// Parse timeout (default 30 s, max 60 s).
 		timeout := 30 * time.Second
@@ -154,12 +232,14 @@ func (m *Module) waitMessage(ctx context.Context, store event.Store, f MessageFi
 	ch, unsub := m.subscribe(f)
 	defer unsub()
 
-	events, err := store.FindAll(ctx, event.FindOptions{Type: "smtp", Project: f.Project, From: f.Since})
+	uuids, err := m.findMails(ctx, f, 1)
 	if err != nil {
 		return nil, err
 	}
-	if matched := applyFilter(events, f); len(matched) > 0 {
-		return &matched[0], nil
+	if len(uuids) > 0 {
+		if ev, err := store.FindByUUID(ctx, uuids[0]); ev != nil || err != nil {
+			return ev, err
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -186,27 +266,36 @@ func handleDeleteMessages(store event.Store) http.HandlerFunc {
 }
 
 // handleStats returns count and last_received_at for SMTP messages.
-func handleStats(store event.Store) http.HandlerFunc {
+func handleStats(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		project := r.URL.Query().Get("project")
-		events, err := store.FindAll(r.Context(), event.FindOptions{Type: "smtp", Project: project})
-		if err != nil {
+		query, args := mailStatsQuery(r.URL.Query().Get("project"))
+		var count int
+		var last sql.NullFloat64
+		if err := db.QueryRowContext(r.Context(), query, args...).Scan(&count, &last); err != nil {
 			smtpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 
 		var lastReceivedAt *string
-		if len(events) > 0 {
-			// Events are ordered desc by timestamp; the first is the most recent.
-			t := time.Unix(0, int64(events[0].Timestamp*1e9)).UTC().Format(time.RFC3339)
+		if last.Valid {
+			t := time.Unix(0, int64(last.Float64*1e9)).UTC().Format(time.RFC3339)
 			lastReceivedAt = &t
 		}
 
 		smtpJSON(w, map[string]any{
-			"count":            len(events),
+			"count":            count,
 			"last_received_at": lastReceivedAt,
 		})
 	}
+}
+
+// mailStatsQuery counts from an index alone, without reading messages.
+func mailStatsQuery(project string) (string, []any) {
+	query := `SELECT COUNT(*), MAX(CAST(timestamp AS REAL)) FROM events WHERE type = 'smtp'`
+	if project == "" {
+		return query, nil
+	}
+	return query + ` AND project = ?`, []any{project}
 }
 
 // handleRaw returns the original RFC 822 source of an SMTP message.
@@ -315,8 +404,9 @@ func extractCodes(email *ParsedEmail, re *regexp.Regexp) []string {
 	return codes
 }
 
-// parseFilter extracts MessageFilter fields from query parameters.
-func parseFilter(r *http.Request) MessageFilter {
+// parseFilter extracts MessageFilter fields from query parameters. A
+// subject_regex that does not compile is an error.
+func parseFilter(r *http.Request) (MessageFilter, error) {
 	q := r.URL.Query()
 	f := MessageFilter{
 		To:              q.Get("to"),
@@ -324,10 +414,16 @@ func parseFilter(r *http.Request) MessageFilter {
 		Cc:              q.Get("cc"),
 		Subject:         q.Get("subject"),
 		SubjectContains: q.Get("subject_contains"),
-		SubjectRegex:    q.Get("subject_regex"),
 		BodyContains:    q.Get("body_contains"),
 		Project:         q.Get("project"),
 		Order:           q.Get("order"),
+	}
+	if v := q.Get("subject_regex"); v != "" {
+		re, err := regexp.Compile(v)
+		if err != nil {
+			return f, fmt.Errorf("invalid subject_regex: %w", err)
+		}
+		f.SubjectRegex = re
 	}
 	if f.Order == "" {
 		f.Order = "desc"
@@ -348,7 +444,7 @@ func parseFilter(r *http.Request) MessageFilter {
 			f.Offset = n
 		}
 	}
-	return f
+	return f, nil
 }
 
 // unixFloat converts a time.Time to a float64 unix timestamp with microsecond
@@ -376,17 +472,6 @@ func parseTimestamp(s string) float64 {
 	return 0
 }
 
-// applyFilter filters a slice of events in-memory.
-func applyFilter(events []event.Event, f MessageFilter) []event.Event {
-	var result []event.Event
-	for _, ev := range events {
-		if matchesFilter(ev, f) {
-			result = append(result, ev)
-		}
-	}
-	return result
-}
-
 // matchesFilter returns true if ev satisfies all criteria in f.
 func matchesFilter(ev event.Event, f MessageFilter) bool {
 	// Stored mail is already filtered by project in the query; new mail for
@@ -401,39 +486,56 @@ func matchesFilter(ev event.Event, f MessageFilter) bool {
 		return false
 	}
 
-	var email ParsedEmail
-	if err := json.Unmarshal(ev.Payload, &email); err != nil {
+	return !f.readsPayload() || matchesPayload(ev.Payload, f)
+}
+
+// readsPayload tells whether f looks into the message itself.
+func (f MessageFilter) readsPayload() bool {
+	return f.To != "" || f.From != "" || f.Cc != "" || f.Subject != "" ||
+		f.SubjectContains != "" || f.SubjectRegex != nil || f.BodyContains != ""
+}
+
+// matchesPayload checks the criteria of f that look into the message. It
+// decodes only the fields they need, never the raw source.
+func matchesPayload(payload []byte, f MessageFilter) bool {
+	fields, err := payloadFields(payload)
+	if err != nil {
 		return false
+	}
+	text := func(key string) (s string) {
+		_ = json.Unmarshal(fields[key], &s)
+		return s
+	}
+	hasAddress := func(key, query string) bool {
+		var addrs []EmailAddress
+		_ = json.Unmarshal(fields[key], &addrs)
+		return matchAddresses(addrs, query)
 	}
 
-	if f.To != "" && !matchAddresses(email.To, f.To) {
+	if f.To != "" && !hasAddress("to", f.To) {
 		return false
 	}
-	if f.From != "" && !matchAddresses(email.From, f.From) {
+	if f.From != "" && !hasAddress("from", f.From) {
 		return false
 	}
-	if f.Cc != "" && !matchAddresses(email.Cc, f.Cc) {
+	if f.Cc != "" && !hasAddress("cc", f.Cc) {
 		return false
 	}
-	if f.Subject != "" && email.Subject != f.Subject {
-		return false
-	}
-	if f.SubjectContains != "" && !strings.Contains(email.Subject, f.SubjectContains) {
-		return false
-	}
-	if f.SubjectRegex != "" {
-		re, err := regexp.Compile(f.SubjectRegex)
-		if err != nil || !re.MatchString(email.Subject) {
+	if f.Subject != "" || f.SubjectContains != "" || f.SubjectRegex != nil {
+		subject := text("subject")
+		if f.Subject != "" && subject != f.Subject {
+			return false
+		}
+		if !strings.Contains(subject, f.SubjectContains) {
+			return false
+		}
+		if f.SubjectRegex != nil && !f.SubjectRegex.MatchString(subject) {
 			return false
 		}
 	}
-	if f.BodyContains != "" &&
-		!strings.Contains(email.Text, f.BodyContains) &&
-		!strings.Contains(email.HTML, f.BodyContains) {
-		return false
-	}
-
-	return true
+	return f.BodyContains == "" ||
+		strings.Contains(text("text"), f.BodyContains) ||
+		strings.Contains(text("html"), f.BodyContains)
 }
 
 func matchAddresses(addrs []EmailAddress, query string) bool {
