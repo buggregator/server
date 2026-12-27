@@ -38,7 +38,7 @@ var (
 // documented are the paths of the HTTP API; other literal routes in the source
 // (an SDK's request in a log message, demo seed data) are not routes.
 func documented(path string) bool {
-	for _, p := range []string{"/api/", "/auth/", "/metrics", "/connection/websocket", "/ws"} {
+	for _, p := range []string{"/api/", "/auth/", "/metrics", "/healthz", "/connection/websocket", "/ws"} {
 		if path == strings.TrimSuffix(p, "/") || strings.HasPrefix(path, p) {
 			return true
 		}

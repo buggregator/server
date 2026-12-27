@@ -59,9 +59,24 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=${VERSION}" -o buggre
 FROM alpine:3.20
 # Ownership label for the official MCP Registry; must match "name" in server.json.
 LABEL io.modelcontextprotocol.server.name="io.github.buggregator/server"
-RUN apk add --no-cache ca-certificates
+# /root is opened for passing through only: the proxy CA of an in-memory server
+# lives in /root/.config, where earlier images kept it. /data stays root's, open
+# to the group: with --cap-drop ALL root cannot write to a folder of others.
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S -g 10001 buggregator \
+    && adduser -S -D -u 10001 -G buggregator -h /home/buggregator buggregator \
+    && install -d -o root -g buggregator -m 775 /data \
+    && chmod 711 /root
 COPY --from=go-builder /build/buggregator /usr/local/bin/buggregator
 
+# The container starts as root, gives this user access to its data (volumes of
+# earlier images belong to root) and serves as this user: internal/runas. With
+# --user 10001 or runAsNonRoot it never is root.
+ENV BUGGREGATOR_USER=10001
+
 EXPOSE 8000 1025 8080 9912 9913 4317 4318
+
+HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --start-interval=2s --retries=3 \
+    CMD ["buggregator", "healthcheck"]
 
 ENTRYPOINT ["buggregator"]

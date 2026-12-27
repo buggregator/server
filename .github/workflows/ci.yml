@@ -44,6 +44,12 @@ jobs:
       - name: Test
         run: go test -race -short -count=1 ./...
 
+      # Changing the user needs root: these tests skip themselves above.
+      - name: Test the user change as root
+        run: |
+          go test -c -o /tmp/runas.test ./internal/runas
+          sudo /tmp/runas.test -test.v
+
   sdk:
     runs-on: ubuntu-latest
     steps:
