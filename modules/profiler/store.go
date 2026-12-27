@@ -2,6 +2,7 @@ package profiler
 
 import (
 	"database/sql"
+	"sort"
 
 	"github.com/buggregator/server/v2/internal/event"
 )
@@ -29,8 +30,20 @@ func storeProfile(db *sql.DB, uuid, name string, peaks Metrics, edges map[string
 	}
 	defer stmt.Close()
 
-	order := 0
-	for _, edge := range edges {
+	// Edges come as a map: their ids (e1, e2…) hold the order.
+	ids := make([]string, 0, len(edges))
+	for id := range edges {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if len(ids[i]) != len(ids[j]) {
+			return len(ids[i]) < len(ids[j])
+		}
+		return ids[i] < ids[j]
+	})
+
+	for order, id := range ids {
+		edge := edges[id]
 		edgeUUID := event.GenerateUUID()
 		_, err = stmt.Exec(
 			edgeUUID, uuid, order,
@@ -42,7 +55,6 @@ func storeProfile(db *sql.DB, uuid, name string, peaks Metrics, edges map[string
 		if err != nil {
 			return err
 		}
-		order++
 	}
 
 	return tx.Commit()

@@ -38,6 +38,13 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		return nil, err
 	}
 
+	// Optional fields of other senders, kept when present (frontend#421):
+	// Trap sends type, filename, metrics and count_type; a sampled profile
+	// sends source, sampled, samples and period_ns.
+	var extra map[string]json.RawMessage
+	_ = json.Unmarshal(body, &extra)
+	incoming.Sampled = string(extra["sampled"]) == "true"
+
 	// Process the profile (compute diffs, percentages, edges).
 	peaks, edges := Process(&incoming)
 
@@ -56,15 +63,9 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		"edges":        edges,
 		"total_edges":  len(edges),
 	}
-	// Optional fields of other senders, kept when present (frontend#421):
-	// Trap sends type, filename, metrics and count_type; a sampled profile
-	// sends source, sampled, samples and period_ns.
-	var extra map[string]json.RawMessage
-	if json.Unmarshal(body, &extra) == nil {
-		for _, k := range passThroughKeys {
-			if v, ok := extra[k]; ok && string(v) != "null" {
-				payload[k] = v
-			}
+	for _, k := range passThroughKeys {
+		if v, ok := extra[k]; ok && string(v) != "null" {
+			payload[k] = v
 		}
 	}
 	b, _ := json.Marshal(payload)

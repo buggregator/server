@@ -183,7 +183,7 @@ func profileEvent(payload []byte, project string) *event.Incoming {
 	if edges == nil {
 		return nil
 	}
-	peaks, processed := profiler.Process(&profiler.IncomingProfile{Profile: edges})
+	peaks, processed := profiler.Process(&profiler.IncomingProfile{Profile: edges, Sampled: true})
 
 	var date int64
 	if t, err := time.Parse(time.RFC3339Nano, p.Timestamp); err == nil {
