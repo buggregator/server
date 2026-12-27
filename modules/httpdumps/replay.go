@@ -102,7 +102,7 @@ func replayRequest(ctx context.Context, d *dumpRequest, in ReplayInput) (*http.R
 	if body == "" {
 		req.Body = http.NoBody
 	}
-	req.Header = d.sendHeaders()
+	req.Header = sendable(withoutOwnHeaders(d.Headers))
 	for k, v := range in.Headers {
 		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, " :\r\n") {
 			return nil, "", ReplayError{"headers": fmt.Sprintf("invalid header name %q", k)}

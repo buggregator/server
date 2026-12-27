@@ -94,7 +94,7 @@ func listHTTP(ctx context.Context, db *sql.DB, in httpListInput) ([]map[string]a
 		where("instr(lower(json_extract(payload, '$.host')), ?) > 0", strings.ToLower(in.Host))
 	}
 	if in.PathContains != "" {
-		// Dumps keep the path without its leading slash.
+		// Dumps stored before 2.24 have no leading slash in the path.
 		where("instr('/' || ltrim(lower(json_extract(payload, '$.request.uri')), '/'), ?) > 0", strings.ToLower(in.PathContains))
 	}
 	if in.Status > 0 {

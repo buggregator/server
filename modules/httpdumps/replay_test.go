@@ -313,16 +313,19 @@ func TestExport_HAR(t *testing.T) {
 	}
 }
 
-// A request captured by Buggregator itself keeps its path, and no export
-// carries the headers that only tell Buggregator what to do with it.
-func TestExport_DirectDumpHasNoBuggregatorHeaders(t *testing.T) {
+// An export of a request sent to Buggregator itself can be sent again: it keeps
+// the path and what names the type and the project, not the pipeline's headers.
+func TestExport_DirectDumpKeepsTypeAndProject(t *testing.T) {
 	env := newMockEnv(t, nil)
 	r := httptest.NewRequest("POST", "/webhooks/payments", strings.NewReader(`{"a":1}`))
 	r.Host = "localhost:8000"
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Buggregator-Event", "http-dump")
+	r.Header.Set("X-Buggregator-Project", "shop")
 	r.Header.Set("X-Buggregator-Detected-Type", "http-dump")
 	r.Header.Set("X-Buggregator-Detected-Project", "shop")
+	r.SetBasicAuth("http-dump", "shop")
+	auth := r.Header.Get("Authorization")
 	inc, err := (&handler{}).Handle(r)
 	if err != nil {
 		t.Fatal(err)
@@ -341,10 +344,37 @@ func TestExport_DirectDumpHasNoBuggregatorHeaders(t *testing.T) {
 	for _, id := range []string{uuid, old} {
 		for _, format := range []string{"curl", "http", "har"} {
 			got := export(t, env, format, id)
-			if strings.Contains(got, "X-Buggregator-") || !strings.Contains(got, "http://localhost:8000/webhooks/payments") ||
-				!strings.Contains(got, "Content-Type") {
+			for _, want := range []string{"http://localhost:8000/webhooks/payments", "Content-Type", "X-Buggregator-Event", "X-Buggregator-Project", auth} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s: no %s in\n%s", format, want, got)
+				}
+			}
+			if strings.Contains(got, "X-Buggregator-Detected-") {
 				t.Errorf("%s:\n%s", format, got)
 			}
+		}
+	}
+
+	// A replay goes to a real API: none of them.
+	_, sent := replay(t, env, uuid, `{"url":"`+echo(t).URL+`/x"}`)
+	for k := range sent.Headers {
+		if strings.HasPrefix(k, "X-Buggregator-") || k == "Authorization" {
+			t.Errorf("replay sent %s", k)
+		}
+	}
+}
+
+func TestExport_ProxiedDumpHasNoBuggregatorHeaders(t *testing.T) {
+	env := newMockEnv(t, nil)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.SetBasicAuth("http-dump", "shop")
+	uuid := proxied(t, env, "GET", "https://api.example.com/a", http.Header{
+		"X-Buggregator-Event": {"http-dump"}, "X-Buggregator-Project": {"shop"},
+		"Authorization": r.Header["Authorization"], "X-Mine": {"1"},
+	}, "")
+	for _, format := range []string{"curl", "http", "har"} {
+		if got := export(t, env, format, uuid); strings.Contains(got, "X-Buggregator-") || strings.Contains(got, "Authorization") || !strings.Contains(got, "X-Mine") {
+			t.Errorf("%s:\n%s", format, got)
 		}
 	}
 }
@@ -402,11 +432,11 @@ func TestExport_HTTPFileKeepsCapturedTextInert(t *testing.T) {
 	}
 }
 
-func TestSendHeaders_DropsBuggregatorsBasicAuth(t *testing.T) {
+func TestWithoutOwnHeaders_BasicAuth(t *testing.T) {
 	for user, kept := range map[string]bool{"http-dump": false, "mock": false, "alice": true} {
 		r := httptest.NewRequest("GET", "http://h/", nil)
 		r.SetBasicAuth(user, "proj")
-		if got := (&dumpRequest{Headers: r.Header}).sendHeaders().Get("Authorization") != ""; got != kept {
+		if got := withoutOwnHeaders(r.Header).Get("Authorization") != ""; got != kept {
 			t.Errorf("%s: kept = %v", user, got)
 		}
 	}
