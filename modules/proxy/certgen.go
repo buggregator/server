@@ -90,8 +90,14 @@ func generateHostCert(ca *tls.Certificate, host string) (*tls.Certificate, error
 		return nil, err
 	}
 
+	leaf, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return nil, err
+	}
+
 	return &tls.Certificate{
 		Certificate: [][]byte{certDER},
 		PrivateKey:  key,
+		Leaf:        leaf,
 	}, nil
 }

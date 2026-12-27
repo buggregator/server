@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -25,7 +24,7 @@ type proxyServer struct {
 	caStore      *caStore
 	ca           *tls.Certificate
 	rules        Interceptor // nil: every request goes upstream
-	certCache    sync.Map    // host -> *tls.Certificate
+	certCache    certCache
 	listener     net.Listener
 	// transport is shared by all proxied requests so upstream connections
 	// are reused and bounded instead of leaking one pool per request.
@@ -369,14 +368,14 @@ func (s *proxyServer) storeEvent(ctx context.Context, uuid string, req *captured
 }
 
 func (s *proxyServer) certForHost(host string) (*tls.Certificate, error) {
-	if cached, ok := s.certCache.Load(host); ok {
-		return cached.(*tls.Certificate), nil
+	if cert := s.certCache.get(host); cert != nil {
+		return cert, nil
 	}
 	cert, err := generateHostCert(s.ca, host)
 	if err != nil {
 		return nil, err
 	}
-	s.certCache.Store(host, cert)
+	s.certCache.put(host, cert)
 	return cert, nil
 }
 

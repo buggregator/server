@@ -41,6 +41,14 @@ func TestProxyTrust(t *testing.T) {
 	if _, err := os.Stat(file); err == nil {
 		t.Fatal("a file was written")
 	}
+
+	// The proxy module is off: the route is not there.
+	off := httptest.NewServer(http.NotFoundHandler())
+	defer off.Close()
+	errOut.Reset()
+	if code := proxyCommand([]string{"trust", "--url", off.URL, "--out", file}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "proxy module off") {
+		t.Fatalf("exit %d with the proxy off: %s", code, errOut.String())
+	}
 	if code := proxyCommand(nil, &out, &errOut); code != 2 {
 		t.Fatalf("exit %d without a subcommand", code)
 	}
