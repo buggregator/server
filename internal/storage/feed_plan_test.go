@@ -44,7 +44,8 @@ func TestFindAll_FeedReadsAnIndexInOrder(t *testing.T) {
 			plan = append(plan, step)
 		}
 		rows.Close()
-		if p := strings.Join(plan, "; "); !strings.Contains(p, "events_idx_feed") || strings.Contains(p, "TEMP B-TREE") {
+		if p := strings.Join(plan, "; "); !strings.Contains(p, "events_idx_feed") || strings.Contains(p, "TEMP B-TREE") ||
+			opts.From > 0 && !strings.Contains(p, "<expr>") { // the window is a range of the index
 			t.Errorf("%+v: %s", opts, p)
 		}
 	}

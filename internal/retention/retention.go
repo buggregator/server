@@ -88,18 +88,17 @@ func (c *Cleaner) Run(ctx context.Context) {
 
 type victim struct{ uuid, project string }
 
-// The queries of a cleanup go by time and must read events_idx_time. The unary
-// + keeps them off events_idx_feed, which starts with is_pinned: nearly every
-// event is unpinned, so it would be read (and sorted) whole on every run.
+// The queries of a cleanup go by time among the unpinned events: a range of
+// events_idx_feed (migration 000058).
 const (
 	olderThan = `SELECT uuid, COALESCE(project, '') FROM events
-		WHERE +is_pinned = 0 AND CAST(timestamp AS REAL) < ? LIMIT ?`
+		WHERE is_pinned = 0 AND CAST(timestamp AS REAL) < ? LIMIT ?`
 	upTo = `SELECT uuid, COALESCE(project, '') FROM events
-		WHERE +is_pinned = 0 AND CAST(timestamp AS REAL) <= ? LIMIT ?`
+		WHERE is_pinned = 0 AND CAST(timestamp AS REAL) <= ? LIMIT ?`
 	beyondNewest = `SELECT uuid, COALESCE(project, '') FROM events
-		WHERE +is_pinned = 0 ORDER BY CAST(timestamp AS REAL) DESC LIMIT ? OFFSET ?`
+		WHERE is_pinned = 0 ORDER BY CAST(timestamp AS REAL) DESC LIMIT ? OFFSET ?`
 	nthOldest = `SELECT CAST(timestamp AS REAL) AS ts FROM events
-		WHERE +is_pinned = 0 ORDER BY ts LIMIT 1 OFFSET ?`
+		WHERE is_pinned = 0 ORDER BY ts LIMIT 1 OFFSET ?`
 )
 
 // RunOnce deletes what the policy allows to delete and returns how many rows

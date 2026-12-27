@@ -252,19 +252,30 @@ func TestReclaimWaitsForBackfill(t *testing.T) {
 	}
 }
 
-// A cleanup reads events by time from their index, not all unpinned ones.
+// A cleanup reads events by time from an index, not all unpinned ones.
 func TestQueriesUseTimeIndex(t *testing.T) {
 	_, _, db := setupSize(t, ":memory:", Policy{})
 	for query, args := range map[string][]any{
 		olderThan: {1.5, 1}, upTo: {1.5, 1}, beyondNewest: {1, 1}, nthOldest: {1},
 	} {
-		var id, parent, unused int
-		var step string
-		if err := db.QueryRow("EXPLAIN QUERY PLAN "+query, args...).Scan(&id, &parent, &unused, &step); err != nil {
+		rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(step, "events_idx_time") {
-			t.Errorf("%s in %s", step, query)
+		var plan string
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			plan += step + "; "
+		}
+		rows.Close()
+		// "<expr>" is the time as a bound of the index; the other two go by its order.
+		window := strings.Contains(query, "AS REAL) <")
+		if !strings.Contains(plan, "events_idx_feed") || strings.Contains(plan, "TEMP B-TREE") || window && !strings.Contains(plan, "<expr>") {
+			t.Errorf("%s in %s", plan, query)
 		}
 	}
 }
