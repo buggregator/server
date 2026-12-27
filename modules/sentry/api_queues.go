@@ -25,6 +25,10 @@ const jobFailedSQL = `(status NOT IN ('ok', ''))`
 
 // jobsCTE ranks the attempts of each job; rn = 1 is the last attempt. where
 // filters attempts (project, queue, job class), before grouping.
+//
+// first_latency_ms is the wait of attempt 1, NULL when that attempt is not
+// stored: sentry-laravel counts every attempt's latency from the first
+// queuing, so a later one holds the earlier attempts and the pauses too.
 func jobsCTE(where string) string {
 	return `WITH a AS (
 		SELECT *, COALESCE(message_id, transaction_id) AS k FROM sentry_queue_jobs` + where + `
@@ -33,7 +37,8 @@ func jobsCTE(where string) string {
 			ROW_NUMBER() OVER (PARTITION BY k ORDER BY attempt DESC, finished_at DESC) AS rn,
 			COUNT(*) OVER (PARTITION BY k) AS attempts,
 			SUM(CASE WHEN ` + jobFailedSQL + ` THEN 1 ELSE 0 END) OVER (PARTITION BY k) AS failed_attempts,
-			MIN(started_at) OVER (PARTITION BY k) AS first_started_at
+			MIN(started_at) OVER (PARTITION BY k) AS first_started_at,
+			FIRST_VALUE(CASE WHEN attempt = 1 THEN latency_ms END) OVER (PARTITION BY k ORDER BY attempt, started_at) AS first_latency_ms
 		FROM a
 	)`
 }
@@ -54,7 +59,7 @@ func jobAttemptFilters(r *http.Request) (string, []any) {
 }
 
 const jobColumns = `k, message_id, job, queue, connection, status, attempts, failed_attempts,
-	duration_ms, latency_ms, first_started_at, finished_at, trace_id, transaction_id, project_id`
+	duration_ms, first_latency_ms, first_started_at, finished_at, trace_id, transaction_id, project_id`
 
 func scanJob(rows interface{ Scan(...any) error }) (map[string]any, error) {
 	var (
