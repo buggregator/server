@@ -187,15 +187,22 @@ func (s *SQLiteStore) FindByUUID(ctx context.Context, uuid string) (*event.Event
 	return scanEvent(row)
 }
 
-func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
+// findAllQuery builds the query of FindAll. With PinnedFirst its order is the
+// one of the events_idx_feed* indexes (migration 000058).
+func findAllQuery(opts event.FindOptions) (string, []any) {
 	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
 	conditions, args := eventConditions(opts, "", "")
+	if opts.PinnedFirst {
+		// Always true: it lets the index seek the time window among the pinned
+		// and among the rest, instead of reading every entry.
+		conditions = append(conditions, "is_pinned IN (0, 1)")
+	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
 
 	if opts.PinnedFirst {
-		query += " ORDER BY is_pinned DESC, timestamp DESC"
+		query += " ORDER BY is_pinned DESC, CAST(timestamp AS REAL) DESC"
 	} else {
 		query += " ORDER BY timestamp DESC"
 	}
@@ -208,7 +215,11 @@ func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]ev
 	if opts.Offset > 0 {
 		query += fmt.Sprintf(" OFFSET %d", opts.Offset)
 	}
+	return query, args
+}
 
+func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
+	query, args := findAllQuery(opts)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
