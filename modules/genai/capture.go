@@ -15,6 +15,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/modules/proxy"
+	"github.com/buggregator/server/v2/modules/sentry"
 )
 
 // maxCapture bounds the copy of a request and of an answer. A chat with
@@ -191,7 +192,7 @@ func (e *exchange) Done(eventUUID, proxyErr string) (maskKeys bool) {
 	reqBody, reqCut := e.req.close()
 	c := &e.call
 	c.EventUUID = eventUUID
-	c.DurationMs = end.Sub(e.start).Milliseconds()
+	c.DurationMs = sentry.RoundMS(end.Sub(e.start))
 
 	raw, _ := io.ReadAll(io.LimitReader(decoded(&chunkReader{chunks: reqBody}, e.reqHeaders), maxCapture+1))
 	body := decodeObject(raw)
@@ -274,7 +275,7 @@ func (e *exchange) readAnswer(chunks []chunk, cut bool) bool {
 	if !single {
 		complete = e.api.end(c)
 		if output {
-			ms := firstOutput.Sub(e.start).Milliseconds()
+			ms := sentry.RoundMS(firstOutput.Sub(e.start))
 			c.TTFTMs = &ms
 		}
 	}

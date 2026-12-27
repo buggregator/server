@@ -253,7 +253,7 @@ func writeRun(tx *sql.Tx, m cronMonitorRow, c cronCheckIn, now time.Time) (strin
 		}
 		dur := durationMS(c.Duration)
 		if dur == nil {
-			ms := now.Sub(parseCronTime(started)).Milliseconds()
+			ms := RoundMS(now.Sub(parseCronTime(started)))
 			dur = &ms
 		}
 		// A run the server already called timeout keeps that status.
