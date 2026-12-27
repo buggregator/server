@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -30,6 +31,10 @@ func (i item) isTransaction() bool { return i.Model == "transaction" }
 func (i item) run() string {
 	if i.isTransaction() {
 		return i.Hash
+	}
+	var hash string // SDK 2.x sends the hash itself
+	if json.Unmarshal(i.Transaction, &hash) == nil {
+		return hash
 	}
 	return event.ScalarString(event.Object(i.Transaction)["hash"])
 }
@@ -64,33 +69,31 @@ func runUUID(project, hash string) string {
 // already stored is replaced, so a part sent twice changes nothing.
 func mergePart(part json.RawMessage) func(json.RawMessage) (json.RawMessage, error) {
 	return func(stored json.RawMessage) (json.RawMessage, error) {
-		all, err := readEntries(stored)
-		if err != nil {
-			return nil, err
-		}
 		next, err := readEntries(part)
 		if err != nil {
 			return nil, err
 		}
+		// Without its transaction the event has no name and no time: that
+		// part is taken always.
+		if len(stored)+len(part) > maxMergedBytes && !slices.ContainsFunc(next, entry.isTransaction) {
+			return nil, fmt.Errorf("%w: at most %d MB", event.ErrMergeLimit, maxMergedBytes>>20)
+		}
+		all, err := readEntries(stored)
+		if err != nil {
+			return nil, err
+		}
 
-		hasTransaction := false
 		index := make(map[string]int, len(all)+len(next))
 		for n, e := range all {
 			index[e.key] = n
 		}
 		for _, e := range next {
-			hasTransaction = hasTransaction || e.isTransaction()
 			if n, ok := index[e.key]; ok {
 				all[n] = e
 				continue
 			}
 			index[e.key] = len(all)
 			all = append(all, e)
-		}
-		// Without its transaction the event has no name and no time: that
-		// part is taken always.
-		if len(stored)+len(part) > maxMergedBytes && !hasTransaction {
-			return nil, fmt.Errorf("%w: at most %d MB", event.ErrMergeLimit, maxMergedBytes>>20)
 		}
 
 		sortEntries(all)

@@ -13,6 +13,7 @@ func TestRunHash(t *testing.T) {
 	for _, tc := range []struct{ name, payload, want string }{
 		{"first part", `[{"model":"transaction","hash":"r1"},{"model":"segment","hash":"s1","transaction":{"hash":"r1"}}]`, "r1"},
 		{"later part", `[{"model":"segment","hash":"s1","transaction":{"hash":"r1"}},{"model":"error","transaction":{"hash":"r1"}}]`, "r1"},
+		{"SDK 2.x names the run by the hash itself", `[{"model":"segment","transaction":"r1"},{"model":"error","transaction":"r1"}]`, "r1"},
 		{"two runs", `[{"model":"transaction","hash":"r1"},{"model":"transaction","hash":"r2"}]`, ""},
 		{"an item without a run", `[{"model":"transaction","hash":"r1"},{"model":"segment","hash":"s1"}]`, ""},
 		{"PHP empty array", `[{"model":"segment","hash":"s1","transaction":[]}]`, ""},

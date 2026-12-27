@@ -32,6 +32,12 @@ func NewEventService(store event.Store, hub *ws.Hub, registry *module.Registry, 
 
 // HandleIncoming stores an event, broadcasts preview, and notifies modules.
 func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) error {
+	// Follow-ups wait for each other. One whose client gave up meanwhile was
+	// received in full and is not sent again: it is kept.
+	if inc.Merge != nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+
 	// Assign default project if not set.
 	if inc.Project == "" {
 		inc.Project = defaultProject
