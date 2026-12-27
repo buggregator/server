@@ -193,6 +193,8 @@ tcp:
     addr: ${MONOLOG_ADDR::9913}
   var-dumper:
     addr: ${VAR_DUMPER_ADDR::9912}
+  proxy:                         # HTTP proxy; modules.proxy: false turns it off
+    addr: ${PROXY_ADDR::8080}
 
 # OpenTelemetry: traces, logs and metrics on the standard OTLP ports, so an SDK
 # needs only the host (OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317). The
@@ -276,6 +278,7 @@ modules:
   profiler: true
   xdebug-trace: true
   genai: true         # LLM calls: prompts, tokens, cost (see genai below)
+  proxy: true         # HTTP proxy port; with CLIENT_SUPPORTED_EVENTS it is on when proxy, http-dump or genai is listed
 
 # Webhooks — send HTTP POST notifications when events are received.
 # Each webhook fires for a specific event type, or "*" for all events.

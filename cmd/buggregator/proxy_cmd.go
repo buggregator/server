@@ -60,6 +60,9 @@ func fetchProxyCA(server string) ([]byte, *x509.Certificate, error) {
 		return nil, nil, fmt.Errorf("cannot reach Buggregator (is it running? try --url): %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil, fmt.Errorf("%s has no proxy certificate: is the proxy module off (modules.proxy, CLIENT_SUPPORTED_EVENTS)?", server)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, fmt.Errorf("%s answered %s", server, resp.Status)
 	}
