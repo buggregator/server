@@ -3,6 +3,7 @@ package sentry
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 type previewMapper struct{}
@@ -137,13 +138,21 @@ func limitExceptionFrames(exc any) any {
 // the newest frame of the application with source code, up to 2 application
 // frames that led to it, and the newest frame of all, where it was thrown. A
 // library often throws from deep inside (Laravel database errors), so the
-// newest frames alone may hold no application code. Without such a frame: the
-// 3 newest.
+// newest frames alone may hold no application code. A stack without any source
+// code (sentry-go, browser JS): the newest application frame needs none. Without
+// such a frame: the 3 newest.
 func previewFrames(frames []any) []any {
 	const max = 3
 	if len(frames) <= max {
 		return frames
 	}
+
+	hasCode := func(frame any) bool {
+		f, _ := frame.(map[string]any)
+		code, _ := f["context_line"].(string)
+		return code != ""
+	}
+	needCode := slices.ContainsFunc(frames, hasCode)
 
 	last := len(frames) - 1
 	var picked []int // newest first
@@ -152,7 +161,7 @@ func previewFrames(frames []any) []any {
 		if inApp, _ := f["in_app"].(bool); !inApp {
 			continue
 		}
-		if code, _ := f["context_line"].(string); code == "" && len(picked) == 0 {
+		if needCode && len(picked) == 0 && !hasCode(f) {
 			continue
 		}
 		picked = append(picked, i)
