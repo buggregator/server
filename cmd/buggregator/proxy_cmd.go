@@ -69,7 +69,7 @@ func fetchProxyCA(server string) ([]byte, *x509.Certificate, error) {
 	}
 	block, _ := pem.Decode(raw)
 	if block == nil {
-		return nil, nil, fmt.Errorf("%s did not send a certificate: is it Buggregator 2.23 or newer?", server)
+		return nil, nil, fmt.Errorf("%s did not send a certificate: is it Buggregator 2.23 or newer, with the proxy module on?", server)
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {

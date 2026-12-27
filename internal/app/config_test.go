@@ -74,7 +74,7 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 }
 
 func TestModulesFromCSV(t *testing.T) {
-	cfg := modulesFromCSV("sentry,ray,profiler")
+	cfg := modulesFromCSV("sentry,ray,profiler", nil)
 
 	if !cfg.IsEnabled("sentry") {
 		t.Error("sentry should be enabled")
@@ -95,6 +95,56 @@ func TestModulesFromCSV(t *testing.T) {
 	}
 	if cfg.IsEnabled("monolog") {
 		t.Error("monolog should be disabled")
+	}
+}
+
+func TestModulesFromCSV_Proxy(t *testing.T) {
+	on, off := true, false
+	for _, tt := range []struct {
+		csv  string
+		file *bool
+		want bool
+	}{
+		{"sentry,ray", nil, false},
+		{"sentry,ray", &on, false},
+		{"sentry,proxy", nil, true},
+		{"sentry,http-dump", nil, true}, // a list made before the switch
+		{"sentry,genai", nil, true},
+		{"sentry,http-dump", &off, false},
+		{"http-dump,proxy", &off, true}, // named in the env: it wins
+	} {
+		if got := modulesFromCSV(tt.csv, tt.file).IsEnabled("proxy"); got != tt.want {
+			t.Errorf("%q, file %v: proxy = %v, want %v", tt.csv, tt.file != nil && *tt.file, got, tt.want)
+		}
+	}
+}
+
+func TestLoadConfig_ProxyAddr(t *testing.T) {
+	args, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
+	path := t.TempDir() + "/buggregator.yaml"
+	os.WriteFile(path, []byte("tcp: {proxy: {addr: \":1\"}}\nmodules: {proxy: false}\n"), 0o600)
+	load := func(args ...string) Config {
+		os.Args = append([]string{"buggregator", "-config", path}, args...)
+		flag.CommandLine = flag.NewFlagSet("buggregator", flag.PanicOnError)
+		return LoadConfig()
+	}
+
+	t.Setenv("CLIENT_SUPPORTED_EVENTS", "")
+	t.Setenv("PROXY_ADDR", "")
+	if cfg := load(); cfg.ProxyAddr != ":1" || cfg.Modules.IsEnabled("proxy") {
+		t.Errorf("file: addr %q, on %v", cfg.ProxyAddr, cfg.Modules.IsEnabled("proxy"))
+	}
+	t.Setenv("PROXY_ADDR", ":2")
+	if got := load().ProxyAddr; got != ":2" {
+		t.Errorf("env over file: %q", got)
+	}
+	if got := load("--proxy-addr", ":3").ProxyAddr; got != ":3" {
+		t.Errorf("flag over env: %q", got)
+	}
+	t.Setenv("CLIENT_SUPPORTED_EVENTS", "http-dump")
+	if load().Modules.IsEnabled("proxy") {
+		t.Error("proxy: false of the file is lost with CLIENT_SUPPORTED_EVENTS")
 	}
 }
 
@@ -334,10 +384,10 @@ func TestModulesConfig_XdebugTrace(t *testing.T) {
 	if !(ModulesConfig{}).IsEnabled("xdebug-trace") {
 		t.Error("xdebug-trace is off by default")
 	}
-	if modulesFromCSV("sentry").IsEnabled("xdebug-trace") {
+	if modulesFromCSV("sentry", nil).IsEnabled("xdebug-trace") {
 		t.Error("xdebug-trace on although not listed")
 	}
-	if !modulesFromCSV("sentry,xdebug-trace").IsEnabled("xdebug-trace") {
+	if !modulesFromCSV("sentry,xdebug-trace", nil).IsEnabled("xdebug-trace") {
 		t.Error("xdebug-trace off although listed")
 	}
 }
@@ -463,6 +513,8 @@ func TestConfig_ListenPorts(t *testing.T) {
 			map[string]int{"http": 8000, "proxy": 8080, "otlp_http": 4318}},
 		{"sentry off takes the OTLP ports with it", func(c *Config) { c.Modules.Sentry = &off; c.OTLP.GRPCAddr = ":4317" },
 			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080}},
+		{"proxy off", func(c *Config) { c.Modules.Proxy = &off },
+			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "otlp_http": 4318}},
 		{"no fixed port", func(c *Config) { c.Server.Addr = ":0"; c.TCP.SMTP.Addr = "bad"; c.TCP.Proxy.Addr = ":http" },
 			map[string]int{"monolog": 9913, "var_dumper": 9912, "otlp_http": 4318}},
 	}

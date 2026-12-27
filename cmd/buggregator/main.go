@@ -256,7 +256,9 @@ func run() bool {
 		slog.Info("explain: h2a enabled", "to", cfg.Explain.To)
 	}
 	// HTTP proxy — stores events as http-dump with response data.
-	registry.Register(proxyMod)
+	if enabled.IsEnabled("proxy") {
+		registry.Register(proxyMod)
+	}
 
 	// Register webhooks module if any webhooks are configured.
 	if len(cfg.Webhooks) > 0 {

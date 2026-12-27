@@ -457,6 +457,9 @@ type ModulesConfig struct {
 	// GenAI is the LLM inspector: model calls from the HTTP proxy and gen_ai
 	// spans. It is no event type of its own.
 	GenAI *bool `yaml:"genai"`
+	// Proxy is the HTTP proxy listener. Its events are http-dump, so it is no
+	// type of its own and not in EnabledTypes.
+	Proxy *bool `yaml:"proxy"`
 }
 
 // field is the setting of a module type; nil for an unknown type.
@@ -490,6 +493,8 @@ func (m *ModulesConfig) field(moduleType string) **bool {
 		return &m.XdebugTrace
 	case "genai":
 		return &m.GenAI
+	case "proxy":
+		return &m.Proxy
 	}
 	return nil
 }
@@ -546,7 +551,7 @@ func (c Config) ListenPorts() map[string]int {
 	add("monolog", c.TCP.Monolog.Addr, c.Modules.IsEnabled("monolog"))
 	// VarDumper has no Windows build: main.go never starts its listener there.
 	add("var_dumper", c.TCP.VarDumper.Addr, c.Modules.IsEnabled("var-dump") && runtime.GOOS != "windows")
-	add("proxy", c.TCP.Proxy.Addr, true)
+	add("proxy", c.TCP.Proxy.Addr, c.Modules.IsEnabled("proxy"))
 	add("otlp_grpc", c.OTLP.GRPCAddr, c.Modules.IsEnabled("sentry"))
 	add("otlp_http", c.OTLP.HTTPAddr, c.Modules.IsEnabled("sentry"))
 	add("xdebug", c.Xdebug.Addr, c.Xdebug.Enabled)
@@ -600,6 +605,7 @@ func LoadConfig() Config {
 	flag.StringVar(&cfg.TCP.SMTP.Addr, "smtp-addr", "", "SMTP listen address")
 	flag.StringVar(&cfg.TCP.Monolog.Addr, "monolog-addr", "", "Monolog TCP listen address")
 	flag.StringVar(&cfg.TCP.VarDumper.Addr, "vardumper-addr", "", "VarDumper TCP listen address")
+	flag.StringVar(&cfg.TCP.Proxy.Addr, "proxy-addr", "", "HTTP proxy listen address")
 	var uiDefaultLimit, uiMaxLimit string
 	flag.StringVar(&uiDefaultLimit, "ui-default-limit", "", "Events per list without a limit param (0 = unlimited)")
 	flag.StringVar(&uiMaxLimit, "ui-max-limit", "", "Ceiling for an explicit list limit (0 = no ceiling)")
@@ -633,7 +639,7 @@ func LoadConfig() Config {
 	cfg.TCP.SMTP.Addr = coalesce(cfg.TCP.SMTP.Addr, os.Getenv("SMTP_ADDR"), fileCfg.TCP.SMTP.Addr, ":1025")
 	cfg.TCP.Monolog.Addr = coalesce(cfg.TCP.Monolog.Addr, os.Getenv("MONOLOG_ADDR"), fileCfg.TCP.Monolog.Addr, ":9913")
 	cfg.TCP.VarDumper.Addr = coalesce(cfg.TCP.VarDumper.Addr, os.Getenv("VAR_DUMPER_ADDR"), fileCfg.TCP.VarDumper.Addr, ":9912")
-	cfg.TCP.Proxy.Addr = coalesce(os.Getenv("PROXY_ADDR"), fileCfg.TCP.Proxy.Addr, ":8080")
+	cfg.TCP.Proxy.Addr = coalesce(cfg.TCP.Proxy.Addr, os.Getenv("PROXY_ADDR"), fileCfg.TCP.Proxy.Addr, ":8080")
 
 	// Storage.
 	cfg.Storage.Mode = coalesce(os.Getenv("STORAGE_MODE"), fileCfg.Storage.Mode, "memory")
@@ -751,7 +757,7 @@ func LoadConfig() Config {
 	// Modules: merge from file config, env override.
 	cfg.Modules = fileCfg.Modules
 	if env := os.Getenv("CLIENT_SUPPORTED_EVENTS"); env != "" {
-		cfg.Modules = modulesFromCSV(env)
+		cfg.Modules = modulesFromCSV(env, fileCfg.Modules.Proxy)
 	}
 
 	// Webhooks from config file.
@@ -938,12 +944,17 @@ func envBool(name string, def bool) bool {
 }
 
 // modulesFromCSV creates ModulesConfig from a comma-separated list of enabled types.
-// Types not in the list are disabled.
-func modulesFromCSV(csv string) ModulesConfig {
+// Types not in the list are disabled. The proxy has no event type, so lists
+// made before it had a switch do not name it: it also stays on with a type it
+// feeds (http-dump, genai), unless fileProxy, the file's switch, is false.
+func modulesFromCSV(csv string, fileProxy *bool) ModulesConfig {
 	enabled := make(map[string]bool)
 	for _, t := range strings.Split(csv, ",") {
 		enabled[strings.TrimSpace(t)] = true
 	}
+
+	proxyOn := enabled["proxy"] ||
+		(enabled["http-dump"] || enabled["genai"]) && (fileProxy == nil || *fileProxy)
 
 	t, f := true, false
 	return ModulesConfig{
@@ -962,6 +973,7 @@ func modulesFromCSV(csv string) ModulesConfig {
 
 		XdebugTrace: boolPtr(enabled["xdebug-trace"], t, f),
 		GenAI:       boolPtr(enabled["genai"], t, f),
+		Proxy:       boolPtr(proxyOn, t, f),
 	}
 }
 
