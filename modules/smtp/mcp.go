@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/htmltext"
 	"github.com/buggregator/server/v2/internal/mcptool"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -112,7 +113,7 @@ func (m *Module) registerMailTools(server *sdkmcp.Server) {
 		res["cc"], res["bcc"], res["reply_to"] = email.Cc, email.Bcc, email.ReplyTo
 		text := email.Text
 		if strings.TrimSpace(text) == "" && email.HTML != "" {
-			text = strings.Join(strings.Fields(mcptool.PlainText(email.HTML, " ")), " ")
+			text = strings.Join(strings.Fields(htmltext.FromHTML(email.HTML, len(email.HTML))), " ")
 			res["text_from_html"] = true
 		}
 		put := func(key, s string) {

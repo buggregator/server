@@ -90,7 +90,7 @@ func TestHandle(t *testing.T) {
 
 func TestPreview(t *testing.T) {
 	m := &previewMapper{}
-	small, _ := json.Marshal(Payload{Title: "T", HTML: "<style>p{}</style><script>alert(1)</script><p>Hello &amp; <b>bye</b></p>", Size: 10})
+	small, _ := json.Marshal(Payload{Title: "T", HTML: "<style>p{}</style><script>alert(1)</script><p hidden>teaser</p><p>Hello &amp;<br><b>b</b>ye</p>", Size: 10})
 	out, _ := m.ToPreview(small)
 	var p map[string]any
 	json.Unmarshal(out, &p)
