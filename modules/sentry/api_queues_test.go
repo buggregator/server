@@ -169,12 +169,32 @@ func TestQueueJobs_Laravel(t *testing.T) {
 	if second.Attempt != 2 || second.Failed || len(second.Errors) != 0 || second.GapMS == nil || *second.GapMS < 0 {
 		t.Errorf("attempt 2 = %+v", second)
 	}
+	// The job's wait is its first attempt's: sentry-laravel counts the
+	// second one's from the first queuing.
+	if first.LatencyMS == nil || second.LatencyMS == nil || *second.LatencyMS <= *first.LatencyMS {
+		t.Fatalf("latencies = %v, %v, want the second larger", first.LatencyMS, second.LatencyMS)
+	}
+	for where, got := range map[string]*int{"list": a.LatencyMS, "job": job.LatencyMS} {
+		if got == nil || *got != *first.LatencyMS {
+			t.Errorf("%s: job A latency_ms = %v, want the first attempt's %d", where, got, *first.LatencyMS)
+		}
+	}
 	if job.DispatchedBy == nil || job.DispatchedBy.TransactionName != "/dispatch" || job.DispatchedBy.TraceID != job.TraceID {
 		t.Errorf("dispatched_by = %+v, want /dispatch in trace %s", job.DispatchedBy, job.TraceID)
 	}
 
 	if code := getQueueJSON(t, mux, "/api/sentry/queues/jobs/nope", &job); code != http.StatusNotFound {
 		t.Errorf("unknown job: %d, want 404", code)
+	}
+
+	// Without the first attempt its wait is unknown.
+	if _, err := db.Exec(`DELETE FROM sentry_queue_jobs WHERE message_id = ? AND attempt = 1`, queueJobA); err != nil {
+		t.Fatal(err)
+	}
+	var rest queueJobJSON
+	getQueueJSON(t, mux, "/api/sentry/queues/jobs/"+queueJobA, &rest)
+	if rest.Attempts != 1 || rest.LatencyMS != nil {
+		t.Errorf("job A without attempt 1 = %+v, want 1 attempt, no latency_ms", rest)
 	}
 }
 

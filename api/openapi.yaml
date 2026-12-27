@@ -9106,7 +9106,7 @@ components:
         latency_ms:
           type: integer
           nullable: true
-          description: Time the attempt waited in the queue (sentry-laravel sends seconds, stored as ms).
+          description: Time the job waited in the queue before its first attempt; null when that attempt is not stored or came without it.
         started_at:
           type: string
           nullable: true
@@ -9164,6 +9164,7 @@ components:
                 latency_ms:
                   type: integer
                   nullable: true
+                  description: messaging.message.receive.latency as the SDK sent it, in ms. sentry-laravel counts it from the first queuing, so on a retry it holds the earlier attempts and pauses; the pause alone is gap_ms.
                 started_at:
                   type: string
                   nullable: true
