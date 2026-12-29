@@ -30,12 +30,19 @@ func clearedChannels(t *testing.T, body string) []string {
 // clearedPushes is clearedChannels with the data of each push.
 func clearedPushes(t *testing.T, body string) (got, payloads []string) {
 	t.Helper()
+	return clearedPushesOf(t, body, http.StatusOK)
+}
+
+// clearedPushesOf is clearedPushes for a clear that answers code, on a
+// database prepared with setup.
+func clearedPushesOf(t *testing.T, body string, code int, setup ...string) (got, payloads []string) {
+	t.Helper()
 	db, err := storage.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, q := range []string{
+	for _, q := range append([]string{
 		`CREATE TABLE IF NOT EXISTS events (
 			uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
 			timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
@@ -46,7 +53,7 @@ func clearedPushes(t *testing.T, body string) (got, payloads []string) {
 			('a', 'sentry', '{}', '1767323000.000000', 'shop', 0),
 			('pinned', 'sentry', '{}', '1767323000.000000', 'shop', 1),
 			('newer', 'sentry', '{}', '1767323046.000000', 'shop', 0)`,
-	} {
+	}, setup...) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +86,7 @@ func clearedPushes(t *testing.T, body string) (got, payloads []string) {
 	req := httptest.NewRequest(http.MethodDelete, "/api/events", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
+	if w.Code != code {
 		t.Fatalf("DELETE /api/events: %d %s", w.Code, w.Body.String())
 	}
 
@@ -159,5 +166,27 @@ func TestAPI_DeleteAll_Until_Announced(t *testing.T) {
 		if _, got := clearedPushes(t, body); strings.Join(got, ",") != want {
 			t.Errorf("%s: data %v, want %s", body, got, want)
 		}
+	}
+}
+
+// A clear that fails halfway names the events that are gone: the open pages
+// kept their cards.
+func TestAPI_DeleteAll_FailsHalfway_NamesWhatIsGone(t *testing.T) {
+	channels, payloads := clearedPushesOf(t, `{"project":"shop"}`, http.StatusInternalServerError,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+			INSERT INTO events (uuid, type, payload, timestamp, project) SELECT 'old-' || i, 'ray', '{}', '1767322000.000000', 'shop' FROM n`,
+		`CREATE TRIGGER stop_here BEFORE DELETE ON events WHEN old.uuid = 'newer' BEGIN SELECT RAISE(ABORT, 'stop'); END`)
+	if strings.Join(channels, ",") != "events.project.shop" {
+		t.Fatalf("events.cleared on %v, want events.project.shop", channels)
+	}
+	var notice struct {
+		Until float64
+		UUIDs []string
+	}
+	if err := json.Unmarshal([]byte(payloads[0]), &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice.Until == 0 || len(notice.UUIDs) == 0 || len(notice.UUIDs) >= 63 || !strings.HasPrefix(notice.UUIDs[0], "old-") {
+		t.Errorf("notice %s, want a bound and the uuids of the batches done", payloads[0])
 	}
 }

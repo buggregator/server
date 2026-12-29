@@ -1,12 +1,12 @@
 package sentry
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,105 +66,12 @@ func handleClearAll(db *sql.DB) http.HandlerFunc {
 				return
 			}
 		}
-		if err := clearSentry(db, strings.TrimSpace(q.Get("project")), keepPinned, until); err != nil {
+		if err := clearSentry(context.WithoutCancel(r.Context()), db, strings.TrimSpace(q.Get("project")), keepPinned, until); err != nil {
 			apiError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		apiJSON(w, map[string]any{"status": true})
 	}
-}
-
-// clearSentry deletes the Sentry rows of one project (every project when
-// project is empty), keeping errors whose event is pinned when keepPinned is
-// set, and rows stored after until when it is given. Foreign keys are not enforced, so child rows are deleted explicitly.
-func clearSentry(db *sql.DB, project string, keepPinned bool, until event.Until) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	if project == "" && !keepPinned && until == 0 {
-		for _, t := range []string{
-			"sentry_breadcrumbs", "sentry_exceptions", "sentry_error_events",
-			"sentry_spans", "sentry_queue_jobs", "sentry_transactions", "sentry_traces",
-			"sentry_logs", "sentry_metrics", "sentry_feedback", "cron_checkins",
-		} {
-			if _, err := tx.Exec("DELETE FROM " + t); err != nil {
-				return err
-			}
-		}
-		// Monitors stay with their settings: a ping monitor's schedule was
-		// set by hand. They lose the runs, so they lose the last status too.
-		if _, err := tx.Exec(`UPDATE cron_monitors SET last_status = '', last_checkin_at = NULL`); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-
-	// where joins the project and conds into " WHERE …", or "".
-	var args []any
-	if project != "" {
-		args = []any{project}
-	}
-	where := func(conds ...string) string {
-		if project != "" {
-			conds = append([]string{"project_id = ?"}, conds...)
-		}
-		conds = slices.DeleteFunc(conds, func(c string) bool { return c == "" })
-		if len(conds) == 0 {
-			return ""
-		}
-		return " WHERE " + strings.Join(conds, " AND ")
-	}
-	errPinned, fbPinned := "", ""
-	if keepPinned {
-		errPinned = "event_id NOT IN (SELECT uuid FROM events WHERE is_pinned = 1)"
-		// Feedback on a pinned error is kept with it.
-		fbPinned = "(event_id = '' OR event_id NOT IN (SELECT uuid FROM events WHERE is_pinned = 1))"
-	}
-	errWhere := where(errPinned, errorUntil(until))
-	spanWhere := where(storedUntil(until, "start_ts"))
-	rowWhere := where(storedUntil(until, "received_at"))
-	fbWhere := where(fbPinned, storedUntil(until, "received_at"))
-	runWhere := `monitor_id IN (SELECT id FROM cron_monitors` + where() + `)`
-	if until > 0 {
-		runWhere += " AND " + storedUntil(until, "COALESCE(finished_at, started_at)")
-	}
-
-	// Traces are shared by trace_id across projects: remember the ones this
-	// clear touches, then recount or drop them once their spans are gone.
-	stmts := []string{
-		`CREATE TEMP TABLE IF NOT EXISTS sentry_clear_traces (trace_id TEXT PRIMARY KEY)`,
-		`DELETE FROM sentry_clear_traces`,
-		`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_spans` + spanWhere,
-		`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_transactions` + spanWhere,
-		`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN (SELECT id FROM sentry_error_events` + errWhere + `)`,
-		`DELETE FROM sentry_exceptions WHERE error_event_id IN (SELECT id FROM sentry_error_events` + errWhere + `)`,
-		`DELETE FROM sentry_error_events` + errWhere,
-		`DELETE FROM sentry_spans` + spanWhere,
-		`DELETE FROM sentry_transactions` + spanWhere,
-		`DELETE FROM sentry_queue_jobs WHERE transaction_id NOT IN (SELECT id FROM sentry_transactions)`,
-		`DELETE FROM sentry_logs` + rowWhere,
-		`DELETE FROM sentry_metrics` + rowWhere,
-		`DELETE FROM sentry_feedback` + fbWhere,
-		`DELETE FROM cron_checkins WHERE ` + runWhere,
-		// A monitor shows its newest run left; with none left, no status.
-		`UPDATE cron_monitors SET
-			last_status = COALESCE((SELECT status FROM cron_checkins c WHERE c.monitor_id = cron_monitors.id ORDER BY started_at DESC, id DESC LIMIT 1), ''),
-			last_checkin_at = CASE WHEN EXISTS (SELECT 1 FROM cron_checkins c WHERE c.monitor_id = cron_monitors.id) THEN last_checkin_at END` + where(),
-	}
-	stmts = append(stmts, tidyTracesStmts...)
-	for _, st := range stmts {
-		var a []any
-		if strings.Contains(st, "?") {
-			a = args
-		}
-		if _, err := tx.Exec(st, a...); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // storedUntil is the condition for rows stored at until or before; "" without

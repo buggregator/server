@@ -248,34 +248,66 @@ func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {
 	return nil
 }
 
+// DeleteAll deletes in batches (see InBatches), so new events are stored while
+// it runs. It deletes what was there when it was called: an event stored or
+// replaced by key later stays, and so does one pinned before its batch. The
+// OnDelete hooks run after each batch. On an error the uuids already removed
+// are returned with it; calling it again goes on.
 func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) ([]string, error) {
+	uuids := opts.UUIDs
+	// The unary + keeps the indexes of these columns out: a batch is found by
+	// its uuids.
 	keep := ""
 	var keepArgs []any
 	if opts.KeepPinned {
-		keep = " AND is_pinned = 0"
+		keep = " AND +is_pinned = 0"
 	}
-	// Both sides are "%.6f" texts cast by SQLite, so an event exactly at the
-	// bound compares equal.
-	const until = "CAST(timestamp AS REAL) <= CAST(? AS REAL)"
 	if opts.Until > 0 {
-		keep += " AND " + until
+		keep += " AND +" + untilCondition
 		keepArgs = append(keepArgs, opts.Until.String())
 	}
-	if len(opts.UUIDs) > 0 {
-		placeholders := make([]string, len(opts.UUIDs))
-		args := make([]any, len(opts.UUIDs))
-		for i, u := range opts.UUIDs {
-			placeholders[i] = "?"
-			args[i] = u
+	if len(uuids) == 0 {
+		var newest float64
+		var err error
+		if uuids, newest, err = s.eventsToDelete(ctx, opts); err != nil {
+			return nil, err
 		}
-		return s.deleteReturning(ctx,
-			`DELETE FROM events WHERE uuid IN (`+strings.Join(placeholders, ",")+`)`+keep, append(args, keepArgs...)...)
+		// Replace gives a stored event a new time: it is a new event then.
+		keep += " AND +CAST(timestamp AS REAL) <= ?"
+		keepArgs = append(keepArgs, newest)
+	}
+	if len(uuids) == 0 {
+		return nil, nil
 	}
 
-	query := `DELETE FROM events`
+	var deleted []string
+	err := InBatches(ctx, func(size int) (bool, error) {
+		n := min(size, len(uuids))
+		args := make([]any, 0, n+len(keepArgs))
+		for _, u := range uuids[:n] {
+			args = append(args, u)
+		}
+		gone, err := s.deleteReturning(ctx,
+			`DELETE FROM events WHERE uuid IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`+keep, append(args, keepArgs...)...)
+		if err != nil {
+			return false, err
+		}
+		deleted = append(deleted, gone...)
+		uuids = uuids[n:]
+		return len(uuids) > 0, nil
+	})
+	return deleted, err
+}
+
+// untilCondition compares "%.6f" texts cast by SQLite on both sides, so an
+// event exactly at the bound compares equal.
+const untilCondition = "CAST(timestamp AS REAL) <= CAST(? AS REAL)"
+
+// eventsToDelete lists the events opts (without UUIDs) selects now, oldest
+// first, and the time of the newest of them.
+func (s *SQLiteStore) eventsToDelete(ctx context.Context, opts event.DeleteOptions) (uuids []string, newest float64, err error) {
 	var args []any
 	var conditions []string
-
 	if opts.Type != "" {
 		conditions = append(conditions, "type = ?")
 		args = append(args, opts.Type)
@@ -288,14 +320,26 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) (
 		conditions = append(conditions, "is_pinned = 0")
 	}
 	if opts.Until > 0 {
-		conditions = append(conditions, until)
+		conditions = append(conditions, untilCondition)
 		args = append(args, opts.Until.String())
 	}
+	query := `SELECT uuid, CAST(timestamp AS REAL) FROM events`
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
-
-	return s.deleteReturning(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY CAST(timestamp AS REAL)`, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u, &newest); err != nil {
+			return nil, 0, err
+		}
+		uuids = append(uuids, u)
+	}
+	return uuids, newest, rows.Err()
 }
 
 func (s *SQLiteStore) UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error {

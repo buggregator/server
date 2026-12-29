@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/storage"
@@ -564,5 +565,134 @@ func TestSQLiteStore_DeleteAll_Until(t *testing.T) {
 				t.Errorf("left %s, want %s", got, tc.left)
 			}
 		})
+	}
+}
+
+// clearStore is a file database with a pool, as the server runs it, holding n
+// events; deleting one takes about perEvent more, on a fast machine or a slow one.
+func clearStore(t *testing.T, n int, perEvent time.Duration, busy string) (*sql.DB, *storage.SQLiteStore) {
+	t.Helper()
+	db, err := storage.OpenPooled("file:"+filepath.Join(t.TempDir(), "clear.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout("+busy+")", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	count := func(steps int) string {
+		return `SELECT COUNT(*) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ` + strconv.Itoa(steps) + `) SELECT i FROM c)`
+	}
+	started := time.Now()
+	if _, err := db.Exec(count(20000)); err != nil {
+		t.Fatal(err)
+	}
+	work := 1 + int(20000*perEvent/time.Since(started))
+	for _, q := range []string{
+		`CREATE TABLE events (uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
+			timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT)`,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ` + strconv.Itoa(n) + `)
+			INSERT INTO events (uuid, type, payload, timestamp, project) SELECT 'old-' || i, 'ray', '{}', '100.000000', 'default' FROM n`,
+		`CREATE TABLE work (n INTEGER)`,
+		`CREATE TRIGGER slow AFTER DELETE ON events BEGIN
+			INSERT INTO work ` + count(work) + `;
+		END`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db, storage.NewSQLiteStore(db)
+}
+
+func newEvent(uuid string, ts float64) event.Event {
+	ev := makeEvent(uuid, "ray", "default")
+	ev.Timestamp = ts
+	return ev
+}
+
+// A clear was one statement: an event that waited for the database longer
+// than busy_timeout was refused, and lost.
+func TestSQLiteStore_DeleteAll_StoresNewEventsMeanwhile(t *testing.T) {
+	db, store := clearStore(t, 1000, 2*time.Millisecond, "1000")
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.DeleteAll(ctx, event.DeleteOptions{})
+		done <- err
+	}()
+
+	sent := 0
+	for running := true; running; sent++ {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			running = false
+		case <-time.After(20 * time.Millisecond):
+		}
+		if err := store.Store(ctx, newEvent("new-"+strconv.Itoa(sent), 200)); err != nil {
+			t.Fatalf("event %d sent during the clear is lost: %v", sent, err)
+		}
+	}
+	var old, kept int
+	if err := db.QueryRow(`SELECT COALESCE(SUM(uuid LIKE 'old-%'), 0), COALESCE(SUM(uuid LIKE 'new-%'), 0) FROM events`).Scan(&old, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if old != 0 || kept+1 < sent {
+		t.Errorf("%d old events left, %d of %d new ones kept", old, kept, sent)
+	}
+}
+
+// What comes in, is replaced by key or pinned between two batches stays.
+func TestSQLiteStore_DeleteAll_KeepsWhatChangesMeanwhile(t *testing.T) {
+	db, store := clearStore(t, 1000, 0, "5000")
+	ctx := context.Background()
+	calls := 0
+	store.OnDelete(func([]string) {
+		if calls++; calls > 1 {
+			return
+		}
+		for _, err := range []error{
+			store.Store(ctx, newEvent("new", 200)),
+			store.Replace(ctx, "old-999", newEvent("old-999", 200)),
+			store.Pin(ctx, "old-1000"),
+		} {
+			if err != nil {
+				t.Errorf("between two batches: %v", err)
+			}
+		}
+	})
+	uuids, err := store.DeleteAll(ctx, event.DeleteOptions{KeepPinned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 || len(uuids) != 998 {
+		t.Errorf("%d batches, %d uuids returned, want several and 998", calls, len(uuids))
+	}
+	var left string
+	if err := db.QueryRow(`SELECT group_concat(uuid) FROM (SELECT uuid FROM events ORDER BY uuid)`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != "new,old-1000,old-999" {
+		t.Errorf("left %q, want the new, the replaced and the pinned event", left)
+	}
+}
+
+// A clear that breaks off has whole batches done; the next one does the rest.
+func TestSQLiteStore_DeleteAll_BreakAndRepeat(t *testing.T) {
+	db, store := clearStore(t, 1000, 0, "5000")
+	ctx, stop := context.WithCancel(context.Background())
+	hooked := 0
+	store.OnDelete(func(uuids []string) { hooked += len(uuids); stop() })
+	uuids, err := store.DeleteAll(ctx, event.DeleteOptions{})
+	left := 0
+	db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&left)
+	if err == nil || len(uuids) == 0 || len(uuids) != hooked || left != 1000-hooked {
+		t.Fatalf("err %v, %d uuids returned, %d given to the hook, %d left", err, len(uuids), hooked, left)
+	}
+	if _, err := store.DeleteAll(context.Background(), event.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&left); left != 0 || hooked != 1000 {
+		t.Errorf("%d left, %d given to the hook, want 0 and 1000", left, hooked)
 	}
 }

@@ -238,10 +238,20 @@ func TestQueueJobs_MigrationBackfill(t *testing.T) {
 	}
 }
 
+// withEvents adds the core table a clear reads the time and the pin of an
+// error's card from.
+func withEvents(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`CREATE TABLE events (uuid TEXT PRIMARY KEY, timestamp TEXT, is_pinned INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueueJobs_ClearRemovesRows(t *testing.T) {
 	_, db := queueAPI(t)
+	withEvents(t, db)
 	for _, project := range []string{"other", ""} {
-		if err := clearSentry(db, project, false, 0); err != nil {
+		if err := clearSentry(t.Context(), db, project, false, 0); err != nil {
 			t.Fatal(err)
 		}
 		var n int
@@ -256,7 +266,8 @@ func TestQueueJobs_ClearRemovesRows(t *testing.T) {
 	}
 	// A project clear drops the rows of that project's transactions.
 	_, db = queueAPI(t)
-	if err := clearSentry(db, "default", false, 0); err != nil {
+	withEvents(t, db)
+	if err := clearSentry(t.Context(), db, "default", false, 0); err != nil {
 		t.Fatal(err)
 	}
 	var n int
