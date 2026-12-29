@@ -238,8 +238,14 @@ func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]ev
 }
 
 func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {
-	_, err := s.deleteReturning(ctx, `DELETE FROM events WHERE uuid = ?`, uuid)
-	return err
+	deleted, err := s.deleteReturning(ctx, `DELETE FROM events WHERE uuid = ?`, uuid)
+	if err != nil {
+		return err
+	}
+	if len(deleted) == 0 {
+		return event.ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) ([]string, error) {

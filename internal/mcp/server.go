@@ -13,9 +13,15 @@ type ToolProvider interface {
 	RegisterMCPTools(server *sdkmcp.Server)
 }
 
+// EventDeleter deletes one event; event.ErrNotFound when there is none. The app
+// gives the event service, which also tells the open pages.
+type EventDeleter interface {
+	Delete(ctx context.Context, uuid string) error
+}
+
 // NewServer creates an MCP server with all Buggregator tools and
 // resources registered, plus the tools of the given providers.
-func NewServer(db *sql.DB, store event.Store, providers ...ToolProvider) *sdkmcp.Server {
+func NewServer(db *sql.DB, store event.Store, deleter EventDeleter, providers ...ToolProvider) *sdkmcp.Server {
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{
 		Name:    "buggregator",
 		Version: "1.0.0",
@@ -28,7 +34,7 @@ func NewServer(db *sql.DB, store event.Store, providers ...ToolProvider) *sdkmcp
 		UnsubscribeHandler: func(context.Context, *sdkmcp.UnsubscribeRequest) error { return nil },
 	})
 
-	registerEventTools(server, store)
+	registerEventTools(server, store, deleter)
 	registerProfilerTools(server, db)
 	registerSentryTools(server, store)
 	registerQueueTools(server, db)

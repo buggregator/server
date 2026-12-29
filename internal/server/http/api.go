@@ -231,17 +231,15 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 
 	// Delete single event.
 	protect("DELETE /api/event/{uuid}", func(w http.ResponseWriter, r *http.Request) {
-		uuid := r.PathValue("uuid")
-		ev, _ := store.FindByUUID(r.Context(), uuid)
-		if err := store.Delete(r.Context(), uuid); err != nil {
+		err := es.Delete(r.Context(), r.PathValue("uuid"))
+		if errors.Is(err, event.ErrNotFound) {
+			writeError(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		project := ""
-		if ev != nil {
-			project = ev.Project
-		}
-		es.BroadcastDeleted(uuid, project)
 		writeJSON(w, map[string]any{"status": true})
 	})
 
