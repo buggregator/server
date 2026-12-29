@@ -12,20 +12,27 @@ func classifySpan(span RawSpan) (peerType string, peerAddress string) {
 	attrs := span.Data
 
 	switch {
-	case strings.HasPrefix(op, "db."):
+	case opIn(op, "db"):
 		peerType = "db"
+		// OpenTelemetry sends db.name and net.peer.name, or in newer versions
+		// db.namespace and server.address. An embedded database (SQLite) has
+		// none of them: its system names it.
 		peerAddress = firstNonEmpty(
 			attrs["server.address"],
 			attrs["db.server.address"],
 			attrs["db.name"],
+			attrs["net.peer.name"],
+			attrs["db.namespace"],
+			attrs["db.system.name"],
+			attrs["db.system"],
 		)
 	case op == "http.client":
 		peerType = "http"
 		peerAddress = httpPeer(span)
-	case strings.HasPrefix(op, "cache."):
+	case opIn(op, "cache"):
 		peerType = "cache"
 		peerAddress = attrs["server.address"]
-	case strings.HasPrefix(op, "queue."):
+	case opIn(op, "queue"):
 		peerType = "queue"
 		// The name is what sentry-laravel and OpenTelemetry send.
 		peerAddress = firstNonEmpty(attrs["messaging.destination.name"], attrs["messaging.destination"])
@@ -34,6 +41,12 @@ func classifySpan(span RawSpan) (peerType string, peerAddress string) {
 	}
 
 	return
+}
+
+// opIn: the op is the category itself or one of its kinds ("db",
+// "db.sql.query"). The Sentry Python SDK and the OTLP receiver send plain "db".
+func opIn(op, category string) bool {
+	return op == category || strings.HasPrefix(op, category+".")
 }
 
 // httpPeer names the host an outgoing HTTP call went to: the URL attribute
