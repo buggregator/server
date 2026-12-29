@@ -248,3 +248,30 @@ func TestClearSentry_BreakAndRepeat(t *testing.T) {
 		}
 	}
 }
+
+// Emptying a table and writing the kept rows again is one transaction: only
+// for a clear that takes many rows and leaves little.
+func TestClearSentry_RefillsOnlyWhenLittleStays(t *testing.T) {
+	db, _ := clearTestDB(t)
+	add := func(project string, n, size int) {
+		if _, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+			INSERT INTO sentry_transactions (id, event_id, trace_id, transaction_name, project_id, payload)
+			SELECT ?1 || ?2 || i, ?1 || ?2 || i, 't', 'n', ?2, CAST(zeroblob(?3) AS TEXT) FROM n`, n, project, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what string, want bool) {
+		t.Helper()
+		c := &clearRun{ctx: t.Context(), db: db, project: "shop"}
+		if got, err := c.refills(c.where(), "sentry_spans", "sentry_transactions"); err != nil || got != want {
+			t.Errorf("%s: refills %v (%v), want %v", what, got, err, want)
+		}
+	}
+	add("shop", 5, 10)
+	add("big", 100, 10)
+	check("few go", false)
+	add("shop", clearFewRows+1, 10)
+	check("many go, little stays", true)
+	add("big", 3, clearKeepBytes/2)
+	check("many go, big rows stay", false)
+}

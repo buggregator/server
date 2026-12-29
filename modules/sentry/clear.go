@@ -15,10 +15,13 @@ import (
 // clearMu lets one clear run at a time: two would work on the same rows.
 var clearMu sync.Mutex
 
-// clearKeepMax is the most rows a table may keep for its clear to empty the
-// table and put them back; with more, the rows are deleted in batches. Errors
-// (with their breadcrumbs) and transactions, big rows, may keep a tenth.
+// A table is emptied and the rows that stay are put back when they are at most
+// clearKeepMax and, where rows are big (errors, transactions), their payloads
+// at most clearKeepBytes; else rows are deleted in batches. It is one write
+// transaction, so what is written again has a bound.
 var clearKeepMax = 50000
+
+const clearKeepBytes = 20 << 20
 
 // clearFewRows is how many rows one transaction deletes one by one.
 var clearFewRows = 2000
@@ -53,7 +56,13 @@ func clearSentry(ctx context.Context, db *sql.DB, project string, keepPinned boo
 	}
 	errTime := errorUntil(until)
 	if until == 0 {
-		errTime = fmt.Sprintf("COALESCE((SELECT CAST(timestamp AS REAL) FROM events WHERE uuid = event_id), 0) <= %f", began)
+		// An error is stored before its card: one without a card yet goes by
+		// its rowid.
+		var last int64
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid), 0) FROM sentry_error_events`).Scan(&last); err != nil {
+			return err
+		}
+		errTime = fmt.Sprintf("rowid <= %d AND COALESCE((SELECT CAST(timestamp AS REAL) FROM events WHERE uuid = event_id), 0) <= %f", last, began)
 	}
 
 	for _, step := range []func() error{
@@ -146,14 +155,36 @@ func (c *clearRun) alone(stmts ...string) error {
 	})
 }
 
-// keepsFew reports whether the rows of table that stay are few. It reads
-// without the write lock, and leaves the pages in the cache for the clear.
-func (c *clearRun) keepsFew(table, cond string) (bool, error) {
-	most := clearKeepMax
-	if table == "sentry_error_events" || table == "sentry_transactions" {
-		most /= 10
+// refills reports whether to empty tables and put back the rows that stay:
+// when those are few, and more than a few go. It reads without the write
+// lock, and leaves the pages in the cache for the clear.
+func (c *clearRun) refills(cond string, tables ...string) (bool, error) {
+	manyGo := false
+	for _, table := range tables {
+		few, err := c.atMost(clearFewRows, table, cond)
+		if err != nil {
+			return false, err
+		}
+		manyGo = manyGo || !few
 	}
-	return c.atMost(most, table, "("+cond+") IS NOT TRUE")
+	if !manyGo {
+		return false, nil
+	}
+	keep := "(" + cond + ") IS NOT TRUE"
+	for _, table := range tables {
+		if few, err := c.atMost(clearKeepMax, table, keep); err != nil || !few {
+			return false, err
+		}
+		if table != "sentry_error_events" && table != "sentry_transactions" {
+			continue
+		}
+		query := `SELECT COALESCE(SUM(octet_length(payload)), 0) FROM ` + table + ` WHERE ` + keep
+		var bytes int64
+		if err := c.db.QueryRowContext(c.ctx, query, c.args(query)...).Scan(&bytes); err != nil || bytes > clearKeepBytes {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // atMost reports whether at most n rows of table match cond.
@@ -178,11 +209,11 @@ func refill(table, keep string) []string {
 
 // rows clears a table nothing depends on.
 func (c *clearRun) rows(table, cond string) error {
-	few, err := c.keepsFew(table, cond)
+	ok, err := c.refills(cond, table)
 	if err != nil {
 		return err
 	}
-	if few {
+	if ok {
 		return c.alone(refill(table, "("+cond+") IS NOT TRUE")...)
 	}
 	return c.sweep(table, cond, func(window string) []string {
@@ -192,11 +223,11 @@ func (c *clearRun) rows(table, cond string) error {
 
 // errors clears errors with their exceptions and breadcrumbs.
 func (c *clearRun) errors(cond string) error {
-	few, err := c.keepsFew("sentry_error_events", cond)
+	ok, err := c.refills(cond, "sentry_error_events")
 	if err != nil {
 		return err
 	}
-	if few {
+	if ok {
 		// Rows of no error at all stay, as in the batches.
 		gone := `error_event_id NOT IN (SELECT id FROM sentry_error_events WHERE ` + cond + `)`
 		return c.alone(append(append(refill("sentry_breadcrumbs", gone), refill("sentry_exceptions", gone)...),
@@ -222,16 +253,12 @@ const (
 // shared by trace_id across projects: those that lost rows are recounted, or
 // dropped when nothing of them is left.
 func (c *clearRun) traces(cond string) error {
-	few := true
-	for _, table := range []string{"sentry_spans", "sentry_transactions"} {
-		ok, err := c.keepsFew(table, cond)
-		if err != nil {
-			return err
-		}
-		few = few && ok
+	ok, err := c.refills(cond, "sentry_spans", "sentry_transactions")
+	if err != nil {
+		return err
 	}
 	keep := "(" + cond + ") IS NOT TRUE"
-	if few {
+	if ok {
 		stmts := []string{
 			createClearTraces, emptyClearTraces,
 			`INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id FROM sentry_spans WHERE ` + cond,
