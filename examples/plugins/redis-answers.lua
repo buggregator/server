@@ -1,6 +1,7 @@
 -- Stands in for Redis with answers told in advance: each command is a card.
--- Point the application at port 6391. All its connections get the same answers;
--- a write is answered OK and changes nothing. For other needs run a real Redis.
+-- Point the application at port 6391. All its connections get the same answers.
+-- SET, SETEX, DEL and EXPIRE are answered and change nothing; a command that is
+-- not in the list below gets an error. For those run a real Redis.
 --   redis-cli -p 6391 GET product:7:name
 -- In Docker publish the port too: docker run -p 6391:6391 …
 -- Protocol: https://redis.io/docs/latest/develop/reference/protocol-spec/
@@ -57,8 +58,8 @@ end
 
 -- Each gets the words of the command and returns the reply.
 local commands = {
-  -- What clients send by themselves when they connect. "HELLO 3" is refused as
-  -- by an old Redis; clients then stay with version 2 of the protocol.
+  -- What clients send by themselves when they connect. "HELLO 3" is refused:
+  -- predis and phpredis then stay with version 2 of the protocol.
   HELLO = function(words)
     if words[2] and words[2] ~= "2" then return "-NOPROTO unsupported protocol version\r\n" end
     return array({ bulk("server"), bulk("redis"), bulk("version"), bulk("7.2.0"), bulk("proto"), ":2\r\n" })
@@ -129,8 +130,8 @@ return {
     elseif reply == NONE then
       label = { text = "no such key", color = "yellow" }
     end
-    local rows = {}
-    for i = 2, math.min(#words, 500) do rows[i - 1] = { i - 1, words[i] } end
+    local rows = {} -- the beginning of each word: a card has room for 512 KB
+    for i = 2, math.min(#words, 500) do rows[i - 1] = { i - 1, string.sub(words[i], 1, 500) } end
     local blocks = { { type = "code", title = "Reply", code = reply } }
     if #rows > 0 then
       table.insert(blocks, 1, { type = "table", title = "Arguments", columns = { "#", "Value" }, rows = rows })

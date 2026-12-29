@@ -698,6 +698,11 @@ func TestStandInExamples(t *testing.T) {
 		t.Errorf("redis: %+v", list)
 	}
 
+	if got := ask("SET", "page", strings.Repeat("é", 300_000)); got != "+OK\r\n" {
+		t.Errorf("a long value: %q", got)
+	}
+	s.wait(t, 12)
+
 	pdu := func(command, sequence uint32, body string) string {
 		b := binary.BigEndian.AppendUint32(nil, uint32(16+len(body)))
 		b = binary.BigEndian.AppendUint32(b, command)
@@ -714,6 +719,7 @@ func TestStandInExamples(t *testing.T) {
 		// UCS-2 with a pair of units for one sign; a zero byte after the text, then the optional fields of a part
 		sms(4, "4512345678", 0, 8, "\x04\x1f\xd8\x3d\xdc\x4d", "\x00\x02\x0c\x00\x02\x00\x07\x02\x0e\x00\x01\x02\x02\x0f\x00\x01\x01"),
 		sms(5, "4512345678", 0x40, 0, "\x05\x00\x03\x07\x02\x02rest", ""),
+		sms(9, "4512345678", 0, 0x18, "\x04\x1f", "\x02\x0e\x00\x00\x02\x0f\x00\x01\x01"), // flash, and a part of nothing
 		pdu(0x15, 6, ""), pdu(3, 7, "x\x00"), pdu(6, 8, ""))
 	var answers []string
 	for len(got) >= 16 {
@@ -724,11 +730,11 @@ func TestStandInExamples(t *testing.T) {
 		answers = append(answers, fmt.Sprintf("%x %d %d", got[4:8], got[11], got[15]))
 		got = got[n:]
 	}
-	if want := "80000009 0 1,80000004 0 2,80000004 11 3,80000004 0 4,80000004 0 5,80000015 0 6,80000000 3 7,80000006 0 8"; strings.Join(answers, ",") != want {
+	if want := "80000009 0 1,80000004 0 2,80000004 11 3,80000004 0 4,80000004 0 5,80000004 0 9,80000015 0 6,80000000 3 7,80000006 0 8"; strings.Join(answers, ",") != want {
 		t.Errorf("smpp: %v", answers)
 	}
-	list = s.wait(t, 16)[11:]
-	for i, want := range []string{"10€ @ accepted", "no refused", "П👍 accepted part 1 of 2", "rest accepted part 2 of 2"} {
+	list = s.wait(t, 18)[12:]
+	for i, want := range []string{"10€ @ accepted", "no refused", "П👍 accepted part 1 of 2", "rest accepted part 2 of 2", "П accepted"} {
 		p := list[i]
 		have := *p.Blocks[0].Text
 		for _, l := range p.Labels {
@@ -738,7 +744,7 @@ func TestStandInExamples(t *testing.T) {
 			t.Errorf("sms %d: %q, want %q", i, have, want)
 		}
 	}
-	if list[4].Title != "Unknown command 0x00000003" {
-		t.Errorf("smpp: %+v", list[4])
+	if list[5].Title != "Unknown command 0x00000003" {
+		t.Errorf("smpp: %+v", list[5])
 	}
 }

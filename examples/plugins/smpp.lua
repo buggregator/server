@@ -60,6 +60,7 @@ end
 
 local alphabets = {
   [0] = { "GSM 03.38", fromGSM }, [1] = { "ASCII", fromLatin1 }, [3] = { "Latin 1", fromLatin1 }, [8] = { "UCS-2", fromUTF16 },
+  [0x10] = { "GSM 03.38, flash", fromGSM }, [0x18] = { "UCS-2, flash", fromUTF16 },
 }
 
 -- Optional fields: a tag, a length and the value, up to the end of the message.
@@ -135,7 +136,7 @@ return {
     local id = string.format("%08x", math.random(0, 0x7FFFFFFF))
     local bad = refused[string.gsub(number, "%D", "")]
     local labels = { bad and { text = "refused", color = "red" } or { text = "accepted", color = "green" } }
-    if part then labels[2] = "part " .. part .. " of " .. parts end
+    if part and parts then labels[2] = "part " .. part .. " of " .. parts end
     return {
       title = "SMS to " .. number,
       labels = labels,
