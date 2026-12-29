@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -213,7 +214,8 @@ func TestReadyPlugins(t *testing.T) {
 		}
 		return out
 	}
-	if n := len(m.examples()); n != 7 || added() != nil {
+	files, _ := filepath.Glob("../../examples/plugins/*.lua")
+	if n := len(m.examples()); n == 0 || n != len(files) || added() != nil {
 		t.Errorf("examples = %d, added %v", n, added())
 	}
 	for _, c := range []struct {
@@ -234,7 +236,7 @@ func TestReadyPlugins(t *testing.T) {
 	if v, err := m.get("pay", ""); err != nil || v.State != "ok" {
 		t.Errorf("pay = %+v %v", v, err)
 	}
-	if code, v := api(t, m, "GET", "/api/plugin-examples", ""); code != 200 || len(v["examples"].([]any)) != 7 {
+	if code, v := api(t, m, "GET", "/api/plugin-examples", ""); code != 200 || len(v["examples"].([]any)) != len(files) {
 		t.Errorf("GET = %d %v", code, v)
 	}
 	if off := New("", httpdumps.New(nil, nil).HTTPHandler()); len(off.examples()) != 0 {

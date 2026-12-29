@@ -28,7 +28,7 @@ var ReadTools = []string{
 	"mock_rules_list", "mock_rule_get", "mock_rule_preview", "mock_requests_list", "mock_template_helpers",
 	"proxy_rules_list", "http_dump_export",
 	"smtp_rules_list",
-	"plugins_list", "plugin_get", "plugin_try",
+	"plugins_list", "plugin_get", "plugin_try", "plugin_examples",
 	"xdebug_sessions", "xdebug_location", "xdebug_stack", "xdebug_variables", "xdebug_property", "xdebug_breakpoints",
 	"genai_calls_list", "genai_call_get", "genai_chats_list", "genai_chat_get", "genai_stats",
 	"xdebug_traces", "xdebug_trace_summary", "xdebug_trace_calls", "xdebug_trace_call",
