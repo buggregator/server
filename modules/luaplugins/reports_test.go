@@ -21,6 +21,7 @@ func TestDecodeXML(t *testing.T) {
 		"\xEF\xBB\xBF<?xml version=\"1.0\"?>\n<!-- c --><a x=\"1 &lt; 2\">b<c>d</c><![CDATA[<e>]]></a>\n": `{"name":"a","attributes":{"x":"1 \u003c 2"},"text":"b\u003ce\u003e","children":[` + leaf("c", "d") + `]}`,
 		`<s:a xmlns:s="u" xmlns="v" s:b="1"/>`:                             `{"name":"a","attributes":{"b":"1"},"text":"","children":[]}`,
 		`<!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><a>&x;</a>`: "xml: XML syntax error on line 1: invalid character entity &x;",
+		`<?xml version="1.0" encoding="ISO-8859-1"?><a/>`:                  "xml: opening charset \"ISO-8859-1\": only UTF-8 is read",
 		"": "xml: no element", "a": "xml: text outside the element", "<a/><b/>": "xml: a second element after the end of the first",
 		"<a><b>":                   "xml: XML syntax error on line 1: unexpected EOF",
 		strings.Repeat("<a>", 300): "xml: nested too deep",
@@ -147,6 +148,9 @@ func TestReports(t *testing.T) {
 	}
 
 	const head = `<?xml version="1.0" encoding="UTF-8"?>`
+	const twoSuites = `<testsuites><testsuite name="/app/phpunit.xml" time="1"><testsuite name="Unit"><testcase name="a"/></testsuite><testsuite name="Feature"><testcase name="b"><failure>x</failure></testcase></testsuite></testsuite></testsuites>`
+	const twoSuitesTeamCity = "##teamcity[testSuiteStarted name='/app/phpunit.xml']\n##teamcity[testSuiteStarted name='Unit']\n##teamcity[testStarted name='a']\n##teamcity[testFinished name='a' duration='1']\n##teamcity[testSuiteFinished name='Unit']\n" +
+		"##teamcity[testSuiteStarted name='Feature']\n##teamcity[testStarted name='b']\n##teamcity[testFailed name='b' message='x']\n##teamcity[testFinished name='b' duration='1']\n##teamcity[testSuiteFinished name='Feature']\n##teamcity[testSuiteFinished name='/app/phpunit.xml']\n"
 	reports := []struct{ report, title, label string }{
 		{read("requests/phpunit.xml"), "shop: 2 of 10 tests failed", "failed"},
 		{read("requests/phpstan.xml"), "PHPStan: 4 problems in 1 file", "4 error"},
@@ -154,16 +158,23 @@ func TestReports(t *testing.T) {
 		{head + "\n<checkstyle>\n</checkstyle>\n", "PHPStan: no problems", "clean"},
 		{head + "\n<checkstyle version=\"4.0.4\">\n</checkstyle>\n", "PHP_CodeSniffer: no problems", "clean"},
 		{`{"runs":[{"tool":{"driver":{"name":"T"}},"results":[{"message":{"text":"m"}}]}]}`, "T: 1 problem in 1 file", "1 warning"},
+		{twoSuites, "1 of 2 tests failed", "failed"},
+		{`<testsuites><testsuite name="cart" time="1"><testcase name="a" time="1"/></testsuite><testsuite name="order" time="9"><testcase name="b" time="9"/></testsuite></testsuites>`, "2 tests passed", "passed"},
+		{twoSuitesTeamCity, "1 of 2 tests failed", "failed"}, // over the port only
 		{`<testsuites/>`, "no tests ran", "no tests"},
 		{read("requests/phpunit.teamcity.txt"), "shop: 2 of 10 tests failed", "failed"}, // over the port only
 	}
 	for i, c := range reports {
 		talk(t, port, c.report)
-		if p := s.wait(t, i+1)[i]; p.Title != c.title || p.Labels[0].Text != c.label {
+		p := s.wait(t, i+1)[i]
+		if p.Title != c.title || p.Labels[0].Text != c.label {
 			t.Errorf("port: %s | %+v | %s", p.Title, p.Labels, p.Error)
 		}
-		if i == len(reports)-1 {
-			break
+		if strings.HasPrefix(c.title, "2 tests") && p.Labels[2].Text != "10.00 s" {
+			t.Errorf("time = %+v", p.Labels)
+		}
+		if strings.Contains(c.report, "##teamcity") {
+			continue
 		}
 		if p := send("/reports/app", c.report); p.Title != c.title || p.Labels[0].Text != c.label || p.Labels[len(p.Labels)-1].Text != "app" {
 			t.Errorf("http: %s | %+v", p.Title, p.Labels)
@@ -188,7 +199,7 @@ func TestReadyPlugins(t *testing.T) {
 	m, _ := newTestModule(t, nil)
 	added := func() (out []string) {
 		for _, e := range m.examples() {
-			if len(e.Title) < 10 || !strings.HasPrefix(e.About, e.Title) || strings.Contains(e.Title, "--") || strings.HasSuffix(e.Title, ":") || e.Source == "" {
+			if len(e.Title) < 10 || !strings.HasPrefix(e.About, e.Title) || strings.Contains(e.Title, "--") || strings.HasSuffix(e.Title, ":") || strings.Contains(e.Title, "://") || e.Source == "" {
 				t.Errorf("example = %q %q", e.Title, e.About)
 			}
 			if e.Added {

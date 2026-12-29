@@ -195,7 +195,7 @@ func TestFailures(t *testing.T) {
 			}
 			v := m.list().Plugins[0]
 			killed := tt.want == "ran longer than" || tt.want == "128 MB"
-			if (v.State == "paused") != killed || (v.Process == "asleep") != killed || v.Failed != 1 || v.Taken != 0 || v.LastError == nil || v.LastError.Event != inc.UUID || v.LastError.Message != e["message"] {
+			if (v.State == "paused") != killed || (v.Process == "asleep") != killed || v.Failed != 1 || v.Taken != 0 || v.LastError == nil || v.LastError.Event != inc.UUID || v.LastError.Via != viaHTTP || v.LastError.Message != e["message"] {
 				t.Errorf("listed as %+v, last error %+v", v, v.LastError)
 			}
 

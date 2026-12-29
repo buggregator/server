@@ -1,4 +1,4 @@
--- Grafana alerting, contact point «webhook»:
+-- Grafana alerting, contact point «webhook»
 -- https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/webhook-notifier/
 return {
   api = 1,

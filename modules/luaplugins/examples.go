@@ -12,7 +12,7 @@ import (
 // the plugins folder; from then on it is a plugin like any other.
 type example struct {
 	Name   string `json:"name"`
-	Title  string `json:"title"` // the first line of About, without a colon at its end
+	Title  string `json:"title"` // the first line of About
 	About  string `json:"about"` // the comment at the top of the file
 	Source string `json:"source,omitempty"`
 	Added  bool   `json:"added"` // a plugin of this name is there, on or off
@@ -50,10 +50,9 @@ func readExample(name string) (example, error) {
 		if !ok {
 			break
 		}
-		about = append(about, strings.TrimSpace(text))
+		about = append(about, strings.TrimRight(strings.TrimPrefix(text, " "), " \t\n"))
 	}
 	e.About = strings.Join(about, "\n")
 	e.Title, _, _ = strings.Cut(e.About, "\n")
-	e.Title = strings.TrimSuffix(e.Title, ":")
 	return e, nil
 }

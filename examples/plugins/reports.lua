@@ -26,16 +26,23 @@ local function count(n, one, many) return n .. " " .. (n == 1 and one or many) e
 
 ---------------------------------------------------------------- tests
 
+-- The name of a run is that of its only suite; with Unit beside Feature it has
+-- none. A suite named by a file or by PHPUnit itself only holds others.
+-- suite: { name, suites = { suite, … } }
+local function runName(suite)
+  local name = suite.name or ""
+  if name ~= "" and name ~= "CLI Arguments" and not find(name, "[/\\]") then return name end
+  if #suite.suites == 1 then return runName(suite.suites[1]) end
+end
+
 -- run.tests: { name, where, time, result = "passed" | "failed" | "error" | "skipped", details }
 local function junit(root)
   local run = { tests = {} }
   local function suite(e)
-    local a = e.attributes
-    run.time = run.time or tonumber(a.time)
-    if not run.name and a.name and a.name ~= "" and a.name ~= "CLI Arguments" and not find(a.name, "[/\\]") then run.name = a.name end
+    local this = { name = e.attributes.name, time = tonumber(e.attributes.time), suites = {} }
     for _, child in ipairs(e.children) do
       if child.name == "testsuite" then
-        suite(child)
+        this.suites[#this.suites + 1] = suite(child)
       elseif child.name == "testcase" then
         local c = child.attributes
         local class = c.class or c.classname
@@ -57,15 +64,21 @@ local function junit(root)
         run.tests[#run.tests + 1] = test
       end
     end
+    if not this.time and #this.suites > 0 then
+      this.time = 0
+      for _, s in ipairs(this.suites) do this.time = this.time and s.time and this.time + s.time end
+    end
+    return this
   end
-  suite(root)
+  local top = suite(root)
+  run.name, run.time = runName(top), top.time
   return run
 end
 
 local function teamcity(bytes)
   local run, open = { tests = {} }, {}
   local special = { n = "\n", r = "\r", ["["] = "[", ["]"] = "]" }
-  local suites = 0
+  local stack = { { suites = {} } }
   for line in string.gmatch(bytes, "[^\r\n]+") do
     local kind, rest = match(line, "^%s*##teamcity%[(%a+)(.*)%]%s*$")
     if kind then
@@ -77,10 +90,10 @@ local function teamcity(bytes)
       end
       local test = open[a.name]
       if kind == "testSuiteStarted" then
-        suites = suites + 1
-        if not run.name and a.name ~= "CLI Arguments" and not find(a.name, "[/\\]") then run.name = a.name end
+        local suite, inside = { name = a.name, suites = {} }, stack[#stack].suites
+        inside[#inside + 1], stack[#stack + 1] = suite, suite
       elseif kind == "testSuiteFinished" then
-        suites = suites - 1
+        if #stack > 1 then stack[#stack] = nil end
       elseif kind == "testStarted" then
         local file, name = match(a.locationHint or "", "^php_qn://(.-)::\\?(.*)$")
         test = { name = name or a.name, where = file or "", time = 0, result = "passed" }
@@ -96,7 +109,8 @@ local function teamcity(bytes)
       end
     end
   end
-  if suites > 0 then error("the report is not whole: the run did not end") end
+  if #stack > 1 then error("the report is not whole: the run did not end") end
+  run.name = runName(stack[1])
   return run
 end
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	lua "github.com/wippyai/go-lua"
 )
@@ -30,6 +31,12 @@ var bom = []byte("\xEF\xBB\xBF")
 // the five entities of XML itself are known.
 func decodeXML(data []byte) (*element, error) {
 	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, bom)))
+	d.CharsetReader = func(name string, in io.Reader) (io.Reader, error) {
+		if strings.EqualFold(name, "us-ascii") {
+			return in, nil
+		}
+		return nil, errors.New("only UTF-8 is read")
+	}
 	var root *element
 	var open []*element
 	count := 0
@@ -42,7 +49,7 @@ func decodeXML(data []byte) (*element, error) {
 			return root, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("xml: %w", err)
+			return nil, errors.New("xml: " + strings.TrimPrefix(err.Error(), "xml: "))
 		}
 		switch tok := tok.(type) {
 		case xml.StartElement:

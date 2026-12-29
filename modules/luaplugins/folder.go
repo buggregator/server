@@ -105,7 +105,13 @@ type lastError struct {
 	Message string    `json:"message"`
 	At      time.Time `json:"at"`
 	Event   string    `json:"event"`
+	Via     string    `json:"via"` // viaHTTP or viaPort
 }
+
+const (
+	viaHTTP = "http"
+	viaPort = "port"
+)
 
 func newFolder(dir string, w *workers) *folder {
 	return &folder{dir: dir, workers: w, states: map[string]*state{}}
@@ -486,8 +492,8 @@ func (e *entry) ok(card bool) {
 }
 
 // fail notes a failed call; took: the request was the plugin's. event is the
-// uuid of the event that holds it.
-func (e *entry) fail(res result, took bool, event string) {
+// uuid of the event that holds it, via the way it came.
+func (e *entry) fail(res result, took bool, event, via string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if took {
@@ -496,7 +502,7 @@ func (e *entry) fail(res result, took bool, event string) {
 	if res.noTry || e.version != e.file {
 		return
 	}
-	e.lastError = &lastError{res.Error, time.Now().UTC(), event}
+	e.lastError = &lastError{res.Error, time.Now().UTC(), event, via}
 }
 
 // killed pauses the plugin after a failure that ended its process, before the

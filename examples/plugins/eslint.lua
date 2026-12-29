@@ -1,5 +1,10 @@
--- ESLint, one card a run:
+-- ESLint, one card a run.
 --   npx eslint -f json . | curl --json @- http://127.0.0.1:8000/reports/eslint
+local function cut(s, limit)
+  if #s <= limit then return s end
+  return string.gsub(string.sub(s, 1, limit), "[\xC0-\xFF]?[\x80-\xBF]*$", "") .. " …"
+end
+
 return {
   api = 1,
   takes = { method = "POST", path = "/reports/eslint", body = { ["0.filePath"] = true } },
@@ -13,7 +18,7 @@ return {
         local rule = m.ruleId or "syntax"
         rules[rule] = (rules[rule] or 0) + 1
         if #rows < 400 then
-          rows[#rows + 1] = { file.filePath .. ":" .. (m.line or ""), bad and "error" or "warning", string.sub(m.message, 1, 500), rule }
+          rows[#rows + 1] = { file.filePath .. ":" .. (m.line or ""), bad and "error" or "warning", cut(m.message, 500), rule }
         end
       end
     end

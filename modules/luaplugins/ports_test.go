@@ -181,7 +181,7 @@ func TestPortMessages(t *testing.T) {
 			}
 			eventually(t, "counted", func() bool {
 				v := m.list().Plugins[0]
-				return v.Failed == 1 && v.LastError != nil && v.LastError.Event != "" && v.State == "ok"
+				return v.Failed == 1 && v.LastError != nil && v.LastError.Event != "" && v.LastError.Via == viaPort && v.State == "ok"
 			})
 		})
 	}

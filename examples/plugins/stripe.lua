@@ -1,4 +1,5 @@
--- Stripe webhooks: https://docs.stripe.com/api/events
+-- Stripe webhooks
+-- https://docs.stripe.com/api/events
 local function money(amount, currency)
   if not amount then return nil end
   return string.format("%.2f %s", amount / 100, string.upper(currency or ""))

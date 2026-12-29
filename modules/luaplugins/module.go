@@ -179,10 +179,10 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 			if inc != nil {
 				uuid = inc.UUID
 			}
-			e.fail(res, true, uuid)
+			e.fail(res, true, uuid, viaHTTP)
 			return inc, err
 		case res.Error != "":
-			e.fail(res, false, "")
+			e.fail(res, false, "", viaHTTP)
 			continue
 		}
 		e.ok(res.Card != nil)

@@ -8265,6 +8265,10 @@ components:
             event:
               type: string
               description: UUID of the http-dump that holds the request, or of the plugin event that holds a port's message, or empty.
+            via:
+              type: string
+              enum: [http, port]
+              description: How what failed came, over HTTP or the plugin's own port.
         source:
           type: string
           description: Only of one plugin.
@@ -8332,7 +8336,7 @@ components:
           type: boolean
         why:
           type: string
-          description: What did not hold, e.g. body.object or match.
+          description: What did not hold, e.g. body.object, match, or format for a body in a format the plugin does not take.
         card:
           type: object
           nullable: true
