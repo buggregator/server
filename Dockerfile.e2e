@@ -10,6 +10,7 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY modules/ modules/
+COPY examples/plugins/ examples/plugins/
 
 # Create placeholder embeds.
 RUN mkdir -p internal/frontend/dist && \

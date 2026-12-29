@@ -43,6 +43,7 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY modules/ modules/
+COPY examples/plugins/ examples/plugins/
 
 # Copy built PHP binary into the embed location
 COPY --from=php-builder /php/vardumper-parser modules/vardumper/bin/vardumper-parser-linux-amd64

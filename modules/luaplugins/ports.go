@@ -479,7 +479,7 @@ func (c *client) failed(msg []byte, res result) {
 		{Type: "text", Title: "Error", Text: &text},
 		{Type: "code", Title: "Bytes", Code: &code, Language: &language},
 	}}}, msg)
-	c.e.fail(res, true, uuid)
+	c.e.fail(res, true, uuid, viaPort)
 }
 
 // store saves an event with msg and gives its uuid, "" when it could not.

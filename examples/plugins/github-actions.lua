@@ -1,4 +1,4 @@
--- GitHub webhook «workflow_run»:
+-- GitHub webhook «workflow_run»
 -- https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_run
 local colors = { success = "green", failure = "red", timed_out = "red", cancelled = "gray" }
 

@@ -182,7 +182,7 @@ func TestPortMessages(t *testing.T) {
 			}
 			eventually(t, "counted", func() bool {
 				v := m.list().Plugins[0]
-				return v.Failed == 1 && v.LastError != nil && v.LastError.Event != "" && v.State == "ok"
+				return v.Failed == 1 && v.LastError != nil && v.LastError.Event != "" && v.LastError.Via == viaPort && v.State == "ok"
 			})
 		})
 	}
@@ -415,17 +415,16 @@ func TestPortReplyNotRead(t *testing.T) {
 func TestListenErrors(t *testing.T) {
 	m, _ := newTestModule(t, nil)
 	for src, want := range map[string]string{
-		`listen = 1`:                                                       "must be a table",
-		`listen = { message = "line" }`:                                    "listen.port",
-		`listen = { port = 70000, message = "line" }`:                      "listen.port",
-		`listen = { port = 1 }`:                                            "listen.message",
-		`listen = { port = 1, message = "lines" }`:                         "listen.message",
-		`listen = { port = 1, message = {} }`:                              "listen.message.length",
-		`listen = { port = 1, message = { length = 3 } }`:                  "1, 2, 4 or 8",
-		`listen = { port = 1, message = { length = 1, more = 1 } }`:        "listen.message.more is not known",
-		`listen = { port = 1, message = "line", udp = true }`:              "listen.udp is not known",
-		`listen = { port = 1, message = "line" }, takes = { path = "/a" }`: "without takes and match",
-		`listen = { port = 1, message = "line" }, match = function() end`:  "without takes and match",
+		`listen = 1`:                                                      "must be a table",
+		`listen = { message = "line" }`:                                   "listen.port",
+		`listen = { port = 70000, message = "line" }`:                     "listen.port",
+		`listen = { port = 1 }`:                                           "listen.message",
+		`listen = { port = 1, message = "lines" }`:                        "listen.message",
+		`listen = { port = 1, message = {} }`:                             "listen.message.length",
+		`listen = { port = 1, message = { length = 3 } }`:                 "1, 2, 4 or 8",
+		`listen = { port = 1, message = { length = 1, more = 1 } }`:       "listen.message.more is not known",
+		`listen = { port = 1, message = "line", udp = true }`:             "listen.udp is not known",
+		`listen = { port = 1, message = "line" }, match = function() end`: "listen goes without match",
 	} {
 		if res := m.folder.check("p", "return { api = 1, "+src+", parse = function() end }"); !strings.Contains(res.Error, want) {
 			t.Errorf("%s: %q, want %q", src, res.Error, want)

@@ -132,7 +132,7 @@ func TestNotTaken(t *testing.T) {
 	} {
 		if name == "too large" {
 			r := httptest.NewRequest("POST", "/", strings.NewReader(body))
-			if m.HTTPHandler().Match(r) {
+			if r.ContentLength = maxXML + 1; m.HTTPHandler().Match(r) {
 				t.Error("a too large body is matched")
 			}
 			r.ContentLength = -1 // chunked: the size shows only while reading
@@ -195,7 +195,7 @@ func TestFailures(t *testing.T) {
 			}
 			v := m.list().Plugins[0]
 			killed := tt.want == "ran longer than" || tt.want == "128 MB"
-			if (v.State == "paused") != killed || (v.Process == "asleep") != killed || v.Failed != 1 || v.Taken != 0 || v.LastError == nil || v.LastError.Event != inc.UUID || v.LastError.Message != e["message"] {
+			if (v.State == "paused") != killed || (v.Process == "asleep") != killed || v.Failed != 1 || v.Taken != 0 || v.LastError == nil || v.LastError.Event != inc.UUID || v.LastError.Via != viaHTTP || v.LastError.Message != e["message"] {
 				t.Errorf("listed as %+v, last error %+v", v, v.LastError)
 			}
 
@@ -420,7 +420,7 @@ func TestSandboxGlobals(t *testing.T) {
 	  table.sort(names)
 	  return { title = table.concat(names, " ") }`)})
 	_, p := handle(t, m, `{}`)
-	want := "_G _GOPHER_LUA_VERSION _VERSION assert error getmetatable ipairs json math next pairs pcall rawequal rawget rawset select setmetatable string table tonumber tostring type unpack utf8 xpcall"
+	want := "_G _GOPHER_LUA_VERSION _VERSION assert error getmetatable ipairs json math next pairs pcall rawequal rawget rawset select setmetatable string table tonumber tostring type unpack utf8 xml xpcall"
 	if p["title"] != want {
 		t.Errorf("globals = %v %v\nwant %s", p["title"], p["plugin_error"], want)
 	}
@@ -607,7 +607,7 @@ func api(t *testing.T, m *Module, method, path, body string) (int, map[string]an
 }
 
 func saveBody(name, source string, overwrite bool) string {
-	b, _ := json.Marshal(saveInput{name, source, overwrite})
+	b, _ := json.Marshal(saveInput{Name: name, Source: source, Overwrite: overwrite})
 	return string(b)
 }
 
@@ -917,11 +917,11 @@ func TestMCPTools(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	m, _ := newTestModule(t, nil)
-	if got := names(m); got != "plugin_get plugin_save plugin_switch plugin_try plugins_list" {
+	if got := names(m); got != "plugin_examples plugin_get plugin_save plugin_switch plugin_try plugins_list" {
 		t.Errorf("tools = %s", got)
 	}
 	m.SetMCPWrite(false)
-	if got := names(m); got != "plugin_get plugin_try plugins_list" {
+	if got := names(m); got != "plugin_examples plugin_get plugin_try plugins_list" {
 		t.Errorf("without writing = %s", got)
 	}
 }

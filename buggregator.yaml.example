@@ -126,7 +126,7 @@ explain:
   token: ${EXPLAIN_H2A_TOKEN:}   # the service pass's token (h2a_…); keep it secret
   to: ${EXPLAIN_H2A_TO:lead}     # default address: lead, or role:<id> from the pass; the panel can pick any address the pass may write to
 
-# Lua plugins: small *.lua files that turn JSON no built-in module knows into
+# Lua plugins: small *.lua files that turn JSON or XML no built-in module knows into
 # event cards. An agent writes and saves them over MCP; examples: examples/plugins.
 plugins:
   enabled: ${PLUGINS_ENABLED:true}

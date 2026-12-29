@@ -1,6 +1,7 @@
 package luaplugins
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -159,12 +160,14 @@ func storedRequest(ev *event.Event) (*request, error) {
 		return nil, refuse(http.StatusUnprocessableEntity, "the event is a message on a port, and the plugin has no listen")
 	}
 	body := []byte(p.Request.Body)
-	if len(body) > maxBody || !isJSONDocument(body) {
-		return nil, refuse(http.StatusUnprocessableEntity, "the event's body is not a JSON object or list of at most %d KB", maxBody>>10)
+	format := bodyFormat(body)
+	if format == "" {
+		return nil, refuse(http.StatusUnprocessableEntity, "the event's body is not a JSON object or list of at most %d MB, nor XML of at most %d MB", maxBody>>20, maxXML>>20)
 	}
 	path, _, _ := strings.Cut(p.Request.URI, "?")
 	req := &request{Method: p.Request.Method, Path: path, Project: ev.Project,
-		Query: map[string]string{}, Headers: headerMap(p.Request.Headers), Body: body}
+		Query: map[string]string{}, Headers: headerMap(p.Request.Headers)}
+	req.setBody(format, body)
 	for k, raw := range p.Request.Query { // one value, or a list of them
 		var one string
 		var many []string
@@ -178,8 +181,9 @@ func storedRequest(ev *event.Event) (*request, error) {
 }
 
 type saveInput struct {
-	Name      string `json:"name" jsonschema:"Small letters, digits, - and _, at most 64; the file becomes <name>.lua"`
-	Source    string `json:"source" jsonschema:"Text of the plugin file"`
+	Name      string `json:"name,omitempty" jsonschema:"Required with source. Small letters, digits, - and _, at most 64; the file becomes <name>.lua"`
+	Source    string `json:"source,omitempty" jsonschema:"Text of the plugin file"`
+	Example   string `json:"example,omitempty" jsonschema:"Instead of source: name of a ready plugin (plugin_examples), saved under name or its own name"`
 	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"Replace the plugin of this name; its old text stays among its versions. Default false"`
 }
 
@@ -197,6 +201,16 @@ const notPublished = "The server runs in a container, so the port must be publis
 func (m *Module) save(ctx context.Context, in saveInput) (saved, error) {
 	if m.folder == nil {
 		return saved{}, errOff
+	}
+	if in.Example != "" {
+		if in.Source != "" {
+			return saved{}, refuse(http.StatusUnprocessableEntity, "give source or example, not both")
+		}
+		e, err := readExample(in.Example)
+		if err != nil {
+			return saved{}, err
+		}
+		in.Name, in.Source = cmp.Or(in.Name, e.Name), e.Source
 	}
 	if err := checkName(in.Name); err != nil {
 		return saved{}, refuse(http.StatusUnprocessableEntity, "%v", err)
@@ -299,6 +313,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	}
 	h("GET /api/plugins", func(*http.Request) (any, error) { return m.list(), nil })
 	h("GET /api/plugins/{name}", func(r *http.Request) (any, error) { return m.get(r.PathValue("name"), r.URL.Query().Get("version")) })
+	h("GET /api/plugin-examples", func(*http.Request) (any, error) { return map[string]any{"examples": m.examples()}, nil })
 	h("POST /api/plugins/try", func(r *http.Request) (any, error) {
 		var in tryInput
 		if err := readInput(r, &in); err != nil {

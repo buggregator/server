@@ -1,5 +1,5 @@
--- Stands in for an SMS provider's SMPP 3.4 gateway: each SMS is a card with its
--- text readable. Nothing is sent. Any login is accepted; delivery receipts do
+-- Stands in for an SMS provider's SMPP 3.4 gateway: each SMS is a card.
+-- Its text is readable. Nothing is sent. Any login is accepted; delivery receipts do
 -- not come. A long SMS is a card for each part, as the client sends it.
 -- Point the application's SMPP client at port 2775.
 -- In Docker publish the port too: docker run -p 2775:2775 …

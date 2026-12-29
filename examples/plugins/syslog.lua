@@ -1,4 +1,5 @@
--- Syslog over TCP, one RFC 5424 message a line: https://www.rfc-editor.org/rfc/rfc5424
+-- Syslog over TCP, one RFC 5424 message a line
+-- https://www.rfc-editor.org/rfc/rfc5424
 --   logger --server localhost --port 5140 --tcp --tag shop --priority user.err 'payment failed'
 -- In Docker publish the port too: docker run -p 5140:5140 …
 local severities = {

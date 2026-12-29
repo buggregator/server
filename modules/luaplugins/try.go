@@ -172,7 +172,8 @@ func (out *tryResult) run(ctx context.Context, w *process, in tryInput, ev *even
 		return nil
 	}
 	out.Warnings = append(out.Warnings, res.Info.Warnings...)
-	if l := res.Info.Listen; l != nil {
+	l := res.Info.Listen
+	if l != nil && (ev == nil || res.Info.Takes == nil || isMessage(ev)) {
 		at := message{Port: l.Port, Remote: "127.0.0.1:50000", Project: defaultProject}
 		if ev != nil {
 			var err error
@@ -190,7 +191,11 @@ func (out *tryResult) run(ctx context.Context, w *process, in tryInput, ev *even
 	if err != nil {
 		return err
 	}
-	if out.Why = res.Info.Takes.miss(req.Method, req.Path, req.Headers, func() any { return decodeBody(req.Body) }); out.Why != "" {
+	if !res.Info.reads(req.format()) {
+		out.Why = "format"
+		return nil
+	}
+	if out.Why = res.Info.Takes.miss(req.Method, req.Path, req.Headers, req.decoded); out.Why != "" {
 		return nil
 	}
 	start := time.Now()
@@ -263,6 +268,12 @@ func (out *tryResult) runPort(ctx context.Context, w *process, in tryInput, l *l
 			return
 		}
 	}
+}
+
+// isMessage reports whether the event came over a port.
+func isMessage(ev *event.Event) bool {
+	_, _, err := storedMessage(ev)
+	return err == nil
 }
 
 // storedMessage is what a stored event of a port holds.

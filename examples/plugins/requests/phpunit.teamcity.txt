@@ -1,0 +1,59 @@
+PHPUnit 13.5.7 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.5.14
+Configuration: /app/phpunit.xml
+
+##teamcity[testCount count='10' flowId='1']
+##teamcity[testSuiteStarted name='/app/phpunit.xml' flowId='1']
+##teamcity[testSuiteStarted name='shop' flowId='1']
+##teamcity[testSuiteStarted name='Shop\Tests\CartTest' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest' flowId='1']
+##teamcity[testStarted name='testEmptyCartCostsNothing' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testEmptyCartCostsNothing' flowId='1']
+##teamcity[testFinished name='testEmptyCartCostsNothing' duration='1' flowId='1']
+##teamcity[testSuiteStarted name='testTotal' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testTotal' flowId='1']
+##teamcity[testStarted name='testTotal with data set "one book"' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testTotal with data set "one book"' flowId='1']
+##teamcity[testFinished name='testTotal with data set "one book"' duration='0' flowId='1']
+##teamcity[testStarted name='testTotal with data set "three books"' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testTotal with data set "three books"' flowId='1']
+##teamcity[testFinished name='testTotal with data set "three books"' duration='0' flowId='1']
+##teamcity[testStarted name='testTotal with data set "free "gift" <b>&"' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testTotal with data set "free "gift" <b>&"' flowId='1']
+##teamcity[testFinished name='testTotal with data set "free "gift" <b>&"' duration='0' flowId='1']
+##teamcity[testSuiteFinished name='testTotal' flowId='1']
+##teamcity[testStarted name='testDiscountIsInPercent' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testDiscountIsInPercent' flowId='1']
+##teamcity[testFailed name='testDiscountIsInPercent' message='A discount of 10 means 10 percent|nFailed asserting that 490 is identical to 450.' details='/app/tests/CartTest.php:33|n' duration='0' flowId='1']
+##teamcity[testFinished name='testDiscountIsInPercent' duration='1' flowId='1']
+##teamcity[testStarted name='testNames' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testNames' flowId='1']
+##teamcity[testFailed name='testNames' message='TypeError: Shop\Cart::names(): Return value must be of type string, array returned' details='/app/src/Cart.php:28|n/app/tests/CartTest.php:40|n' duration='0' flowId='1']
+##teamcity[testFinished name='testNames' duration='1' flowId='1']
+##teamcity[testStarted name='testCountMustBePositive' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testCountMustBePositive' flowId='1']
+##teamcity[testFinished name='testCountMustBePositive' duration='0' flowId='1']
+##teamcity[testStarted name='testPaymentGateway' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testPaymentGateway' flowId='1']
+##teamcity[testIgnored name='testPaymentGateway' message='No key of the payment gateway' duration='0' flowId='1']
+##teamcity[testFinished name='testPaymentGateway' duration='1' flowId='1']
+##teamcity[testStarted name='testSlowExport' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testSlowExport' flowId='1']
+##teamcity[testFinished name='testSlowExport' duration='701' flowId='1']
+##teamcity[testStarted name='testSlowReport' locationHint='php_qn:///app/tests/CartTest.php::\Shop\Tests\CartTest::testSlowReport' flowId='1']
+##teamcity[testFinished name='testSlowReport' duration='251' flowId='1']
+##teamcity[testSuiteFinished name='Shop\Tests\CartTest' flowId='1']
+##teamcity[testSuiteFinished name='shop' flowId='1']
+##teamcity[testSuiteFinished name='/app/phpunit.xml' flowId='1']
+Time: 00:00.960, Memory: 22.00 MB
+
+There was 1 error:
+
+1) Shop\Tests\CartTest::testNames
+TypeError: Shop\Cart::names(): Return value must be of type string, array returned
+
+/app/src/Cart.php:28
+/app/tests/CartTest.php:40
+
+--
+
+There was 1 failure:
+
+1) Shop\Tests\CartTest::testDiscountIsInPercent
+A discount of 10 means 10 percent
+Failed asserting that 490 is identical to 450.
+
+/app/tests/CartTest.php:33
+
+ERRORS!
+Tests: 10, Assertions: 8, Errors: 1, Failures: 1, Skipped: 1.
