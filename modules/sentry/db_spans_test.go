@@ -47,6 +47,11 @@ func TestSpanQuery(t *testing.T) {
 		{"otel statement", "db", "otel", "SELECT", `{"db.system":"postgresql","db.statement":"` + q + `"}`, q},
 		{"otel query text", "db", "otel", "SELECT shop", `{"db.system.name":"postgresql","db.query.text":"` + q + `"}`, q},
 		{"otel name alone", "db", "otel", "SELECT shop", `{"db.system":"postgresql"}`, ""},
+		{"start transaction", "db", "otel", "START", `{"db.system":"mysql","db.statement":"START TRANSACTION"}`, ""},
+		{"named savepoint", "db", "sentry", "SAVEPOINT s1_x1", ``, ""},
+		{"rollback to savepoint", "db", "sentry", "rollback to savepoint s1", ``, ""},
+		{"commit;", "db", "sentry", "COMMIT ;", ``, ""},
+		{"column that starts like one", "db", "sentry", "select commit from builds", ``, "select commit from builds"},
 		{"otel masked key", "db", "otel", "GET", `{"db.system":"redis","db.statement":"GET ?"}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
