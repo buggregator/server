@@ -3,9 +3,14 @@ package sentry
 import (
 	"database/sql"
 	"net/http"
+	"regexp"
 	"sort"
 	"time"
 )
+
+// readOp matches the client span that reads or acknowledges a queue message:
+// it names the queue, but the service calls nobody with it.
+var readOp = regexp.MustCompile(`^queue\.(receive|settle)`)
 
 // handleTraceSequence lists a trace's calls in time order: who called whom,
 // how long the caller waited, and whether the callee was still working after
@@ -139,7 +144,7 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 					}
 				}
 			}
-			if callee == nil && s.peerAddr == "" {
+			if callee == nil && (s.peerAddr == "" || readOp.MatchString(s.op)) {
 				continue
 			}
 			to := s.peerAddr

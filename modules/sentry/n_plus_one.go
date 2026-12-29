@@ -189,6 +189,11 @@ func spanScope(source, attrsJSON string) string {
 	return attrs.Scope.Name
 }
 
+// handleOp matches the span of a request or a message that the service handles.
+// OpenTelemetry sends it with its caller's span in one batch, when the service
+// called itself: then it is no transaction.
+var handleOp = regexp.MustCompile(`^(http\.server|server|consumer)$|^queue\.(process|receive|consume|settle|task)`)
+
 // setTransactions gives the spans stored without a transaction (OTLP, streamed
 // Sentry spans) the nearest one above them, and the request they belong to. A
 // trace may hold many requests, and the same query once in each is no N+1. A

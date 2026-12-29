@@ -27,7 +27,7 @@ func TestClassifySpan_PlainOps(t *testing.T) {
 		{"otel sqlite", RawSpan{Op: "db", Data: SpanData{"db.system": "sqlite"}}, "db", "sqlite"},
 		{"nothing named", RawSpan{Op: "db"}, "db", ""},
 		{"cache", RawSpan{Op: "cache", Data: SpanData{"server.address": "redis"}}, "cache", "redis"},
-		{"queue", RawSpan{Op: "queue", Data: SpanData{"messaging.destination.name": "orders"}}, "queue", "orders"},
+		{"queue", RawSpan{Op: "queue", Data: SpanData{"messaging.destination": "orders"}}, "queue", "orders"},
 		{"another word", RawSpan{Op: "dbt", Data: SpanData{"server.address": "x"}}, "unknown", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestOTLP_DatabaseSpans(t *testing.T) {
 // A client span that reads or acknowledges a message is no call to the queue.
 func TestOTLP_QueueReadIsNoCall(t *testing.T) {
 	db := setupTestDB(t)
-	q := []string{"messaging.system=rabbitmq", "messaging.destination.name=orders"}
+	q := []string{"messaging.system=rabbitmq", "messaging.destination=orders"}
 	postOTLP(t, db,
 		otlpJSONSpan(1, 0, kindInternal, "worker"),
 		otlpJSONSpan(2, 1, kindClient, "receive orders", append(q, "messaging.operation.type=receive")...),
