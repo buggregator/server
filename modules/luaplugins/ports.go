@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -63,6 +65,8 @@ type port struct {
 	e       *entry
 	ln      net.Listener // nil: not open, err says why
 	err     string
+	reason  string // of err, one of the words below
+	by      string // who has the port: a plugin, or a port of the server
 	retryAt time.Time
 
 	mu      sync.Mutex
@@ -71,12 +75,23 @@ type port struct {
 	refused int
 }
 
+// Why a port is not open.
+const (
+	byPlugin   = "plugin" // another plugin of this server has it
+	byServer   = "server" // it is one of the server's own
+	byProgram  = "taken"  // another program has it
+	notAllowed = "denied"
+	otherwise  = "other"
+)
+
 // listenView is what the page of plugins shows of a port.
 type listenView struct {
-	Port        int  `json:"port"`
-	Open        bool `json:"open"`
-	Connections int  `json:"connections"`
-	Refused     int  `json:"refused"` // over the limit of connections
+	Port        int    `json:"port"`
+	Open        bool   `json:"open"`
+	Reason      string `json:"reason,omitempty"` // why it is not open; the view's error says it in words
+	By          string `json:"by,omitempty"`     // of byPlugin its name, of byServer the name of the port
+	Connections int    `json:"connections"`
+	Refused     int    `json:"refused"` // over the limit of connections
 }
 
 // Start opens the ports and goes on looking after them.
@@ -175,11 +190,13 @@ func (o *port) open(first *entry) {
 	}()
 	if first != o.e {
 		o.err, o.retryAt = fmt.Sprintf("port %d is taken by the plugin %s", n, first.name), time.Time{}
+		o.reason, o.by = byPlugin, first.name
 		return
 	}
 	for name, own := range o.own {
 		if own == n {
 			o.err = fmt.Sprintf("port %d is one of the server's own (%s)", n, name)
+			o.reason, o.by = byServer, name
 			return
 		}
 	}
@@ -189,12 +206,26 @@ func (o *port) open(first *entry) {
 	ln, err := net.Listen("tcp", net.JoinHostPort(o.host, fmt.Sprint(n)))
 	if err != nil {
 		o.err, o.retryAt = fmt.Sprintf("port %d cannot be opened: %v", n, err), time.Now().Add(o.retry)
+		o.reason, o.by = whyNotOpen(err), ""
 		return
 	}
-	o.ln, o.err = ln, ""
+	o.ln, o.err, o.reason, o.by = ln, "", "", ""
 	slog.Info("plugins: a port is open", "plugin", o.e.name, "addr", ln.Addr().String())
 	o.serving.Add(1)
 	go o.accept()
+}
+
+func whyNotOpen(err error) string {
+	// Windows has numbers of its own for sockets, which package syscall does
+	// not match with these names.
+	const wsaEACCES, wsaEADDRINUSE = syscall.Errno(10013), syscall.Errno(10048)
+	switch {
+	case errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaEADDRINUSE):
+		return byProgram
+	case errors.Is(err, fs.ErrPermission) || errors.Is(err, wsaEACCES):
+		return notAllowed
+	}
+	return otherwise
 }
 
 func (o *port) close() {
@@ -242,7 +273,8 @@ func (o *port) accept() {
 		o.mu.Unlock()
 		go func() {
 			defer o.serving.Done()
-			(&client{port: o, conn: conn, remote: conn.RemoteAddr().String()}).serve()
+			cut := cutter{listen: o.e.Listen, ask: func(j job) result { return o.e.send(j, o.wait) }}
+			(&client{port: o, cutter: cut, conn: conn, remote: conn.RemoteAddr().String()}).serve()
 			_ = conn.Close()
 			o.mu.Lock()
 			delete(o.conns, conn)
@@ -265,7 +297,7 @@ func (p *ports) status(e *entry) (*listenView, string) {
 	}
 	p.mu.Lock()
 	err := o.err
-	v.Open = o.ln != nil
+	v.Open, v.Reason, v.By = o.ln != nil, o.reason, o.by
 	p.mu.Unlock()
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -273,18 +305,70 @@ func (p *ports) status(e *entry) (*listenView, string) {
 	return v, err
 }
 
-// client is one connection to a plugin's port.
-type client struct {
-	*port
-	conn   net.Conn
-	remote string
+// cutter cuts what a client sends into messages.
+type cutter struct {
+	listen *listen
+	ask    func(job) result // runs the plugin's own function
 
 	buf     []byte // arrived and not yet a message
 	scanned int    // of buf, without a line feed
 	need    int    // bytes of the first message, when its beginning says so
 	eof     bool   // the client closed its sending side
-	number  int
-	state   []byte
+}
+
+const errCutOff = "the client closed the connection in the middle of a message"
+
+// next finds the first message in buf: whole bytes of it, 0 when it is not
+// all there. After an error the place of the next message is not known.
+func (c *cutter) next() (whole int, msg []byte, err error) {
+	l := c.listen
+	switch l.Message {
+	case byLine:
+		if i := bytes.IndexByte(c.buf[c.scanned:], '\n'); i >= 0 {
+			end := c.scanned + i
+			whole, msg = end+1, bytes.TrimSuffix(c.buf[:end], []byte{'\r'})
+		} else if c.scanned = len(c.buf); c.eof {
+			whole, msg = len(c.buf), c.buf
+		}
+	case byClose:
+		if c.eof {
+			whole, msg = len(c.buf), c.buf
+		}
+	default:
+		if c.need == 0 && len(c.buf) > 0 {
+			if l.Message == byLength {
+				c.need, err = l.size(c.buf)
+			} else {
+				res := c.ask(job{Cut: true, Message: &message{Bytes: c.buf}})
+				if res.Error != "" {
+					return 0, nil, resultError{res}
+				}
+				c.need = res.Whole
+			}
+		}
+		if c.need > maxMessage {
+			err = errTooLong
+		}
+		if err == nil && c.need > 0 && len(c.buf) >= c.need {
+			whole, msg = c.need, c.buf[:c.need]
+		}
+	}
+	if err == nil && (len(msg) > maxMessage || whole == 0 && len(c.buf) > maxMessage) {
+		err = errTooLong
+	}
+	return whole, msg, err
+}
+
+func (c *cutter) drop(whole int) { c.buf, c.scanned, c.need = c.buf[whole:], 0, 0 }
+
+// client is one connection to a plugin's port.
+type client struct {
+	*port
+	cutter
+	conn   net.Conn
+	remote string
+	number int
+	state  []byte
 }
 
 // serve takes one message after another; the next is read only when the last
@@ -299,14 +383,14 @@ func (c *client) serve() {
 			return
 		}
 		if whole > 0 {
-			c.buf, c.scanned, c.need = c.buf[whole:], 0, 0
+			c.drop(whole)
 			if !c.take(msg) {
 				return
 			}
 			continue
 		}
 		if c.eof {
-			c.unfinished("the client closed the connection in the middle of a message")
+			c.unfinished(errCutOff)
 			return
 		}
 
@@ -332,47 +416,6 @@ func (c *client) serve() {
 			return
 		}
 	}
-}
-
-// next finds the first message in buf: whole bytes of it, 0 when it is not
-// all there. After an error the place of the next message is not known.
-func (c *client) next() (whole int, msg []byte, err error) {
-	l := c.e.Listen
-	switch l.Message {
-	case byLine:
-		if i := bytes.IndexByte(c.buf[c.scanned:], '\n'); i >= 0 {
-			end := c.scanned + i
-			whole, msg = end+1, bytes.TrimSuffix(c.buf[:end], []byte{'\r'})
-		} else if c.scanned = len(c.buf); c.eof {
-			whole, msg = len(c.buf), c.buf
-		}
-	case byClose:
-		if c.eof {
-			whole, msg = len(c.buf), c.buf
-		}
-	default:
-		if c.need == 0 && len(c.buf) > 0 {
-			if l.Message == byLength {
-				c.need, err = l.size(c.buf)
-			} else {
-				res := c.e.send(job{Cut: true, Message: &message{Bytes: c.buf}}, c.wait)
-				if res.Error != "" {
-					return 0, nil, resultError{res}
-				}
-				c.need = res.Whole
-			}
-		}
-		if c.need > maxMessage {
-			err = errTooLong
-		}
-		if err == nil && c.need > 0 && len(c.buf) >= c.need {
-			whole, msg = c.need, c.buf[:c.need]
-		}
-	}
-	if err == nil && (len(msg) > maxMessage || whole == 0 && len(c.buf) > maxMessage) {
-		err = errTooLong
-	}
-	return whole, msg, err
 }
 
 // resultError is a failed call as an error.
@@ -403,7 +446,7 @@ func (c *client) take(msg []byte) bool {
 		c.state = *res.State
 	}
 	if res.Card != nil {
-		c.store(*res.Card, msg)
+		c.store(payload{Card: *res.Card}, msg)
 	}
 	if len(res.Reply) > 0 {
 		_ = c.conn.SetWriteDeadline(time.Now().Add(c.write))
@@ -432,18 +475,19 @@ func (c *client) failed(msg []byte, res result) {
 		msg = msg[:min(len(msg), maxFailed)]
 	}
 	text, code, language := res.Error, readable(msg, maxFailed), ""
-	uuid := c.store(Card{Title: "could not read a message", Labels: []Label{{Text: "failed", Color: "red"}}, Blocks: []Block{
+	uuid := c.store(payload{Error: text, Card: Card{Title: "could not read a message", Labels: []Label{{Text: "failed", Color: "red"}}, Blocks: []Block{
 		{Type: "text", Title: "Error", Text: &text},
 		{Type: "code", Title: "Bytes", Code: &code, Language: &language},
-	}}, msg)
+	}}}, msg)
 	c.e.fail(res, true, uuid)
 }
 
-// store saves a card as an event and gives its uuid, "" when it could not.
-func (c *client) store(card Card, msg []byte) string {
-	raw, err := json.Marshal(payload{Plugin: c.e.name, Card: card, Request: requestInfo{
-		Method: "TCP", URI: fmt.Sprintf(":%d", c.e.Listen.Port), Host: c.remote,
-		Query: map[string]string{}, Headers: map[string][]string{}, Body: readable(msg, maxMessage), Bytes: msg}})
+// store saves an event with msg and gives its uuid, "" when it could not.
+func (c *client) store(p payload, msg []byte) string {
+	p.Plugin, p.Request = c.e.name, requestInfo{
+		Method: methodTCP, URI: fmt.Sprintf(":%d", c.e.Listen.Port), Host: c.remote,
+		Query: map[string]string{}, Headers: map[string][]string{}, Body: readable(msg, maxMessage), Bytes: msg}
+	raw, err := json.Marshal(p)
 	inc := &event.Incoming{UUID: event.GenerateUUID(), Type: Type, Payload: raw, Project: defaultProject}
 	if err == nil {
 		err = c.events.HandleIncoming(context.Background(), inc)

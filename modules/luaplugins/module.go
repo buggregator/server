@@ -119,9 +119,13 @@ func (h *handler) Match(r *http.Request) bool {
 
 type payload struct {
 	Plugin string `json:"plugin"`
+	Error  string `json:"error,omitempty"` // of a message on a port the plugin failed on
 	Card
 	Request requestInfo `json:"request"`
 }
+
+// methodTCP stands for the method in the event of a message on a port.
+const methodTCP = "TCP"
 
 type requestInfo struct {
 	Method  string              `json:"method"`

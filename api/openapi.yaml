@@ -3046,8 +3046,8 @@ paths:
       tags:
       - Plugins
       operationId: pluginTry
-      summary: Run a plugin on a stored request
-      description: Stores nothing. The answer is 200 also when the plugin fails; error says why. A plugin with a port of its own is refused (422).
+      summary: Run a plugin on a stored request or on bytes
+      description: Stores nothing and opens no port. The answer is 200 also when the plugin fails; error says why. A plugin with a port of its own gets the bytes as if a client sent them over one connection and then closed its sending side.
       security:
       - authToken: []
       requestBody:
@@ -8126,6 +8126,9 @@ components:
         api:
           type: integer
           description: The newest plugin format this server knows.
+        container:
+          type: boolean
+          description: The server runs in a container, so a plugin's port must be published too (docker run -p).
         kept:
           type: boolean
           description: Whether plugins outlive the container the server runs in. Left out when not known.
@@ -8182,6 +8185,13 @@ components:
               type: integer
             open:
               type: boolean
+            reason:
+              type: string
+              enum: [plugin, server, taken, denied, other]
+              description: Why it is not open - another plugin has it, it is one of the server's own, another program has it, it is not allowed, anything else. Left out when it is open or the plugin is off.
+            by:
+              type: string
+              description: Who has it - the plugin's name for plugin, the name of the port for server.
             connections:
               type: integer
             refused:
@@ -8235,7 +8245,7 @@ components:
             type: boolean
           note:
             type: string
-            description: How to keep plugins, when they would go away with the container.
+            description: What the person has to do in a container - keep the plugins, publish the plugin's port. Left out when there is nothing.
     PluginSaveInput:
       type: object
       required: [name, source]
@@ -8250,8 +8260,7 @@ components:
           default: false
     PluginTryInput:
       type: object
-      required: [event]
-      description: source or name is required; with both, source is run under that name.
+      description: source or name is required; with both, source is run under that name. One of event, text, hex and bytes is required; the last three only for a plugin with listen, at most 1 MB.
       properties:
         source:
           type: string
@@ -8259,7 +8268,17 @@ components:
           type: string
         event:
           type: string
-          description: UUID of an http-dump or plugin event.
+          description: UUID of an http-dump or plugin event; for a plugin with listen of a plugin event of a port, a failed one too.
+        text:
+          type: string
+          description: What a client sends, as text.
+        hex:
+          type: string
+          description: What a client sends, as hex digits; white space is ignored.
+        bytes:
+          type: string
+          format: byte
+          description: What a client sends, in base64.
     PluginTryResult:
       type: object
       properties:
@@ -8300,6 +8319,40 @@ components:
                 type: string
             body:
               type: string
+        messages:
+          type: array
+          description: Only of a plugin with listen, whose cards are here and not in card. At most 20, in order. Left out when there is none.
+          items:
+            type: object
+            properties:
+              bytes:
+                type: string
+                format: byte
+                description: The message as parse got it. Left out when it is empty.
+              card:
+                type: object
+                nullable: true
+                description: As card above.
+              reply:
+                type: string
+                format: byte
+                description: What the client would get. Left out when there is none.
+              error:
+                type: string
+                description: Why the plugin failed on this message, or empty.
+              warnings:
+                type: array
+                items:
+                  type: string
+              close:
+                type: boolean
+                description: The plugin closes the connection after this message.
+              duration_ms:
+                type: number
+        rest:
+          type: string
+          format: byte
+          description: Bytes after the last message that was run. error or a warning says why.
         duration_ms:
           type: number
     GenAICall:

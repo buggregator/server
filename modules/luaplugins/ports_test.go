@@ -173,7 +173,7 @@ func TestPortMessages(t *testing.T) {
 				return
 			}
 			last := list[events-1]
-			if last.Title != "could not read a message" || last.Labels[0].Text != "failed" || !strings.Contains(*last.Blocks[0].Text, tt.failed) || len(last.Request.Bytes) == 0 || len(last.Request.Bytes) > maxFailed {
+			if last.Title != "could not read a message" || !strings.Contains(last.Error, tt.failed) || last.Labels[0].Text != "failed" || !strings.Contains(*last.Blocks[0].Text, tt.failed) || len(last.Request.Bytes) == 0 || len(last.Request.Bytes) > maxFailed {
 				t.Errorf("failed event = %+v", last)
 			}
 			eventually(t, "counted", func() bool {
@@ -320,16 +320,20 @@ func TestPortTaken(t *testing.T) {
 		"a.lua": portPlug(`"line"`, echo), "b.lua": portPlug(`"line"`, `return { reply = "b" }`),
 		"own.lua": at(8000), "taken.lua": at(ln.Addr().(*net.TCPAddr).Port),
 	}, func(p *ports) { p.retry = 10 * time.Millisecond })
-	for name, want := range map[string]string{
-		"a": "", "b": "taken by the plugin a", "own": "one of the server's own (http)", "taken": "cannot be opened",
+	for name, w := range map[string][3]string{ // error, reason, by
+		"a": {}, "b": {"taken by the plugin a", "plugin", "a"}, "own": {"one of the server's own (http)", "server", "http"}, "taken": {"cannot be opened", "taken", ""},
 	} {
 		v, _ := m.get(name, "")
-		if v.Listen.Open != (want == "") || (v.State == "error") != (want != "") || !strings.Contains(v.Error, want) {
+		want := w[0]
+		if v.Listen.Open != (want == "") || (v.State == "error") != (want != "") || !strings.Contains(v.Error, want) || v.Listen.Reason != w[1] || v.Listen.By != w[2] {
 			t.Errorf("%s: %s %q %+v", name, v.State, v.Error, v.Listen)
 		}
 	}
 	ln.Close()
-	eventually(t, "the port is free again", func() bool { v, _ := m.get("taken", ""); return v.State == "ok" && v.Listen.Open })
+	eventually(t, "the port is free again", func() bool {
+		v, _ := m.get("taken", "")
+		return v.State == "ok" && v.Listen.Open && v.Listen.Reason == ""
+	})
 	if _, err := m.turn("a", false); err != nil {
 		t.Fatal(err)
 	}
@@ -479,18 +483,123 @@ func TestHTTPReply(t *testing.T) {
 	}
 }
 
-func TestTryListen(t *testing.T) {
-	m, _ := newTestModule(t, nil)
-	m.RegisterRoutes(nil, &events{list: []event.Event{{UUID: "e", Type: "http-dump", Payload: []byte(`{"request":{"method":"POST","uri":"/","body":"{}"}}`)}}})
-	try := func(src string) (int, map[string]any) {
-		body, _ := json.Marshal(tryInput{Source: src, Event: "e"})
-		return api(t, m, http.MethodPost, "/api/plugins/try", string(body))
+// A try-out of a plugin with a port cuts and answers as the port does.
+func TestTryPort(t *testing.T) {
+	const parse = `
+	  if msg.bytes == "error" then error("oops") end
+	  if msg.bytes == "hang" then while true do end end
+	  local n = (msg.state or 0) + 1
+	  return { title = n .. msg.remote .. msg.port .. msg.project, reply = "[" .. msg.bytes .. "]", state = n, close = msg.bytes == "bye", x = 1 }`
+	m, s, n := listenModule(t, map[string]string{"p.lua": portPlug(`{ length = 1 }`, `error("no such command")`)}, nil)
+	talk(t, n, "\x02a\xff")
+	s.wait(t, 1)
+	failed := s.list[0]
+	raw, _ := json.Marshal(failed)
+	m.RegisterRoutes(nil, &events{list: []event.Event{
+		{UUID: "dump", Type: "http-dump", Payload: []byte(`{"request":{"method":"POST","uri":"/","body":"{}"}}`)},
+		{UUID: "port", Type: Type, Payload: raw},
+	}})
+	line, length := portPlug(`"line"`, parse), portPlug(`{ length = 1 }`, parse)
+	requests := plug(`return { reply = { status = 202, body = "x" }, state = 1 }`)
+	card := func(n int) string { return fmt.Sprintf("%d127.0.0.1:500005140default", n) }
+	for _, tt := range []struct {
+		name string
+		in   tryInput
+		code int
+		want string // title|reply|error of each message, then /error/rest/warnings, or the refusal
+	}{
+		{"text", tryInput{Source: line, Text: "a\r\nb"}, 200, card(1) + "|[a]| " + card(2) + "|[b]| ///"},
+		{"hex", tryInput{Source: length, Hex: "01 61\n0162"}, 200, card(1) + "|[\x01a]| " + card(2) + "|[\x01b]| ///"},
+		{"base64", tryInput{Source: length, Bytes: "Af8="}, 200, card(1) + "|[\x01\xff]| ///"},
+		{"an error, then on", tryInput{Source: line, Text: "a\nerror\nb"}, 200, card(1) + "|[a]| ||plugin.lua:2: oops " + card(2) + "|[b]| ///"},
+		{"half a message", tryInput{Source: length, Hex: "0161 05 62"}, 200, card(1) + "|[\x01a]| /the client closed the connection in the middle of a message/\x05b/"},
+		{"cutting fails", tryInput{Source: portPlug(`function(b) error("no such protocol") end`, parse), Text: "a"}, 200, "/plugin.lua:1: no such protocol/a/"},
+		{"closes", tryInput{Source: line, Text: "bye\nb"}, 200, card(1) + "|[bye]| //b/the plugin closed the connection before the last bytes"},
+		{"hangs", tryInput{Source: line, Text: "hang\nb"}, 200, "||ran longer than 300ms //b/the messages after the one that ended the plugin's process were not run"},
+		{"many", tryInput{Source: portPlug(`"line"`, ``), Text: strings.Repeat("\n", maxTried) + "b"}, 200, strings.Repeat("|| ", maxTried) + "//b/only the first 20 messages were run"},
+		{"does not load", tryInput{Source: "return {", Text: "a"}, 200, "/plugin.lua"},
+		{"a failed event", tryInput{Source: portPlug(`{ length = 1 }`, `return { title = msg.remote, reply = msg.bytes }`), Event: "port"}, 200, failed.Request.Host + "|\x02a\xff| ///"},
+		{"saved", tryInput{Name: "p", Event: "port"}, 200, "||p.lua:1: no such command ///"},
+
+		{"an event without a message", tryInput{Name: "p", Event: "dump"}, 422, "holds no message of a port"},
+		{"a message for requests", tryInput{Source: requests, Event: "port"}, 422, "has no listen"},
+		{"bytes for requests", tryInput{Source: requests, Text: "{}"}, 422, "for a plugin with listen"},
+		{"bad hex", tryInput{Name: "p", Hex: "0g"}, 422, "hex is not readable"},
+		{"bad base64", tryInput{Name: "p", Bytes: "?"}, 422, "not base64"},
+		{"nothing", tryInput{Name: "p"}, 422, "give one of"},
+		{"two", tryInput{Name: "p", Text: "a", Event: "port"}, 422, "give one of"},
+		{"too much", tryInput{Name: "p", Text: strings.Repeat("a", maxMessage+1)}, 422, "over 1024 KB"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.name == "hangs" {
+				m.workers.limit = 300 * time.Millisecond
+				defer func() { m.workers.limit = 10 * time.Second }()
+			}
+			tt.in.Source = strings.ReplaceAll(tt.in.Source, "%PORT%", "5140")
+			body, _ := json.Marshal(tt.in)
+			w := httptest.NewRecorder()
+			mux := http.NewServeMux()
+			m.RegisterProtectedRoutes(mux, func(h http.Handler) http.Handler { return h })
+			mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/plugins/try", bytes.NewReader(body)))
+			if w.Code != tt.code {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if tt.code != 200 {
+				if !strings.Contains(w.Body.String(), tt.want) {
+					t.Errorf("%s, want %s", w.Body, tt.want)
+				}
+				return
+			}
+			var out tryResult
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, one := range out.Messages {
+				title := ""
+				if one.Card != nil {
+					title = one.Card.Title
+				}
+				got += title + "|" + string(one.Reply) + "|" + one.Error + " "
+			}
+			got += "/" + out.Error + "/" + string(out.Rest) + "/" + strings.Join(out.Warnings, ",")
+			if ok := got == tt.want || tt.name == "does not load" && strings.HasPrefix(got, tt.want); !ok || out.Taken != (len(out.Messages) > 0) {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
 	}
-	if code, out := try(`return { api = 1, listen = { port = 5140, message = "line" }, parse = function() end }`); code != 422 || !strings.Contains(fmt.Sprint(out["error"]), "listen") {
+	if code, out := api(t, m, "POST", "/api/plugins/try", `{"source":`+fmt.Sprintf("%q", requests)+`,"event":"dump"}`); code != 200 || fmt.Sprint(out["reply"]) != "map[body:x headers:map[Content-Type:application/json] status:202]" || fmt.Sprint(out["warnings"]) != "[state is not known and does nothing]" || out["messages"] != nil {
 		t.Errorf("%d %v", code, out)
 	}
-	if code, out := try(plug(`return { reply = { status = 202, body = "x" }, state = 1 }`)); code != 200 || fmt.Sprint(out["reply"]) != "map[body:x headers:map[Content-Type:application/json] status:202]" || fmt.Sprint(out["warnings"]) != "[state is not known and does nothing]" {
-		t.Errorf("%d %v", code, out)
+	s.wait(t, 1) // nothing is stored
+	if v := m.list().Plugins[0]; v.Failed != 1 || v.Listen.Connections != 0 {
+		t.Errorf("a try-out counts: %+v", v)
+	}
+}
+
+// An agent reads bytes as text, or as a hex dump.
+func TestTryReadable(t *testing.T) {
+	out := tryResult{Rest: []byte("b"), Messages: []tryMessage{{Bytes: []byte("PING\r\n"), Reply: []byte{0, 0xff}}, {}}}
+	out.readable()
+	b, _ := json.Marshal(out)
+	if got := string(b); !strings.Contains(got, `"bytes_text":"PING\r\n"`) || !strings.Contains(got, `"reply_text":"00000000  00 ff`) || !strings.Contains(got, `"rest_text":"b"`) || strings.Contains(got, `"bytes":`) || strings.Contains(got, `"reply":`) || strings.Contains(got, `"rest":`) {
+		t.Error(got)
+	}
+}
+
+// In a container the person must publish the port.
+func TestPortInContainer(t *testing.T) {
+	m, _, n := listenModule(t, map[string]string{}, nil)
+	src := strings.ReplaceAll(portPlug(`"line"`, echo), "%PORT%", fmt.Sprint(n))
+	for _, in := range []bool{false, true} {
+		m.SetContainer(in)
+		v, err := m.save(t.Context(), saveInput{Name: "p", Source: src, Overwrite: true})
+		if err != nil || strings.Contains(v.Note, fmt.Sprintf("-p %d:%d", n, n)) != in || m.list().Container != in {
+			t.Errorf("container %v: %q %v", in, v.Note, err)
+		}
+		if v, err := m.save(t.Context(), saveInput{Name: "q", Source: plug(`return {}`), Overwrite: true}); err != nil || strings.Contains(v.Note, "-p ") {
+			t.Errorf("without a port: %q %v", v.Note, err)
+		}
 	}
 }
 
