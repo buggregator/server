@@ -23,9 +23,11 @@ type listing struct {
 	Enabled bool   `json:"enabled"`
 	Dir     string `json:"dir"`
 	API     int    `json:"api"`
-	Kept    *bool  `json:"kept,omitempty"`  // plugins survive a new container; not known: left out
-	Error   string `json:"error,omitempty"` // the folder cannot be read
-	Plugins []view `json:"plugins"`
+	// In a container a plugin's port must be published too.
+	Container bool   `json:"container"`
+	Kept      *bool  `json:"kept,omitempty"`  // plugins survive a new container; not known: left out
+	Error     string `json:"error,omitempty"` // the folder cannot be read
+	Plugins   []view `json:"plugins"`
 }
 
 type view struct {
@@ -34,28 +36,33 @@ type view struct {
 	Error   string `json:"error"`
 	Process string `json:"process"` // asleep, idle, running
 	info
-	PausedUntil *time.Time `json:"paused_until,omitempty"`
-	ModifiedAt  time.Time  `json:"modified_at"`
-	Taken       int        `json:"taken"`
-	Failed      int        `json:"failed"`
-	LastTakenAt *time.Time `json:"last_taken_at"`
-	LastError   *lastError `json:"last_error"`
+	Listen      *listenView `json:"listen,omitempty"`
+	PausedUntil *time.Time  `json:"paused_until,omitempty"`
+	ModifiedAt  time.Time   `json:"modified_at"`
+	Taken       int         `json:"taken"`
+	Failed      int         `json:"failed"`
+	LastTakenAt *time.Time  `json:"last_taken_at"`
+	LastError   *lastError  `json:"last_error"`
 	// Of one plugin only.
 	Source   *string    `json:"source,omitempty"`
 	Versions *[]version `json:"versions,omitempty"`
 }
 
-func (e *entry) view() view {
+func (m *Module) view(e *entry) view {
 	v := view{Name: e.name, State: "ok", Process: e.doing.Load().(string), info: e.info, ModifiedAt: e.modified.UTC()}
 	if v.Warnings == nil {
 		v.Warnings = []string{}
 	}
 	why, until := e.halted()
+	port, notOpen := m.ports.status(e)
+	v.Listen = port
 	switch {
 	case e.off:
 		v.State, v.Error = "off", e.err
 	case e.err != "":
 		v.State, v.Error = "error", e.err
+	case notOpen != "":
+		v.State, v.Error = "error", notOpen
 	case why != "" && until.IsZero():
 		v.State, v.Error = "stopped", why
 	case why != "":
@@ -78,10 +85,10 @@ func (m *Module) list() listing {
 		return out
 	}
 	entries, dirErr := m.folder.current()
-	out.Kept = m.kept()
+	out.Kept, out.Container = m.kept(), m.container
 	out.Enabled, out.Dir, out.Error = true, m.folder.dir, dirErr
 	for _, e := range entries {
-		out.Plugins = append(out.Plugins, e.view())
+		out.Plugins = append(out.Plugins, m.view(e))
 	}
 	return out
 }
@@ -116,7 +123,7 @@ func (m *Module) get(name, version string) (view, error) {
 	if err != nil {
 		return view{}, err
 	}
-	v := e.view()
+	v := m.view(e)
 	versions := m.folder.versions(name)
 	v.Source, v.Versions = &e.source, &versions
 	if version != "" {
@@ -130,89 +137,6 @@ func (m *Module) get(name, version string) (view, error) {
 }
 
 var errOff = refuse(http.StatusConflict, "plugins are switched off (plugins.enabled, PLUGINS_ENABLED)")
-
-type tryInput struct {
-	Source string `json:"source,omitempty" jsonschema:"Text of the plugin file to try"`
-	Name   string `json:"name,omitempty" jsonschema:"Instead of source: try this saved plugin. With source: the name it runs under"`
-	Event  string `json:"event" jsonschema:"uuid of a stored http-dump or plugin event whose request the plugin gets (http_list, events_list)"`
-}
-
-type tryResult struct {
-	Taken      bool     `json:"taken"`
-	Why        string   `json:"why"` // what did not hold
-	Card       *Card    `json:"card"`
-	Error      string   `json:"error"`
-	Warnings   []string `json:"warnings"`
-	DurationMs float64  `json:"duration_ms"`
-}
-
-// try runs a plugin on a stored request and stores nothing. Its text comes
-// from outside, so it gets a process of its own that ends with it.
-func (m *Module) try(ctx context.Context, in tryInput) (*tryResult, error) {
-	if m.folder == nil {
-		return nil, errOff
-	}
-	switch {
-	case in.Source == "" && in.Name == "":
-		return nil, refuse(http.StatusUnprocessableEntity, "give source or name")
-	case len(in.Source) > maxFile:
-		return nil, refuse(http.StatusUnprocessableEntity, "source is over %d KB", maxFile>>10)
-	case in.Name != "" && checkName(in.Name) != nil:
-		return nil, refuse(http.StatusUnprocessableEntity, "%v", checkName(in.Name))
-	case in.Source == "":
-		e, err := m.find(in.Name)
-		if err != nil {
-			return nil, err
-		}
-		in.Source = e.source
-	case in.Name == "":
-		in.Name = "plugin"
-	}
-	ev, err := m.store.FindByUUID(ctx, in.Event)
-	if err != nil && !errors.Is(err, event.ErrNotFound) {
-		return nil, err
-	}
-	if ev == nil {
-		return nil, refuse(http.StatusNotFound, "no event %q", in.Event)
-	}
-	req, err := storedRequest(ev)
-	if err != nil {
-		return nil, err
-	}
-
-	out := &tryResult{Warnings: []string{}}
-	return out, m.trial(ctx, func(w *process) { out.run(w, in, req, m.workers.limit) })
-}
-
-// trial runs f with a process of its own, a few at a time.
-func (m *Module) trial(ctx context.Context, f func(w *process)) error {
-	select {
-	case m.trying <- struct{}{}:
-		defer func() { <-m.trying }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return m.workers.once(f)
-}
-
-func (out *tryResult) run(w *process, in tryInput, req *request, limit time.Duration) {
-	res := w.do(job{Name: in.Name, Source: in.Source}, limit)
-	if out.Error = res.Error; res.Info == nil {
-		return
-	}
-	out.Warnings = append(out.Warnings, res.Info.Warnings...)
-	if out.Why = res.Info.Takes.miss(req.Method, req.Path, req.Headers, func() any { return decodeBody(req.Body) }); out.Why != "" {
-		return
-	}
-	start := time.Now()
-	res = w.do(job{Name: in.Name, Source: in.Source, Request: req}, limit)
-	out.DurationMs = float64(time.Since(start).Microseconds()) / 1000
-	out.Taken, out.Card, out.Error = res.parsing, res.Card, res.Error
-	out.Warnings = append(out.Warnings, res.Warnings...)
-	if !out.Taken && out.Error == "" {
-		out.Why = "match"
-	}
-}
 
 // storedRequest is the request of a stored event as a plugin would get it.
 func storedRequest(ev *event.Event) (*request, error) {
@@ -230,6 +154,9 @@ func storedRequest(ev *event.Event) (*request, error) {
 	}
 	if err := json.Unmarshal(ev.Payload, &p); err != nil || p.Request == nil {
 		return nil, refuse(http.StatusUnprocessableEntity, "the event holds no readable request")
+	}
+	if ev.Type == Type && p.Request.Method == methodTCP {
+		return nil, refuse(http.StatusUnprocessableEntity, "the event is a message on a port, and the plugin has no listen")
 	}
 	body := []byte(p.Request.Body)
 	if len(body) > maxBody || !isJSONDocument(body) {
@@ -263,6 +190,8 @@ type saved struct {
 	Note string `json:"note,omitempty"`
 }
 
+const notPublished = "The server runs in a container, so the port must be published when the container is started: -p %[1]d:%[1]d (in compose: ports). Docker cannot add a port to a running container. If it is published already, nothing is left to do."
+
 // save checks a plugin and writes it into the folder: one that does not load
 // never replaces one that works.
 func (m *Module) save(ctx context.Context, in saveInput) (saved, error) {
@@ -288,9 +217,14 @@ func (m *Module) save(ctx context.Context, in saveInput) (saved, error) {
 	slog.Info("plugins: saved", "plugin", in.Name)
 	v, err := m.now(in.Name)
 	out := saved{view: v, Kept: m.kept()}
+	var notes []string
 	if out.Kept != nil && !*out.Kept {
-		out.Note = notKept
+		notes = append(notes, notKept)
 	}
+	if v.Listen != nil && m.container {
+		notes = append(notes, fmt.Sprintf(notPublished, v.Listen.Port))
+	}
+	out.Note = strings.Join(notes, "\n")
 	return out, err
 }
 
@@ -299,12 +233,13 @@ func (m *Module) now(name string) (view, error) {
 	if err != nil {
 		return view{}, err
 	}
-	return e.view(), nil
+	return m.view(e), nil
 }
 
 // written takes in a change of the folder; a failed one gets its status.
 func (m *Module) written(err error) error {
 	m.folder.changed()
+	m.ports.sync()
 	switch {
 	case errors.Is(err, errExists):
 		return refuse(http.StatusConflict, "%v", err)

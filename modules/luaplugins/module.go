@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/server/tcp"
+	"github.com/buggregator/server/v2/modules/httpdumps"
 )
 
 // Type is the event type of every plugin's cards.
@@ -22,10 +25,13 @@ const Type = "plugin"
 // maxBody: a larger body stays an HTTP dump.
 const maxBody = 1 << 20
 
+const defaultProject = "default"
+
 type Module struct {
 	module.BaseModule
 	folder  *folder // nil: plugins are off
 	workers *workers
+	ports   *ports // nil: plugins are off
 	dump    module.HTTPIngestionHandler
 	store   event.Store
 	trying  chan struct{} // holds one per try-out or check at a time
@@ -41,6 +47,7 @@ func New(dir string, dump module.HTTPIngestionHandler) *Module {
 	m := &Module{dump: dump, workers: newWorkers(), trying: make(chan struct{}, 2), mcpWrite: true}
 	if dir != "" {
 		m.folder = newFolder(dir, m.workers)
+		m.ports = newPorts(m.folder)
 		if _, err := m.folder.scan(); err != nil {
 			slog.Warn("plugins: the folder cannot be read; its plugins work once it can", "dir", dir, "err", err)
 		}
@@ -57,8 +64,39 @@ func (m *Module) SetMCPWrite(on bool) { m.mcpWrite = on }
 // SetContainer tells that the server runs in a container.
 func (m *Module) SetContainer(on bool) { m.container = on }
 
-// Close stops the helper processes.
-func (m *Module) Close() { m.workers.close() }
+// SetAddress tells the main address of the server, whose interface the ports
+// of plugins open on, and the server's own ports, which no plugin gets.
+func (m *Module) SetAddress(addr string, own map[string]int) {
+	if m.ports != nil {
+		m.ports.host, _, _ = net.SplitHostPort(addr)
+		m.ports.own = own
+	}
+}
+
+// SetEventService: what comes over the ports of plugins is stored with it.
+func (m *Module) SetEventService(es module.EventStorer) {
+	if m.ports != nil {
+		m.ports.events = es
+	}
+}
+
+// TCPServers opens the ports plugins ask for, after those of the server.
+func (m *Module) TCPServers() []tcp.ServerConfig {
+	if m.ports == nil || m.ports.events == nil {
+		return nil
+	}
+	return []tcp.ServerConfig{{Name: "plugin ports", Address: "as the plugins say", Starter: m.ports, Optional: true}}
+}
+
+// Close closes the ports, stops the helper processes and waits for what is
+// being stored.
+func (m *Module) Close() {
+	if m.ports != nil {
+		_ = m.ports.Stop()
+		defer m.ports.serving.Wait()
+	}
+	m.workers.close()
+}
 
 func (m *Module) HTTPHandler() module.HTTPIngestionHandler {
 	if m.folder == nil {
@@ -81,9 +119,13 @@ func (h *handler) Match(r *http.Request) bool {
 
 type payload struct {
 	Plugin string `json:"plugin"`
+	Error  string `json:"error,omitempty"` // of a message on a port the plugin failed on
 	Card
 	Request requestInfo `json:"request"`
 }
+
+// methodTCP stands for the method in the event of a message on a port.
+const methodTCP = "TCP"
 
 type requestInfo struct {
 	Method  string              `json:"method"`
@@ -92,6 +134,7 @@ type requestInfo struct {
 	Query   map[string]string   `json:"query"`
 	Headers map[string][]string `json:"headers"`
 	Body    string              `json:"body"`
+	Bytes   []byte              `json:"bytes,omitempty"` // of a message on a port: exact
 }
 
 // Handle returns nil when no plugin takes the request, with the body put
@@ -110,7 +153,7 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	req := request{Method: r.Method, Path: r.URL.Path, Project: r.Header.Get("X-Buggregator-Project"),
 		Query: map[string]string{}, Headers: headerMap(r.Header), Body: body}
 	if req.Project == "" {
-		req.Project = "default"
+		req.Project = defaultProject
 	}
 	for k, v := range r.URL.Query() {
 		req.Query[k] = v[0]
@@ -119,7 +162,7 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	entries, _ := h.m.folder.current()
 	decoded := sync.OnceValue(func() any { return decodeBody(body) })
 	for _, e := range entries {
-		if e.off || e.err != "" || e.Takes.miss(req.Method, req.Path, req.Headers, decoded) != "" {
+		if e.off || e.err != "" || e.Listen != nil || e.Takes.miss(req.Method, req.Path, req.Headers, decoded) != "" {
 			continue
 		}
 		res := e.call(&req)
@@ -146,9 +189,24 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &event.Incoming{UUID: event.GenerateUUID(), Type: Type, Payload: raw, Project: req.Project}, nil
+		inc := &event.Incoming{UUID: event.GenerateUUID(), Type: Type, Payload: raw, Project: req.Project}
+		if res.HTTPReply != nil {
+			inc.Respond = res.HTTPReply.write
+		}
+		return inc, nil
 	}
 	return nil, nil
+}
+
+// write answers the request. A page a plugin sends must not act as the
+// Buggregator page, so it gets the headers of a mock.
+func (r *httpReply) write(w http.ResponseWriter) {
+	for k, v := range r.Headers {
+		w.Header().Set(k, v)
+	}
+	httpdumps.SetMockSecurityHeaders(w.Header())
+	w.WriteHeader(r.Status)
+	_, _ = w.Write(r.Body)
 }
 
 // decodeBody reads JSON with exact numbers.

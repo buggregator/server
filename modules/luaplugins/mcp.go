@@ -32,7 +32,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	}
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "plugins_list",
-		Description: "Lua plugins of this server: files that turn JSON no built-in module knows into event cards (events of type plugin). " +
+		Description: "Lua plugins of this server: files that turn JSON no built-in module knows, or what comes over a TCP port of their own, into event cards (events of type plugin). " +
 			"Each has its state (ok, error, paused, stopped after failures in a row, off) with the reason, what it takes, how many requests it made into cards (taken) or failed on, and its last error with the event that shows it.",
 	}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
 		return mcptool.JSON(m.list()), nil, nil
@@ -50,22 +50,27 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "plugin_try",
 		Description: "Runs a Lua plugin on the request of a stored event (http-dump or plugin) and returns the card, or why it was not taken, or the error with its line. Nothing is stored. " +
+			"A plugin with listen gets instead what a client would send over one connection (text, hex or bytes, or the event of an earlier message): the answer lists the messages with their cards and replies. No port is opened. " +
 			"To write a plugin: find the event (http_list), read its body (http_get), write the file, try it, fix it. " + saving + "\n\n" + format,
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in tryInput) (*sdkmcp.CallToolResult, any, error) {
-		return answer(m.try(ctx, in))
+		out, err := m.try(ctx, in)
+		if err == nil {
+			out.readable()
+		}
+		return answer(out, err)
 	})
 	if !m.mcpWrite {
 		return
 	}
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "plugin_save",
-		Description: "Saves a Lua plugin. It works from the next request, for everybody who uses this server. A file that does not load is refused, and the old one goes on working. Try it with plugin_try first. Pass a note in the answer on to the person.",
+		Description: "Saves a Lua plugin. It works from the next request (its port opens at once: see listen in the answer), for everybody who uses this server. A file that does not load is refused, and the old one goes on working. Try it with plugin_try first. Pass a note in the answer on to the person.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in saveInput) (*sdkmcp.CallToolResult, any, error) {
 		return answer(m.save(ctx, in))
 	})
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "plugin_switch",
-		Description: "Turns a Lua plugin on or off. Off: its requests are ordinary HTTP dumps again.",
+		Description: "Turns a Lua plugin on or off. Off: its requests are ordinary HTTP dumps again, its port is closed.",
 	}, func(_ context.Context, _ *sdkmcp.CallToolRequest, in switchInput) (*sdkmcp.CallToolResult, any, error) {
 		return answer(m.turn(in.Name, in.On))
 	})

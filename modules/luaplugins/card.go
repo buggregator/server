@@ -203,14 +203,10 @@ func (r *cardReader) block(v lua.LValue, at string) Block {
 }
 
 // readCard checks what parse returned. An empty title becomes the plugin's
-// name; warnings name the fields that do nothing.
-func readCard(v lua.LValue, plugin string) (card *Card, warnings []string, err error) {
-	t, ok := v.(*lua.LTable)
-	if !ok {
-		return nil, nil, fmt.Errorf("parse must return a table, got %s", v.Type())
-	}
+// name; warnings name the fields that do nothing, besides those in others.
+func readCard(t *lua.LTable, plugin string, others ...string) (card *Card, warnings []string, err error) {
 	r := &cardReader{}
-	r.known(t, "", "title", "labels", "blocks")
+	r.known(t, "", append(others, "title", "labels", "blocks")...)
 	c := &Card{Title: r.text(t.RawGetString("title"), "title"), Labels: r.labels(t.RawGetString("labels"), "labels"), Blocks: []Block{}}
 	if c.Title == "" {
 		c.Title = plugin
