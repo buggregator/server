@@ -11436,7 +11436,7 @@ components:
           - header
           - body
           - form
-          description: header; body = a field of a JSON body; form = a field of an application/x-www-form-urlencoded body.
+          description: header; body = a field of a JSON body; form = a field of an application/x-www-form-urlencoded body (a request without a Content-Type is read as a form too).
         name:
           type: string
           description: 'Header name (any case), JSON body path like a.b, items.0.id, items.*.id, or form key as sent, brackets included, like metadata[order_id].'

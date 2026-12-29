@@ -208,7 +208,7 @@ type MockDef struct {
 	// Template makes body and header values Go templates (request values, fake data).
 	Template bool  `yaml:"template"`
 	Seed     int64 `yaml:"seed"` // not 0: the same fake data on every request
-	// Conditions on request headers and JSON body fields; all must hold.
+	// Conditions on request headers, JSON body fields and form fields; all must hold.
 	Conditions []MockConditionDef `yaml:"conditions"`
 	// ProxyTo forwards the request to this API instead of answering (#530).
 	ProxyTo string `yaml:"proxy_to"`
@@ -275,9 +275,10 @@ type SMTPMockConditionDef struct {
 	Value string `yaml:"value"`
 }
 
-// MockConditionDef is one condition of a config mock rule: in (header or
-// body), name (header name, or body path a.b, items.0.id, items.*.id), op
-// (equals, not_equals, exists, not_exists; default equals) and value.
+// MockConditionDef is one condition of a config mock rule: in (header, body
+// or form), name (header name, body path a.b, items.0.id, items.*.id, or form
+// key metadata[order_id]), op (equals, not_equals, exists, not_exists; default
+// equals) and value.
 type MockConditionDef struct {
 	In    string `yaml:"in"`
 	Name  string `yaml:"name"`

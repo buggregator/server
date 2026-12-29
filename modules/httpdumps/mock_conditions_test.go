@@ -131,6 +131,8 @@ func TestMockCondition_Form(t *testing.T) {
 		{"brackets", ct, stripe, "metadata[order_id]", "equals", "1001", true},
 		{"encoded brackets", ct, encoded, "metadata[order_id]", "equals", "1001", true},
 		{"list index", ct, stripe, "expand[0]", "equals", "customer", true},
+		{"key is case-sensitive", ct, stripe, "Email", "exists", "", false},
+		{"key with a capital letter", ct, "orderId=7", "orderId", "equals", "7", true},
 		{"no dot path", ct, stripe, "metadata.order_id", "exists", "", false},
 		{"any of repeated", ct, stripe, "tag", "equals", "b", true},
 		{"not_equals over repeated", ct, stripe, "tag", "not_equals", "b", false},

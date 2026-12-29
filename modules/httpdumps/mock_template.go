@@ -63,7 +63,7 @@ var MockHelpers = []MockHelper{
 		`{"request_id": {{ header "X-Request-Id" | json }}}`, `X-Request-Id: abc → {"request_id": "abc"}`},
 	{"body", "request", `body "dot.path"`, `Value from the JSON request body by a dot path; list items by index (items.0.id). Returns the JSON value as is (string, number, bool, object, list); missing or no JSON body: nothing. Use | json to write it.`,
 		`{"echo": {{ body "user.email" | json }}}`, `body {"user":{"email":"a@example.com"}} → {"echo": "a@example.com"}`},
-	{"form", "request", `form "name"`, `First value of a form field (application/x-www-form-urlencoded body), decoded, as a string. The name is the key as sent, brackets included: metadata[order_id], expand[0]. Missing or no form body: "".`,
+	{"form", "request", `form "name"`, `First value of a form field (application/x-www-form-urlencoded body, or a request without a Content-Type), decoded, as a string. The name is the key as sent, brackets included: metadata[order_id], expand[0]. Missing or no form body: "".`,
 		`{"order": {{ form "metadata[order_id]" | json }}}`, `body metadata[order_id]=1001 → {"order": "1001"}`},
 	{"bodyRaw", "request", `bodyRaw`, `The request body as a string (first 1 MB).`,
 		`{{ bodyRaw }}`, `echoes the body back`},
