@@ -12,6 +12,10 @@ import (
 // it names the queue, but the service calls nobody with it.
 var readOp = regexp.MustCompile(`^queue\.(receive|settle)`)
 
+// addressOp matches the calls that always go to their address. A plain "queue"
+// or "db" (OpenTelemetry) goes to the service that answered it, if one did.
+var addressOp = regexp.MustCompile(`^(db|cache|queue)\.`)
+
 // handleTraceSequence lists a trace's calls in time order: who called whom,
 // how long the caller waited, and whether the callee was still working after
 // the caller stopped waiting (late_ms > 0).
@@ -119,7 +123,7 @@ func handleTraceSequence(db *sql.DB) http.HandlerFunc {
 			}
 			var callee map[string]any
 			var calleeEnd time.Time
-			if s.peerType != "db" && s.peerType != "cache" && s.peerType != "queue" && s.spanID != "" {
+			if (!addressOp.MatchString(s.op) || readOp.MatchString(s.op)) && s.spanID != "" {
 				for _, t := range txnByParent[s.spanID] {
 					if t.service != "" && t.service != s.service {
 						callee = map[string]any{
