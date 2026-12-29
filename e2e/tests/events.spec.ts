@@ -103,7 +103,7 @@ test('Inspector: a transaction comes to the feed and has a page', async ({ page 
   await expect(firstCard(page)).toBeVisible();
   await openFirstEvent(page);
   await expect(page.getByRole('heading', { name: 'Inspector event' })).toBeAttached();
-  await expect(page.getByRole('main').getByRole('article')).toContainText('Where the time went');
+  await expect(page.getByRole('main').getByRole('article')).toContainText('GET /inspector');
 });
 
 test('Profiler: the page has the call graph, the flame chart and the top functions', async ({ page }) => {

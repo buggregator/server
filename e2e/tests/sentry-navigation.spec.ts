@@ -161,5 +161,6 @@ test.describe('Addresses', () => {
     const { data } = await (await fetch(`${BUGGREGATOR}/api/events?type=sentry`)).json();
     await page.goto(`${BUGGREGATOR}/sentry/${data[0].uuid}`);
     await expect(page).toHaveURL(new RegExp(`/sentry/event/${data[0].uuid}`));
+    await expect(page.getByRole('main').getByText(ERROR.value).first()).toBeVisible();
   });
 });
