@@ -47,6 +47,7 @@ test.describe('Exceptions', () => {
     await goToSentry(page);
     await card(page).getByRole('link', { name: 'Open full event' }).click();
     await expect(page.getByRole('heading', { name: 'Error event' })).toBeAttached();
+    await expect(page.getByRole('main').getByRole('article')).toBeVisible();
   });
 
   test('Grouped shows equal errors as one, Timeline brings the cards back', async ({ page }) => {
@@ -154,6 +155,7 @@ test.describe('Addresses', () => {
 
     await page.goto(BUGGREGATOR);
     await page.locator('.preview-card--type-sentry').getByRole('link', { name: ERROR.type }).click();
+    await expect(page).toHaveURL(/\/sentry\/(event\/)?[0-9a-f-]{32,36}/);
     await expect(page.getByRole('main').getByText(ERROR.value).first()).toBeVisible();
 
     const { data } = await (await fetch(`${BUGGREGATOR}/api/events?type=sentry`)).json();

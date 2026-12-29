@@ -15,6 +15,7 @@ const firstCard = (page: Page) => page.locator('.preview-card').first();
 /** Open the page of the newest event. */
 async function openFirstEvent(page: Page) {
   await firstCard(page).getByRole('link', { name: 'Open full event' }).click();
+  await expect(page).toHaveURL(/\/[0-9a-f-]{32,36}/);
   await expect(page.getByRole('main').getByRole('article')).toBeVisible();
 }
 
@@ -50,6 +51,7 @@ test('Ray: a dump comes to the feed and has a page', async ({ page }) => {
   await expect(firstCard(page)).toBeVisible();
   await openFirstEvent(page);
   await expect(page.getByRole('heading', { name: 'Ray event' })).toBeAttached();
+  await expect(page.getByRole('main').getByRole('article')).toContainText('Here is a random phrase');
 });
 
 test('Monolog: a record comes to the feed and has a page', async ({ page }) => {
@@ -79,7 +81,8 @@ test('SMTP: a mail has its people, the letter, its facts and a file', async ({ p
 
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Welcome Mail' })).toBeVisible();
-  await expect(main.getByText('sender@example.com').first()).toBeVisible();
+  await expect(main.locator('dt', { hasText: /^From$/ }).locator('+ dd')).toContainText('sender@example.com');
+  await expect(main.locator('dt', { hasText: /^To$/ }).locator('+ dd')).toContainText('@');
   for (const section of ['Files', 'Checks', 'Message']) {
     await expect(main.getByRole('heading', { name: section, exact: true })).toBeVisible();
   }
@@ -100,6 +103,7 @@ test('Inspector: a transaction comes to the feed and has a page', async ({ page 
   await expect(firstCard(page)).toBeVisible();
   await openFirstEvent(page);
   await expect(page.getByRole('heading', { name: 'Inspector event' })).toBeAttached();
+  await expect(page.getByRole('main').getByRole('article')).toContainText('Where the time went');
 });
 
 test('Profiler: the page has the call graph, the flame chart and the top functions', async ({ page }) => {
@@ -118,7 +122,7 @@ test('Profiler: the page has the call graph, the flame chart and the top functio
   await expect(top).toContainText('Illuminate\\Database');
 
   await page.getByRole('tab', { name: 'Flame' }).click();
-  await expect(page.getByRole('tabpanel', { name: 'Flame' }).locator('canvas, svg').first()).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Flame' }).locator('canvas')).toBeVisible();
 });
 
 test('HTTP dump: the page has the request, its headers, a file and cURL', async ({ page }) => {

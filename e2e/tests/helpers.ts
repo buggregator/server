@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { Page, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 
 const BUGGREGATOR_URL = 'http://localhost:8000';
 const EXAMPLES_URL = 'http://localhost:8080';
@@ -95,12 +95,6 @@ export async function getEventCount(type?: string): Promise<number> {
   const res = await fetch(url);
   const json = await res.json();
   return json.data?.length ?? 0;
-}
-
-/** Navigate to buggregator and wait for it to load */
-export async function openBuggregator(page: Page): Promise<void> {
-  await page.goto(BUGGREGATOR_URL);
-  await page.waitForLoadState('networkidle');
 }
 
 /** Wait for at least N events to appear in the event list */
