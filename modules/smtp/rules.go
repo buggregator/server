@@ -72,7 +72,7 @@ var enhancedRe = regexp.MustCompile(`^[245]\.\d{1,3}\.\d{1,3}$`)
 type RuleCondition struct {
 	Field string `json:"field" yaml:"field"`
 	Name  string `json:"name,omitempty" yaml:"name"` // header name, for field header
-	Op    string `json:"op" yaml:"op"`
+	Op    string `json:"op,omitempty" yaml:"op"`     // empty = equals; omitempty keeps it optional in the MCP schema
 	Value string `json:"value,omitempty" yaml:"value"`
 }
 
