@@ -50,7 +50,7 @@ func newTestingAPI(t *testing.T, mods ...module.Module) *testingAPI {
 	}
 	open := func(h http.Handler) http.Handler { return h }
 	registry.RegisterProtectedRoutes(mux, open)
-	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, open, serverhttp.ListLimits{}, nil, nil)
+	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, open, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
 	return &testingAPI{t: t, mux: mux, es: es}
 }
 

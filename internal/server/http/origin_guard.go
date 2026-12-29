@@ -10,7 +10,7 @@ import (
 )
 
 // OriginGuard is the one Origin policy of the UI and management API
-// (/api/…), the WebSocket and /auth/…: a page of another site must not read,
+// (/api/…), the WebSocket, /auth/… and /mcp: a page of another site must not read,
 // change or delete events, whatever cors_origins says. Ingestion (the
 // pipeline's catch-all, Sentry cron check-ins) keeps its CORS, so browser
 // SDKs on any page (and file:// pages) still send events.
@@ -177,7 +177,7 @@ func sameOrLoopbackOrigin(origin, host string) bool {
 func guardedPath(p string) bool {
 	return strings.HasPrefix(p, "/api/") || p == "/api" ||
 		p == "/connection/websocket" || p == "/ws" ||
-		strings.HasPrefix(p, "/auth/")
+		strings.HasPrefix(p, "/auth/") || p == "/mcp"
 }
 
 // isIngestion: the route the mux picks for the request (for a preflight,

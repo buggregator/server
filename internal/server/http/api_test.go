@@ -56,7 +56,7 @@ func setupAPIWith(t *testing.T, limits serverhttp.ListLimits, updateStatus func(
 
 	mux := http.NewServeMux()
 	noopMiddleware := func(next http.Handler) http.Handler { return next }
-	serverhttp.RegisterAPI(mux, store, event.NewPreviewRegistry(), es, "test-version", db, []string{"sentry", "ray"}, serverhttp.AuthSettings{}, noopMiddleware, limits, updateStatus, map[string]int{"http": 8000, "smtp": 1025})
+	serverhttp.RegisterAPI(mux, store, event.NewPreviewRegistry(), es, "test-version", db, []string{"sentry", "ray"}, serverhttp.AuthSettings{}, noopMiddleware, limits, updateStatus, map[string]int{"http": 8000, "smtp": 1025}, serverhttp.MCPSettings{})
 
 	return mux, store
 }

@@ -213,11 +213,14 @@ otlp:
 # transport: http — remote access on addr; set auth_token, or anyone who can reach
 # the port can use the tools.
 # mcp:
-#   enabled: ${MCP_ENABLED:false}
+#   # Not set: agents connect to /mcp on the main port (http://localhost:8000/mcp).
+#   # true: also the listener below. false: no MCP at all.
+#   # With sign-in (auth) on, /mcp is closed until auth_token is set.
+#   enabled: true
 #   transport: ${MCP_TRANSPORT:socket}                      # socket or http
 #   socket_path: ${MCP_SOCKET_PATH:/tmp/buggregator-mcp.sock} # For transport=socket
 #   addr: ${MCP_ADDR::8001}                                 # For transport=http (all interfaces)
-#   auth_token: ${MCP_AUTH_TOKEN:}                          # Bearer token for transport=http. Empty = no auth
+#   auth_token: ${MCP_AUTH_TOKEN:}                          # Bearer token for /mcp and transport=http. Empty = no auth
 #   mock_write: ${MCP_MOCK_WRITE:true}                       # mock_rule_create/update/delete/from_request, mock_import_openapi, mock_openapi_operations, mock_services_list, mock_group_delete; false = read and preview only
 #   read_only: ${MCP_READ_ONLY:false}                        # true = no tool that changes data or drives xdebug (event_delete, mock writes, xdebug step/continue/stop/wait/eval/breakpoint_set/remove)
 #   # For harnsy agents (explain/assist): transport http, addr 127.0.0.1:8001, read_only true,

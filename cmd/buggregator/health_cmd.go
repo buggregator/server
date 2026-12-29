@@ -95,7 +95,7 @@ func serverFiles(cfg app.Config) runas.Files {
 	if cfg.Modules.IsEnabled("proxy") {
 		f.ProxyCA = cfg.ProxyCADir
 	}
-	if cfg.MCP.Enabled && cfg.MCP.Transport != "http" {
+	if cfg.MCP.Listens() && cfg.MCP.Transport != "http" {
 		f.Socket = cfg.MCP.SocketPath
 	}
 	if dir := os.Getenv("FRONTEND_DIR"); dir != "" {

@@ -58,7 +58,7 @@ func clearedPushes(t *testing.T, body string) (got, payloads []string) {
 	es := serverhttp.NewEventService(store, hub, module.NewRegistry(), nil, db)
 	mux := http.NewServeMux()
 	noop := func(next http.Handler) http.Handler { return next }
-	serverhttp.RegisterAPI(mux, store, event.NewPreviewRegistry(), es, "test-version", db, nil, serverhttp.AuthSettings{}, noop, serverhttp.ListLimits{}, nil, map[string]int{"http": 8000})
+	serverhttp.RegisterAPI(mux, store, event.NewPreviewRegistry(), es, "test-version", db, nil, serverhttp.AuthSettings{}, noop, serverhttp.ListLimits{}, nil, map[string]int{"http": 8000}, serverhttp.MCPSettings{})
 
 	wsSrv := httptest.NewServer(http.HandlerFunc(hub.HandleUpgrade))
 	t.Cleanup(wsSrv.Close)
