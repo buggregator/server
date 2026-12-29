@@ -236,3 +236,53 @@ func TestMockStore_RuleLimit(t *testing.T) {
 	// Another project still has room.
 	env.create(t, `{"path":"/a","project":"billing"}`)
 }
+
+// A condition without op means equals over MCP too, as in YAML and REST; a
+// wrong op is still refused.
+func TestMCP_ConditionOpDefault(t *testing.T) {
+	env := newMockEnv(t, nil)
+	cs := connectMockTools(t, env, true)
+	type rule struct {
+		ID         string          `json:"id"`
+		Conditions []MockCondition `json:"conditions"`
+	}
+	conds := func(op string) []map[string]any {
+		c := map[string]any{"in": "header", "name": "X-Key", "value": "1"}
+		if op != "" {
+			c["op"] = op
+		}
+		return []map[string]any{c}
+	}
+
+	for _, prefix := range []string{"mock_rule", "proxy_rule"} {
+		var r rule
+		if text, isErr := mockCall(t, cs, prefix+"_create", map[string]any{"path": "/c"}, &r); isErr {
+			t.Fatalf("%s_create: %s", prefix, text)
+		}
+		for tool, args := range map[string]map[string]any{
+			prefix + "_create": {"path": "/a"},
+			prefix + "_update": {"id": r.ID},
+		} {
+			var got rule
+			args["conditions"] = conds("")
+			if text, isErr := mockCall(t, cs, tool, args, &got); isErr {
+				t.Errorf("%s without op: %s", tool, text)
+			} else if len(got.Conditions) != 1 || got.Conditions[0].Op != MockOpEquals {
+				t.Errorf("%s without op: conditions = %+v", tool, got.Conditions)
+			}
+			args["conditions"] = conds("contains")
+			if text, isErr := mockCall(t, cs, tool, args, nil); !isErr || !strings.Contains(text, "op must be") {
+				t.Errorf("%s with a wrong op: %v %s", tool, isErr, text)
+			}
+		}
+	}
+
+	var prev map[string]any
+	if text, isErr := mockCall(t, cs, "mock_rule_preview", map[string]any{"path": "/a", "conditions": conds(""),
+		"request": map[string]any{"path": "/a", "headers": map[string]string{"X-Key": "2"}}}, &prev); isErr {
+		t.Fatalf("mock_rule_preview without op: %s", text)
+	}
+	if prev["matched"] != false {
+		t.Errorf("preview compares as equals: %v", prev)
+	}
+}

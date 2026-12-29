@@ -43,7 +43,7 @@ const (
 type MockCondition struct {
 	In    string `json:"in"`
 	Name  string `json:"name"`
-	Op    string `json:"op"`
+	Op    string `json:"op,omitempty"` // empty = equals; omitempty keeps it optional in the MCP schema
 	Value string `json:"value,omitempty"`
 }
 
