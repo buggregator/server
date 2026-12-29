@@ -282,7 +282,7 @@ func (a *App) Run() bool {
 		switch a.cfg.MCP.Transport {
 		case "http":
 			go func() {
-				if err := mcpserver.StartHTTP(ctx, a.cfg.MCP.Addr, a.cfg.MCP.AuthToken, mcpSrv); err != nil {
+				if err := mcpserver.StartHTTP(ctx, a.cfg.MCP.Addr, a.cfg.MCP.AuthToken, a.cfg.Server.CORSOrigins, a.cfg.Server.AllowedHosts, mcpSrv); err != nil {
 					slog.Error("MCP HTTP server error", "err", err)
 				}
 			}()
