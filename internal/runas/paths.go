@@ -4,9 +4,11 @@
 package runas
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 )
 
 // EnvUser names the uid (and gid) to serve as. The Docker image sets it;
@@ -18,6 +20,7 @@ type Files struct {
 	DB          string   // database file, "" in memory
 	Attachments string   // attachment directory, "" in memory
 	ProxyCA     string   // directory of the proxy's CA, "" in memory
+	Plugins     string   // directory of the Lua plugins, "" when off
 	Socket      string   // MCP socket, "" without one
 	Write       []string // must be writable as they are (the temp directory)
 	Read        []string // must be readable as they are
@@ -126,6 +129,19 @@ func targets(f Files) []target {
 	}
 	if f.ProxyCA != "" && add(own, f.ProxyCA) {
 		files(f.ProxyCA)
+	}
+	if f.Plugins != "" {
+		// Often a folder of the user's project: its owner stays, and a file
+		// closed to the server is no reason to serve as root (the list of
+		// plugins says so). Nothing can be changed in one mounted read-only.
+		tmp, err := os.CreateTemp(f.Plugins, ".probe-*")
+		if err == nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+		if !errors.Is(err, syscall.EROFS) {
+			add(folder, f.Plugins)
+		}
 	}
 	if f.Socket != "" {
 		add(folder, filepath.Dir(f.Socket))

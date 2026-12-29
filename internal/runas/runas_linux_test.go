@@ -248,3 +248,31 @@ func TestTargetsInAFixedFolder(t *testing.T) {
 		}
 	}
 }
+
+// A plugins folder is the user's: the group gets in, owner and files stay.
+func TestPreparePluginsFolder(t *testing.T) {
+	needRoot(t)
+	root := tree(t, "data/b.db", "plugins/a.lua")
+	for p, mode := range map[string]os.FileMode{"/plugins": 0o750, "/plugins/a.lua": 0o644} {
+		if err := os.Chmod(root+p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := Files{DB: root + "/data/b.db", Plugins: root + "/plugins"}
+	if err := prepare(f, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if uid, gid := owner(t, root+"/plugins"); uid != 0 || gid != testUID {
+		t.Errorf("folder of %d:%d", uid, gid)
+	}
+	if uid, gid := owner(t, root+"/plugins/a.lua"); uid != 0 || gid != 0 {
+		t.Errorf("file of %d:%d", uid, gid)
+	}
+	f.Plugins = root + "/new/plugins"
+	if err := prepare(f, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if uid, _ := owner(t, f.Plugins); uid != testUID {
+		t.Errorf("new folder of %d", uid)
+	}
+}

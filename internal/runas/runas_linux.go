@@ -81,6 +81,11 @@ func prepare(f Files, uid int) error {
 			slog.Warn("the proxy's CA directory cannot be created", "dir", f.ProxyCA, "err", err)
 		}
 	}
+	if f.Plugins != "" {
+		if err := makeDir(f.Plugins, uid); err != nil {
+			slog.Warn("the plugins folder cannot be created", "dir", f.Plugins, "err", err)
+		}
+	}
 	for _, t := range missing {
 		if err := grant(t, uid); err != nil {
 			return err

@@ -3,6 +3,7 @@ package app
 import (
 	"flag"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -248,6 +249,7 @@ smtp_relay: {host: 127.0.0.1}
 broadcast: {apps: [{key: a, secret: b}], forward: "http://127.0.0.1:6001"}
 explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
 editor: {name: vscode}
+plugins: {dir: ./plugins}
 otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
 `), 0o600)
 	args, flags := os.Args, flag.CommandLine
@@ -261,6 +263,9 @@ otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
 		if name := v.Type().Field(i).Tag.Get("yaml"); name != "-" && v.Field(i).IsZero() {
 			t.Errorf("section %q of the file is lost (a new one: add it here and to LoadConfig)", name)
 		}
+	}
+	if types := cfg.eventTypes(); types[len(types)-1] != "plugin" {
+		t.Errorf("the UI does not list plugin events: %v", types)
 	}
 	// Sections with defaults are never zero: compare the values.
 	if cfg.OTLP != (OTLPConfig{GRPCAddr: "127.0.0.1:14317"}) {
@@ -604,5 +609,47 @@ func TestAddrOrOff(t *testing.T) {
 		if got := addrOrOff(in); got != want {
 			t.Errorf("addrOrOff(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Plugins are on by default, with a folder that outlives the server.
+func TestPluginsConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	t.Setenv("AppData", filepath.Join(home, "cfg"))
+	user, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
+	for _, tt := range []struct {
+		name, yaml string
+		env        map[string]string
+		dir        string
+		write      bool
+	}{
+		{"default", ``, nil, filepath.Join(user, "buggregator", "plugins"), true},
+		{"next to the database", ``, map[string]string{"DATABASE_DSN": "/data/b.db"}, filepath.Join("/data", "plugins"), true},
+		{"file", `{plugins: {dir: /p}, mcp: {plugin_write: false}}`, nil, "/p", false},
+		{"env first", `{plugins: {dir: /p}, mcp: {plugin_write: false}}`, map[string]string{"PLUGINS_DIR": "/q", "MCP_PLUGIN_WRITE": "true"}, "/q", true},
+		{"off in the file", `{plugins: {enabled: false, dir: /p}}`, nil, "", true},
+		{"off by env", ``, map[string]string{"PLUGINS_ENABLED": "false", "PLUGINS_DIR": "/q"}, "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "c.yaml")
+			if err := os.WriteFile(path, []byte(tt.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			os.Args, flag.CommandLine = []string{"buggregator", "-config", path}, flag.NewFlagSet("t", flag.ContinueOnError)
+			cfg := LoadConfig()
+			if cfg.Plugins.Dir != tt.dir || cfg.MCP.PluginWriteOn() != tt.write {
+				t.Errorf("dir %q, write %v; want %q, %v", cfg.Plugins.Dir, cfg.MCP.PluginWriteOn(), tt.dir, tt.write)
+			}
+		})
 	}
 }

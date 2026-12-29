@@ -104,6 +104,7 @@ func serverFiles(cfg app.Config) runas.Files {
 	for _, d := range cfg.MocksOpenAPI {
 		f.Read = append(f.Read, d.File)
 	}
+	f.Plugins = cfg.Plugins.Dir
 	for _, p := range cfg.ListenPorts() {
 		f.Ports = append(f.Ports, p)
 	}

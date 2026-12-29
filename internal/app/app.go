@@ -206,7 +206,7 @@ func (a *App) Run() bool {
 	ports := a.cfg.ListenPorts()
 
 	// Register core API routes (settings endpoint is public, others go through auth middleware).
-	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.Modules.EnabledTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports)
+	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.eventTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports)
 
 	updater.Register(mux, authMiddleware)
 	kinds.Register(mux, a.db, a.cfg.Modules.IsEnabled, authMiddleware)

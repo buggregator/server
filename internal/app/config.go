@@ -112,6 +112,8 @@ type Config struct {
 	// Explain sends a Sentry error to a harnsy project's agents over h2a
 	// and shows their answers; off unless url and token are set.
 	Explain ExplainConfig `yaml:"explain"`
+	// Plugins are Lua files that turn unknown JSON into event cards.
+	Plugins PluginsConfig `yaml:"plugins"`
 	// GenAI sets the prices of models the built-in list lacks or has wrong.
 	GenAI   GenAIConfig `yaml:"genai"`
 	Version string      `yaml:"-"`
@@ -123,6 +125,15 @@ type Config struct {
 	MonologAddr   string `yaml:"-"`
 	VarDumperAddr string `yaml:"-"`
 	ProxyAddr     string `yaml:"-"`
+}
+
+// PluginsConfig configures the Lua plugins.
+type PluginsConfig struct {
+	Enabled *bool `yaml:"enabled"` // default true
+	// Dir holds the *.lua files. Empty: next to the database file, or in the
+	// user's configuration directory. LoadConfig leaves it empty when
+	// plugins are off.
+	Dir string `yaml:"dir"`
 }
 
 // GenAIConfig configures the LLM inspector (module genai).
@@ -165,10 +176,16 @@ type MCPConfig struct {
 	// MockWrite exposes the MCP tools that create, change and delete mock
 	// rules (default: true; false leaves the read and preview tools).
 	MockWrite *bool `yaml:"mock_write"`
+	// PluginWrite exposes the MCP tools that save and switch Lua plugins
+	// (default true).
+	PluginWrite *bool `yaml:"plugin_write"`
 }
 
 // MockWriteOn reports whether the MCP mock write tools are on (default true).
 func (c MCPConfig) MockWriteOn() bool { return c.MockWrite == nil || *c.MockWrite }
+
+// PluginWriteOn reports whether the MCP tools that change plugins are on.
+func (c MCPConfig) PluginWriteOn() bool { return c.PluginWrite == nil || *c.PluginWrite }
 
 // XdebugConfig controls the Xdebug (DBGp) proxy: Xdebug → Buggregator → IDE,
 // or Buggregator drives the session itself when there is no IDE.
@@ -532,6 +549,16 @@ func (m ModulesConfig) EnabledTypes() []string {
 	return enabled
 }
 
+// eventTypes are the event types the UI lists: the enabled modules, and
+// "plugin" when a plugins folder is set.
+func (c Config) eventTypes() []string {
+	types := c.Modules.EnabledTypes()
+	if c.Plugins.Dir != "" {
+		types = append(types, "plugin")
+	}
+	return types
+}
+
 // ListenPorts gives the port of each listener that is on, for /api/settings:
 // the setup help fills real values. A listener that is off, or whose address
 // has no fixed port, is left out; the UI then shows its default.
@@ -698,6 +725,8 @@ func LoadConfig() Config {
 	cfg.MCP.ReadOnly = envBool("MCP_READ_ONLY", fileCfg.MCP.ReadOnly)
 	mockWrite := envBool("MCP_MOCK_WRITE", fileCfg.MCP.MockWriteOn())
 	cfg.MCP.MockWrite = &mockWrite
+	pluginWrite := envBool("MCP_PLUGIN_WRITE", fileCfg.MCP.PluginWriteOn())
+	cfg.MCP.PluginWrite = &pluginWrite
 
 	// Explain this error over h2a.
 	cfg.Explain.URL = coalesce(os.Getenv("EXPLAIN_H2A_URL"), fileCfg.Explain.URL)
@@ -777,6 +806,9 @@ func LoadConfig() Config {
 	cfg.MocksProxyTo = netMode("mocks_proxy_to", coalesce(cfg.MocksProxyTo, os.Getenv("MOCKS_PROXY_TO"), fileCfg.MocksProxyTo, "any"))
 	cfg.ProxyRules = fileCfg.ProxyRules
 	cfg.HTTPReplay = netMode("http_replay", coalesce(cfg.HTTPReplay, os.Getenv("HTTP_REPLAY"), fileCfg.HTTPReplay, "any"))
+	if envBool("PLUGINS_ENABLED", fileCfg.Plugins.Enabled == nil || *fileCfg.Plugins.Enabled) {
+		cfg.Plugins.Dir = coalesce(os.Getenv("PLUGINS_DIR"), fileCfg.Plugins.Dir, dataDir("plugins", cfg.Database.DSN))
+	}
 	cfg.ProxyCADir = proxyCADir(coalesce(cfg.ProxyCADir, os.Getenv("PROXY_CA_DIR"), fileCfg.ProxyCADir), cfg.Database.DSN)
 
 	// Model prices from config file.
@@ -864,8 +896,6 @@ func netMode(option, v string) string {
 }
 
 // proxyCADir picks where the HTTP proxy keeps its CA; "" = memory only.
-// A database file means the user keeps that directory (a Docker volume, say),
-// so the CA goes next to it.
 func proxyCADir(option, dsn string) string {
 	switch {
 	case strings.EqualFold(option, "memory"):
@@ -873,15 +903,22 @@ func proxyCADir(option, dsn string) string {
 	case option != "":
 		return option
 	}
+	return dataDir("proxy-ca", dsn)
+}
+
+// dataDir is where the server keeps files of its own between runs; "" when
+// there is no such place. A database file means the user keeps that directory
+// (a Docker volume, say), so they go next to it.
+func dataDir(name, dsn string) string {
 	file, _, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
 	if file != "" && !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
-		return filepath.Join(filepath.Dir(file), "proxy-ca")
+		return filepath.Join(filepath.Dir(file), name)
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "buggregator", "proxy-ca")
+	return filepath.Join(dir, "buggregator", name)
 }
 
 // parseIdleTimeout reads xdebug.idle_timeout: a Go duration ("10m", "90s");

@@ -1,0 +1,79 @@
+package luaplugins
+
+import (
+	"context"
+	_ "embed"
+
+	"github.com/buggregator/server/v2/internal/mcptool"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// format tells an agent how to write a plugin.
+//
+//go:embed format.md
+var format string
+
+type getInput struct {
+	Name    string `json:"name" jsonschema:"The plugin's name: its file name without .lua"`
+	Version string `json:"version,omitempty" jsonschema:"id from versions: give the source of that earlier text instead"`
+}
+
+type switchInput struct {
+	Name string `json:"name" jsonschema:"The plugin's name"`
+	On   bool   `json:"on" jsonschema:"true: on (also ends a pause or a stop); false: off, the file stays"`
+}
+
+// RegisterMCPTools adds the plugin tools, unless plugins are switched off.
+// Those that change plugins need mcp.plugin_write (the default), and a
+// read-only server drops them.
+func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
+	if m.folder == nil {
+		return
+	}
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name: "plugins_list",
+		Description: "Lua plugins of this server: files that turn JSON no built-in module knows into event cards (events of type plugin). " +
+			"Each has its state (ok, error, paused, stopped after failures in a row, off) with the reason, what it takes, how many requests it made into cards (taken) or failed on, and its last error with the event that shows it.",
+	}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+		return mcptool.JSON(m.list()), nil, nil
+	})
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name:        "plugin_get",
+		Description: "One Lua plugin with its source, state and earlier versions. To go back to a version, save its source.",
+	}, func(_ context.Context, _ *sdkmcp.CallToolRequest, in getInput) (*sdkmcp.CallToolResult, any, error) {
+		return answer(m.get(in.Name, in.Version))
+	})
+	saving := "This server does not let agents save plugins: give the person the text to save as <name>.lua in " + m.folder.dir + "."
+	if m.mcpWrite {
+		saving = "When the card is right, save it with plugin_save. Where that tool is missing the server is read-only: give the person the text."
+	}
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name: "plugin_try",
+		Description: "Runs a Lua plugin on the request of a stored event (http-dump or plugin) and returns the card, or why it was not taken, or the error with its line. Nothing is stored. " +
+			"To write a plugin: find the event (http_list), read its body (http_get), write the file, try it, fix it. " + saving + "\n\n" + format,
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in tryInput) (*sdkmcp.CallToolResult, any, error) {
+		return answer(m.try(ctx, in))
+	})
+	if !m.mcpWrite {
+		return
+	}
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name:        "plugin_save",
+		Description: "Saves a Lua plugin. It works from the next request, for everybody who uses this server. A file that does not load is refused, and the old one goes on working. Try it with plugin_try first.",
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in saveInput) (*sdkmcp.CallToolResult, any, error) {
+		return answer(m.save(ctx, in))
+	})
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name:        "plugin_switch",
+		Description: "Turns a Lua plugin on or off. Off: its requests are ordinary HTTP dumps again.",
+	}, func(_ context.Context, _ *sdkmcp.CallToolRequest, in switchInput) (*sdkmcp.CallToolResult, any, error) {
+		return answer(m.turn(in.Name, in.On))
+	})
+}
+
+func answer[T any](v T, err error) (*sdkmcp.CallToolResult, any, error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	return mcptool.JSON(v), nil, nil
+}
