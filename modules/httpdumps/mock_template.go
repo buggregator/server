@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
@@ -36,7 +37,7 @@ const (
 	MaxMockGenerated = 4 << 20
 	// maxFakeCount caps count-like fake parameters (words, length, count…).
 	maxFakeCount = 1000
-	// maxMockRequestBody is how much of the request body `body` and `bodyRaw` read.
+	// maxMockRequestBody is how much of the request body `body`, `form` and `bodyRaw` read.
 	maxMockRequestBody = 1 << 20
 )
 
@@ -62,6 +63,8 @@ var MockHelpers = []MockHelper{
 		`{"request_id": {{ header "X-Request-Id" | json }}}`, `X-Request-Id: abc → {"request_id": "abc"}`},
 	{"body", "request", `body "dot.path"`, `Value from the JSON request body by a dot path; list items by index (items.0.id). Returns the JSON value as is (string, number, bool, object, list); missing or no JSON body: nothing. Use | json to write it.`,
 		`{"echo": {{ body "user.email" | json }}}`, `body {"user":{"email":"a@example.com"}} → {"echo": "a@example.com"}`},
+	{"form", "request", `form "name"`, `First value of a form field (application/x-www-form-urlencoded body, or a request without a Content-Type), decoded, as a string. The name is the key as sent, brackets included: metadata[order_id], expand[0]. Missing or no form body: "".`,
+		`{"order": {{ form "metadata[order_id]" | json }}}`, `body metadata[order_id]=1001 → {"order": "1001"}`},
 	{"bodyRaw", "request", `bodyRaw`, `The request body as a string (first 1 MB).`,
 		`{{ bodyRaw }}`, `echoes the body back`},
 	{"method", "request", `method`, `Request method: GET, POST, …`,
@@ -171,6 +174,9 @@ type mockRequest struct {
 	numParsed bool
 	numOK     bool
 	numVal    any
+
+	formParsed bool
+	formVal    url.Values
 }
 
 // json is the request body read as JSON, parsed once; false when the body
@@ -191,6 +197,22 @@ func (r *mockRequest) jsonNumbers() (any, bool) {
 		r.numVal, r.numOK = decodeJSONNumbers(r.Body)
 	}
 	return r.numVal, r.numOK
+}
+
+// form is the body read as application/x-www-form-urlencoded, parsed once;
+// empty when the Content-Type names another format. A request without a
+// Content-Type (a preview sample) is read as a form. Of a broken body the
+// valid pairs stay, as in the captured request.
+func (r *mockRequest) form() url.Values {
+	if !r.formParsed {
+		r.formParsed = true
+		ct := r.Header.Get("Content-Type")
+		mt, _, _ := mime.ParseMediaType(ct)
+		if ct == "" || mt == "application/x-www-form-urlencoded" {
+			r.formVal, _ = url.ParseQuery(string(r.Body))
+		}
+	}
+	return r.formVal
 }
 
 // mockPathParams returns the {name} segments of pattern taken from path, and
@@ -313,6 +335,7 @@ func (s *renderState) funcs() template.FuncMap {
 		},
 		"header": func(name string) string { return s.req.Header.Get(name) },
 		"body":   s.body,
+		"form":   func(name string) string { return s.req.form().Get(name) },
 		// Range twins (see rangeFuncs): w is the loop body's step count,
 		// decls the number of range variables.
 		"rangeRepeat": func(w, decls, n int) (any, error) {

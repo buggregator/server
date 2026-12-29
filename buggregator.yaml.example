@@ -321,6 +321,8 @@ modules:
 #     conditions:
 #       - { in: body, name: card.token, op: equals, value: tok_ok }        # JSON body path: a.b, items.0.id, items.*.id
 #       - { in: header, name: authorization, op: exists }                   # header names in any case
+#       # a form body (application/x-www-form-urlencoded), the key as sent:
+#       # - { in: form, name: 'metadata[order_id]', op: equals, value: '1001' }
 #     status: 200                  # ops: equals, not_equals, exists, not_exists; a missing field never equals
 #     body: '{"status": "paid"}'
 #   - method: POST
