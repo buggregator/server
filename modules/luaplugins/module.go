@@ -171,11 +171,15 @@ func (h *handler) dumpWithError(r *http.Request, plugin, message string) (*event
 	if h.m.dump == nil {
 		return nil, nil
 	}
+	// In the project the card would have. The dump looks there for an event
+	// with the same replace key, and leaves this header out of the event.
+	project := r.Header.Get("X-Buggregator-Project")
+	r.Header.Set("X-Buggregator-Detected-Project", project)
 	inc, err := h.m.dump.Handle(r)
 	if err != nil || inc == nil {
 		return inc, err
 	}
-	inc.Project = r.Header.Get("X-Buggregator-Project") // as the card would have
+	inc.Project = project
 	var p map[string]json.RawMessage
 	if err := json.Unmarshal(inc.Payload, &p); err != nil {
 		return inc, nil

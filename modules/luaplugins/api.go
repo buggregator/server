@@ -308,6 +308,8 @@ func (m *Module) written(err error) error {
 	switch {
 	case errors.Is(err, errExists):
 		return refuse(http.StatusConflict, "%v", err)
+	case errors.Is(err, fs.ErrNotExist):
+		return refuse(http.StatusNotFound, "the plugin is not there any more")
 	case errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS):
 		return refuse(http.StatusForbidden, "the plugins folder %s cannot be written: %v", m.folder.dir, err)
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/mcptool"
 	lua "github.com/wippyai/go-lua"
 )
 
@@ -77,8 +78,37 @@ func RunWorker(in io.Reader, out io.Writer) error {
 		res := j.run(func() { _ = enc.Encode(frame{Parsing: true}) })
 		stop()
 		res.Done = true
+		res.cut()
 		if err := enc.Encode(res); err != nil {
 			return err
+		}
+	}
+}
+
+// Caps of what goes to the server besides the card.
+const (
+	maxError   = 2 << 10
+	maxWarning = 200
+	maxTakes   = 8 << 10
+)
+
+// cut keeps a plugin from filling the server with its error text.
+func (f *frame) cut() {
+	line := func(s string, n int) string {
+		s, was := mcptool.Cut(s, n)
+		if was {
+			s += "… (cut)"
+		}
+		return s
+	}
+	f.Error = line(f.Error, maxError)
+	lists := [][]string{f.Warnings}
+	if f.Info != nil {
+		lists = append(lists, f.Info.Warnings)
+	}
+	for _, list := range lists {
+		for i := range list {
+			list[i] = line(list[i], maxWarning)
 		}
 	}
 }

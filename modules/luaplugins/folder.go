@@ -359,28 +359,33 @@ func (f *folder) keep(name, next string, replacing bool) (exists bool, err error
 		if err != nil || !replacing || string(src) == next {
 			return true, err
 		}
-		dir := filepath.Join(f.dir, historyDir, name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return true, err
-		}
-		at := time.Now().UTC()
-		for { // two saves within a millisecond
-			if _, err := os.Lstat(filepath.Join(dir, at.Format(versionTime)+".lua")); err != nil {
-				break
-			}
-			at = at.Add(time.Millisecond)
-		}
-		if err := writeFile(filepath.Join(dir, at.Format(versionTime)+".lua"), string(src)); err != nil {
-			return true, err
-		}
-		for i, v := range f.versions(name) {
-			if i >= maxVersions {
-				_ = os.Remove(filepath.Join(dir, v.ID+".lua"))
-			}
-		}
-		return true, nil
+		return true, f.remember(name, string(src))
 	}
 	return false, nil
+}
+
+// remember adds a text to the plugin's history.
+func (f *folder) remember(name, src string) error {
+	dir := filepath.Join(f.dir, historyDir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	at := time.Now().UTC()
+	for { // two saves within a millisecond
+		if _, err := os.Lstat(filepath.Join(dir, at.Format(versionTime)+".lua")); err != nil {
+			break
+		}
+		at = at.Add(time.Millisecond)
+	}
+	if err := writeFile(filepath.Join(dir, at.Format(versionTime)+".lua"), src); err != nil {
+		return err
+	}
+	for i, v := range f.versions(name) {
+		if i >= maxVersions {
+			_ = os.Remove(filepath.Join(dir, v.ID+".lua"))
+		}
+	}
+	return nil
 }
 
 type version struct {
@@ -413,6 +418,12 @@ func (f *folder) turn(e *entry, on bool) error {
 	f.reload.Lock()
 	defer f.reload.Unlock()
 	if e.off == on {
+		// Both files are there: the one that gives way goes to the history.
+		if old, err := os.ReadFile(f.path(e.name, !on)); err == nil {
+			if err := f.remember(e.name, string(old)); err != nil {
+				return err
+			}
+		}
 		if err := patiently(func() error { return os.Rename(f.path(e.name, e.off), f.path(e.name, !on)) }); err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package luaplugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -576,7 +577,7 @@ func TestStartFails(t *testing.T) {
 
 // Close ends a process at work too, and nothing starts after it.
 func TestClose(t *testing.T) {
-	m, _ := newTestModule(t, map[string]string{"p.lua": plug(`while true do end`)})
+	m, _ := newTestModule(t, map[string]string{"p.lua": `return { api = 1, takes = { method = "POST" }, parse = function() while true do end end }`})
 	m.folder.current()
 	done := make(chan *event.Incoming)
 	go func() { inc, _ := handle(t, m, `{}`); done <- inc }()
@@ -716,6 +717,42 @@ func TestSaveUnderLoad(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+// What a plugin says besides its card is cut: 20 MB must not reach the server.
+func TestLongTexts(t *testing.T) {
+	m, dir := newTestModule(t, map[string]string{"p.lua": plug(`error(string.rep("x", 20 * 1024 * 1024))`)})
+	inc, _ := handle(t, m, `{}`)
+	if inc == nil || len(inc.Payload) > 5000 || !strings.Contains(string(inc.Payload), "(cut)") {
+		t.Errorf("event of %d bytes", len(inc.Payload))
+	}
+	writePlugin(t, dir, "p.lua", `return { api = 1, [string.rep("k", 1000000)] = 1, match = function() end, parse = function() end }`)
+	if v := m.list().Plugins[0]; v.State != "ok" || len(v.Warnings) != 1 || len(v.Warnings[0]) > 300 {
+		t.Errorf("warnings: %s, %d", v.State, len(v.Warnings))
+	}
+	writePlugin(t, dir, "p.lua", `return { api = 1, takes = { path = "/" .. string.rep("k", 1000000) }, parse = function() end }`)
+	if v := m.list().Plugins[0]; v.State != "error" || !strings.Contains(v.Error, "takes is over 8 KB") {
+		t.Errorf("takes: %s %.100s", v.State, v.Error)
+	}
+}
+
+// Of a.lua and a.lua.off the one that gives way is kept as a version.
+func TestSwitchWithBothFiles(t *testing.T) {
+	m, _ := newTestModule(t, map[string]string{"a.lua": plug(`return {}`), "a.lua.off": plug(`return { title = "old" }`)})
+	if code, out := api(t, m, "POST", "/api/plugins/a/off", ""); code != 200 || out["state"] != "off" {
+		t.Fatalf("%d %v", code, out)
+	}
+	if v := m.folder.versions("a"); len(v) != 1 {
+		t.Errorf("%d versions", len(v))
+	}
+	e, _ := m.find("a")
+	if err := os.Remove(m.folder.path("a", true)); err != nil {
+		t.Fatal(err)
+	}
+	var refused *apiError
+	if err := m.written(m.folder.turn(e, true)); !errors.As(err, &refused) || refused.status != 404 {
+		t.Errorf("gone meanwhile: %v", err)
+	}
 }
 
 func TestKept(t *testing.T) {

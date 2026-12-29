@@ -169,6 +169,9 @@ func readTakes(v lua.LValue) (*takes, error) {
 	if out.Method == "" && out.Path == "" && len(out.Headers)+len(out.Body) == 0 {
 		return nil, nil
 	}
+	if b, err := json.Marshal(out); err != nil || len(b) > maxTakes {
+		return nil, fmt.Errorf("takes is over %d KB", maxTakes>>10)
+	}
 	return out, nil
 }
 
