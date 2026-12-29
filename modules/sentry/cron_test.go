@@ -371,6 +371,7 @@ func TestCronSentryHTTP(t *testing.T) {
 
 func TestCronAPI(t *testing.T) {
 	db := setupTestDB(t)
+	withEvents(t, db)
 	now := time.Now().UTC()
 	mux := newCronMux(t, db, now)
 	serve(mux, "GET", "/ping/backup?project=shop", "")
