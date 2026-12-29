@@ -1,4 +1,4 @@
-// Package luaplugins turns JSON that no built-in module knows into event
+// Package luaplugins turns JSON and XML that no built-in module knows into event
 // cards with the user's own Lua files. Every plugin runs in
 // a process of its own.
 package luaplugins
@@ -22,8 +22,11 @@ import (
 // Type is the event type of every plugin's cards.
 const Type = "plugin"
 
-// maxBody: a larger body stays an HTTP dump.
-const maxBody = 1 << 20
+// Of a larger body no plugin hears, it stays an HTTP dump.
+const (
+	maxBody = 1 << 20 // JSON
+	maxXML  = 4 << 20 // a report of many tests
+)
 
 const defaultProject = "default"
 
@@ -114,7 +117,7 @@ func (h *handler) Priority() int { return 9998 }
 
 // Match leaves alone what a client sent to a named type, http-dump included.
 func (h *handler) Match(r *http.Request) bool {
-	return r.Header.Get("X-Buggregator-Detected-Type") == "" && r.ContentLength <= maxBody
+	return r.Header.Get("X-Buggregator-Detected-Type") == "" && r.ContentLength <= maxXML
 }
 
 type payload struct {
@@ -140,18 +143,20 @@ type requestInfo struct {
 // Handle returns nil when no plugin takes the request, with the body put
 // back for the HTTP dump.
 func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxXML+1))
 	rest := r.Body
 	r.Body = struct {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(body), rest), rest}
-	if err != nil || len(body) > maxBody || !isJSONDocument(body) {
+	format := bodyFormat(body)
+	if err != nil || format == "" {
 		return nil, nil
 	}
 
 	req := request{Method: r.Method, Path: r.URL.Path, Project: r.Header.Get("X-Buggregator-Project"),
-		Query: map[string]string{}, Headers: headerMap(r.Header), Body: body}
+		Query: map[string]string{}, Headers: headerMap(r.Header)}
+	req.setBody(format, body)
 	if req.Project == "" {
 		req.Project = defaultProject
 	}
@@ -160,9 +165,9 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	}
 
 	entries, _ := h.m.folder.current()
-	decoded := sync.OnceValue(func() any { return decodeBody(body) })
+	decoded := sync.OnceValue(func() any { return req.decoded() })
 	for _, e := range entries {
-		if e.off || e.err != "" || e.Listen != nil || e.Takes.miss(req.Method, req.Path, req.Headers, decoded) != "" {
+		if e.off || e.err != "" || !e.reads(format) || e.Takes.miss(req.Method, req.Path, req.Headers, decoded) != "" {
 			continue
 		}
 		res := e.call(&req)
@@ -216,6 +221,19 @@ func decodeBody(b []byte) any {
 	var v any
 	_ = d.Decode(&v)
 	return v
+}
+
+// bodyFormat says how plugins read a body; "" is not at all. XML is known by
+// its first letter only: a broken one is the plugin's, with the reason.
+func bodyFormat(b []byte) string {
+	t := bytes.TrimLeft(bytes.TrimPrefix(b, bom), " \t\r\n")
+	switch {
+	case len(b) <= maxXML && len(t) > 0 && t[0] == '<':
+		return formatXML
+	case len(b) <= maxBody && isJSONDocument(b):
+		return formatJSON
+	}
+	return ""
 }
 
 func isJSONDocument(b []byte) bool {

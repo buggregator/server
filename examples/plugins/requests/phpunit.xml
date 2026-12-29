@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="/app/phpunit.xml" tests="10" assertions="8" errors="1" failures="1" skipped="1" time="0.953048">
+    <testsuite name="shop" tests="10" assertions="8" errors="1" failures="1" skipped="1" time="0.953048">
+      <testsuite name="Shop\Tests\CartTest" file="/app/tests/CartTest.php" tests="10" assertions="8" errors="1" failures="1" skipped="1" time="0.953048">
+        <testcase name="testEmptyCartCostsNothing" file="/app/tests/CartTest.php" line="11" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.000759"/>
+        <testsuite name="Shop\Tests\CartTest::testTotal" tests="3" assertions="3" errors="0" failures="0" skipped="0" time="0.000335">
+          <testcase name="testTotal with data set &quot;one book&quot;" file="/app/tests/CartTest.php" line="17" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.000163"/>
+          <testcase name="testTotal with data set &quot;three books&quot;" file="/app/tests/CartTest.php" line="17" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.000094"/>
+          <testcase name="testTotal with data set &quot;free &quot;gift&quot; &lt;b&gt;&amp;&quot;" file="/app/tests/CartTest.php" line="17" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.000079"/>
+        </testsuite>
+        <testcase name="testDiscountIsInPercent" file="/app/tests/CartTest.php" line="29" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.000240">
+          <failure type="PHPUnit\Framework\ExpectationFailedException">Shop\Tests\CartTest::testDiscountIsInPercent
+A discount of 10 means 10 percent
+Failed asserting that 490 is identical to 450.
+
+/app/tests/CartTest.php:33</failure>
+        </testcase>
+        <testcase name="testNames" file="/app/tests/CartTest.php" line="36" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="0" time="0.000197">
+          <error type="TypeError">Shop\Tests\CartTest::testNames
+TypeError: Shop\Cart::names(): Return value must be of type string, array returned
+
+/app/src/Cart.php:28
+/app/tests/CartTest.php:40</error>
+        </testcase>
+        <testcase name="testCountMustBePositive" file="/app/tests/CartTest.php" line="43" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.000108"/>
+        <testcase name="testPaymentGateway" file="/app/tests/CartTest.php" line="49" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="0" time="0.000127">
+          <skipped/>
+        </testcase>
+        <testcase name="testSlowExport" file="/app/tests/CartTest.php" line="54" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.700513"/>
+        <testcase name="testSlowReport" file="/app/tests/CartTest.php" line="60" class="Shop\Tests\CartTest" classname="Shop.Tests.CartTest" assertions="1" time="0.250769"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

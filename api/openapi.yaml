@@ -3035,10 +3035,49 @@ paths:
           $ref: '#/components/responses/PluginError'
         '403':
           $ref: '#/components/responses/PluginError'
+        '404':
+          $ref: '#/components/responses/PluginError'
         '409':
           $ref: '#/components/responses/PluginError'
         '422':
           $ref: '#/components/responses/PluginError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/plugin-examples:
+    get:
+      tags:
+      - Plugins
+      operationId: pluginExamples
+      summary: List the ready plugins inside the server
+      description: To add one, save it - POST /api/plugins with example. Empty when plugins are off.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: Ready plugins in name order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  examples:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        title:
+                          type: string
+                          description: The first line of about.
+                        about:
+                          type: string
+                          description: Plain text with line breaks, the comment at the top of the file.
+                        source:
+                          type: string
+                        added:
+                          type: boolean
+                          description: A plugin of this name is in the folder, on or off, maybe changed since.
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/plugins/try:
@@ -8163,8 +8202,12 @@ components:
         takes:
           type: object
           nullable: true
-          description: What a request must have - method, path, headers, body. A value is true (is there) or the exact one.
+          description: What a request must have - format, method, path, headers, body. A value is true (is there) or the exact one. With listen beside it the plugin reads both.
           properties:
+            format:
+              type: string
+              enum: [json, xml, any]
+              description: Of the body; left out when the plugin does not say, which is json.
             method:
               type: string
             path:
@@ -8248,13 +8291,16 @@ components:
             description: What the person has to do in a container - keep the plugins, publish the plugin's port. Left out when there is nothing.
     PluginSaveInput:
       type: object
-      required: [name, source]
+      description: source with name, or example.
       properties:
         name:
           type: string
           pattern: '^[a-z0-9][a-z0-9_-]{0,63}$'
         source:
           type: string
+        example:
+          type: string
+          description: Instead of source, the name of a ready plugin; saved under name or its own name. 404 when there is none.
         overwrite:
           type: boolean
           default: false

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<checkstyle version="4.0.4">
+<file name="/app/src/Cart.php">
+ <error line="31" column="28" severity="error" message="Opening brace should be on a new line" source="Squiz.Functions.MultiLineFunctionDeclaration.BraceOnSameLine"/>
+ <error line="31" column="28" severity="error" message="Opening brace must be the last content on the line" source="Squiz.Functions.MultiLineFunctionDeclaration.ContentAfterBrace"/>
+ <error line="31" column="76" severity="error" message="Closing brace must be on a line by itself" source="Squiz.WhiteSpace.ScopeClosingBrace.ContentBefore"/>
+</file>
+</checkstyle>

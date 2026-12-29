@@ -1,6 +1,7 @@
 package luaplugins
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,13 +32,14 @@ type plugin struct {
 type info struct {
 	Takes    *takes   `json:"takes"`
 	HasMatch bool     `json:"has_match"`
-	Listen   *listen  `json:"listen,omitempty"` // instead of takes and match
+	Listen   *listen  `json:"listen,omitempty"`
 	Warnings []string `json:"warnings"`
 }
 
 // takes is what a request must have; the server checks it without Lua.
 // A value is true (is there) or the exact one.
 type takes struct {
+	Format  string         `json:"format,omitempty"` // of the body; empty: JSON
 	Method  string         `json:"method,omitempty"`
 	Path    string         `json:"path,omitempty"`
 	Headers map[string]any `json:"headers,omitempty"`
@@ -81,10 +83,10 @@ func load(name, source string) (*plugin, error) {
 	if p.Listen, p.cut, err = readListen(t.RawGetString("listen")); err != nil {
 		return nil, err
 	}
-	switch takes := p.Takes != nil || p.match != nil; {
-	case p.Listen != nil && takes:
-		return nil, errors.New("listen goes without takes and match: a plugin has a port of its own or reads HTTP requests")
-	case p.Listen == nil && !takes:
+	switch {
+	case p.Listen != nil && p.match != nil:
+		return nil, errors.New("listen goes without match: say in takes which HTTP requests the plugin reads too")
+	case p.Listen == nil && p.Takes == nil && p.match == nil:
 		return nil, errors.New("say what the plugin takes: takes with at least one key, match, or listen")
 	}
 	if p.parse = t.RawGetString("parse"); p.parse.Type() != lua.LTFunction {
@@ -134,6 +136,10 @@ func readTakes(v lua.LValue) (*takes, error) {
 		}
 		text, isText := v.(lua.LString)
 		switch k.String() {
+		case "format":
+			if out.Format = string(text); !slices.Contains([]string{formatJSON, formatXML, formatAny}, out.Format) {
+				err = errors.New("takes.format must be \"json\", \"xml\" or \"any\"")
+			}
 		case "method":
 			if out.Method = strings.ToUpper(string(text)); !isText || text == "" {
 				err = errors.New("takes.method must be one method, like \"POST\"")
@@ -174,7 +180,7 @@ func readTakes(v lua.LValue) (*takes, error) {
 	if err != nil {
 		return nil, err
 	}
-	if out.Method == "" && out.Path == "" && len(out.Headers)+len(out.Body) == 0 {
+	if out.Format == "" && out.Method == "" && out.Path == "" && len(out.Headers)+len(out.Body) == 0 {
 		return nil, nil
 	}
 	if b, err := json.Marshal(out); err != nil || len(b) > maxTakes {
@@ -208,6 +214,22 @@ func readConditions(v lua.LValue, at string, name func(string) string, value fun
 		}
 	})
 	return out, err
+}
+
+// Formats of a body, the values of takes.format.
+const (
+	formatJSON = "json"
+	formatXML  = "xml"
+	formatAny  = "any"
+)
+
+// reads reports whether HTTP requests with such a body are offered to the
+// plugin. XML only when it asks for it.
+func (i *info) reads(format string) bool {
+	if i.Takes == nil {
+		return i.HasMatch && format == formatJSON
+	}
+	return i.Takes.Format == formatAny || cmp.Or(i.Takes.Format, formatJSON) == format
 }
 
 // miss names the first thing that does not hold, "" when all do. body gives

@@ -33,7 +33,36 @@ type request struct {
 	Project string            `json:"project"`
 	Query   map[string]string `json:"query"`
 	Headers map[string]string `json:"headers"`
-	Body    json.RawMessage   `json:"body"`
+	Body    json.RawMessage   `json:"body,omitempty"`
+	XML     []byte            `json:"xml,omitempty"` // instead of Body
+}
+
+func (r *request) setBody(format string, body []byte) {
+	if format == formatXML {
+		r.XML = body
+	} else {
+		r.Body = body
+	}
+}
+
+func (r *request) format() string {
+	if r.XML != nil {
+		return formatXML
+	}
+	return formatJSON
+}
+
+// decoded is the body for takes.body; nil when it is broken XML.
+func (r *request) decoded() any {
+	if r.XML == nil {
+		return decodeBody(r.Body)
+	}
+	e, err := decodeXML(r.XML)
+	if err != nil {
+		return nil
+	}
+	b, _ := json.Marshal(e)
+	return decodeBody(b)
 }
 
 // job is one call of one plugin. Its source comes along: a worker keeps
@@ -166,7 +195,7 @@ func (j job) run(parsing func()) frame {
 	if j.Request == nil {
 		return frame{Info: &p.info}
 	}
-	if p.Listen != nil {
+	if p.Takes == nil && p.match == nil {
 		return frame{Error: "the plugin reads a port, not requests"}
 	}
 	arg, err := j.Request.lua(p.json)
@@ -220,6 +249,9 @@ func newState() (*lua.LState, luaJSON) {
 	t.RawSetString("encode", lua.LGoFunc(j.luaEncode))
 	t.RawSetString("decode", lua.LGoFunc(j.luaDecode))
 	l.SetGlobal("json", t)
+	t = l.NewTable()
+	t.RawSetString("decode", lua.LGoFunc(j.luaDecodeXML))
+	l.SetGlobal("xml", t)
 	return l, j
 }
 
@@ -242,7 +274,16 @@ func luaError(err error) error {
 }
 
 func (r *request) lua(j luaJSON) (lua.LValue, error) {
-	body, err := j.decode(r.Body)
+	var body lua.LValue
+	var err error
+	if r.XML != nil {
+		var e *element
+		if e, err = decodeXML(r.XML); err == nil {
+			body = e.lua(j)
+		}
+	} else {
+		body, err = j.decode(r.Body)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the body: %w", err)
 	}

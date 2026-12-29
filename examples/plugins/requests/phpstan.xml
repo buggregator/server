@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<checkstyle>
+<file name="src/Cart.php">
+  <error line="7" column="1" severity="error" message="Property Shop\Cart::$items type has no value type specified in iterable type array." source="missingType.iterableValue" />
+  <error line="28" column="1" severity="error" message="Method Shop\Cart::names() should return string but returns list." source="return.type" />
+  <error line="31" column="1" severity="error" message="Access to an undefined property Shop\Cart::$itmes." source="property.notFound" />
+  <error line="31" column="1" severity="error" message="Method Shop\Cart::last() has no return type specified." source="missingType.return" />
+</file>
+</checkstyle>
