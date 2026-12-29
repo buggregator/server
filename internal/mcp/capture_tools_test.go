@@ -44,7 +44,7 @@ func captureSession(t *testing.T) (session *sdkmcp.ClientSession, add func(uuid,
 
 	ctx := context.Background()
 	ct, st := sdkmcp.NewInMemoryTransports()
-	ss, err := mcpserver.NewServer(db, store, providers...).Connect(ctx, st, nil)
+	ss, err := mcpserver.NewServer(db, store, store, providers...).Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

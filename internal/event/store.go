@@ -46,6 +46,7 @@ type Store interface {
 	Store(ctx context.Context, ev Event) error
 	FindByUUID(ctx context.Context, uuid string) (*Event, error)
 	FindAll(ctx context.Context, opts FindOptions) ([]Event, error)
+	// Delete removes one event; ErrNotFound when there is none.
 	Delete(ctx context.Context, uuid string) error
 	// DeleteAll returns the uuids of the events it removed.
 	DeleteAll(ctx context.Context, opts DeleteOptions) ([]string, error)

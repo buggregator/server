@@ -21,7 +21,7 @@ import (
 
 func connectMCP(t *testing.T, db *sql.DB, store event.Store) *sdkmcp.ClientSession {
 	t.Helper()
-	server := mcpserver.NewServer(db, store)
+	server := mcpserver.NewServer(db, store, store)
 	ct, st := sdkmcp.NewInMemoryTransports()
 	ctx := context.Background()
 
@@ -325,6 +325,38 @@ func TestMCP_StoreFailure(t *testing.T) {
 			text := result.Content[0].(*sdkmcp.TextContent).Text
 			if !result.IsError || !strings.HasPrefix(text, "failed to load event some-uuid: ") {
 				t.Errorf("IsError = %v, text = %q; want a load failure", result.IsError, text)
+			}
+		})
+	}
+}
+
+// TestMCP_EventDelete: only a uuid that was stored is reported as deleted.
+func TestMCP_EventDelete(t *testing.T) {
+	db, store, _ := setupDB(t)
+	session := connectMCP(t, db, store)
+	if err := store.Store(context.Background(), event.Event{UUID: "e1", Type: "ray", Payload: []byte(`{}`), Project: "default"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if text := callTool(t, session, "event_delete", map[string]any{"uuid": "e1"}); text != "Event e1 deleted" {
+		t.Errorf("text = %q", text)
+	}
+	for name, uuid := range map[string]string{
+		"deleted already": "e1",
+		"unknown":         "00000000-0000-0000-0000-000000000000",
+		"malformed":       "not-a-uuid",
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+				Name:      "event_delete",
+				Arguments: map[string]any{"uuid": uuid},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := result.Content[0].(*sdkmcp.TextContent).Text
+			if want := "event not found: " + uuid; !result.IsError || text != want {
+				t.Errorf("IsError = %v, text = %q; want an error %q", result.IsError, text, want)
 			}
 		})
 	}

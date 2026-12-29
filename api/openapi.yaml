@@ -444,6 +444,8 @@ paths:
           $ref: '#/components/responses/StatusTrue'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
   /api/event/{uuid}/pin:

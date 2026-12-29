@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -477,13 +479,20 @@ func TestSQLiteStore_OnDelete(t *testing.T) {
 	}
 	store.Pin(ctx, "h5")
 
+	wantNotFound := func(err error) error {
+		if errors.Is(err, event.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("err = %v, want ErrNotFound", err)
+	}
 	steps := []struct {
 		name string
 		run  func() error
 		want []string
 	}{
 		{"single", func() error { return store.Delete(ctx, "h1") }, []string{"h1"}},
-		{"missing uuid", func() error { return store.Delete(ctx, "nope") }, nil},
+		{"missing uuid", func() error { return wantNotFound(store.Delete(ctx, "nope")) }, nil},
+		{"deleted already", func() error { return wantNotFound(store.Delete(ctx, "h1")) }, nil},
 		{"ids keep pinned", func() error {
 			_, err := store.DeleteAll(ctx, event.DeleteOptions{UUIDs: []string{"h4", "h5"}, KeepPinned: true})
 			return err
