@@ -112,6 +112,8 @@ type Config struct {
 	// Explain sends a Sentry error to a harnsy project's agents over h2a
 	// and shows their answers; off unless url and token are set.
 	Explain ExplainConfig `yaml:"explain"`
+	// Plugins are Lua files that turn unknown JSON into event cards (a trial).
+	Plugins PluginsConfig `yaml:"plugins"`
 	// GenAI sets the prices of models the built-in list lacks or has wrong.
 	GenAI   GenAIConfig `yaml:"genai"`
 	Version string      `yaml:"-"`
@@ -123,6 +125,11 @@ type Config struct {
 	MonologAddr   string `yaml:"-"`
 	VarDumperAddr string `yaml:"-"`
 	ProxyAddr     string `yaml:"-"`
+}
+
+// PluginsConfig configures the Lua plugins; off while dir is empty.
+type PluginsConfig struct {
+	Dir string `yaml:"dir"` // folder with the *.lua files
 }
 
 // GenAIConfig configures the LLM inspector (module genai).
@@ -530,6 +537,16 @@ func (m ModulesConfig) EnabledTypes() []string {
 	return enabled
 }
 
+// eventTypes are the event types the UI lists: the enabled modules, and
+// "plugin" when a plugins folder is set.
+func (c Config) eventTypes() []string {
+	types := c.Modules.EnabledTypes()
+	if c.Plugins.Dir != "" {
+		types = append(types, "plugin")
+	}
+	return types
+}
+
 // ListenPorts gives the port of each listener that is on, for /api/settings:
 // the setup help fills real values. A listener that is off, or whose address
 // has no fixed port, is left out; the UI then shows its default.
@@ -647,6 +664,7 @@ func LoadConfig() Config {
 	cfg.Storage.Path = coalesce(os.Getenv("STORAGE_PATH"), fileCfg.Storage.Path, "./storage")
 
 	// Metrics.
+	cfg.Plugins.Dir = coalesce(os.Getenv("PLUGINS_DIR"), fileCfg.Plugins.Dir)
 	cfg.Metrics.Enabled = fileCfg.Metrics.Enabled || os.Getenv("METRICS_ENABLED") == "true"
 	cfg.Metrics.Addr = coalesce(os.Getenv("METRICS_ADDR"), fileCfg.Metrics.Addr)
 

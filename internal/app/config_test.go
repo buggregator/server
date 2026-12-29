@@ -248,6 +248,7 @@ smtp_relay: {host: 127.0.0.1}
 broadcast: {apps: [{key: a, secret: b}], forward: "http://127.0.0.1:6001"}
 explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
 editor: {name: vscode}
+plugins: {dir: ./plugins}
 otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
 `), 0o600)
 	args, flags := os.Args, flag.CommandLine
@@ -261,6 +262,9 @@ otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
 		if name := v.Type().Field(i).Tag.Get("yaml"); name != "-" && v.Field(i).IsZero() {
 			t.Errorf("section %q of the file is lost (a new one: add it here and to LoadConfig)", name)
 		}
+	}
+	if types := cfg.eventTypes(); types[len(types)-1] != "plugin" {
+		t.Errorf("the UI does not list plugin events: %v", types)
 	}
 	// Sections with defaults are never zero: compare the values.
 	if cfg.OTLP != (OTLPConfig{GRPCAddr: "127.0.0.1:14317"}) {

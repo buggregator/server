@@ -125,6 +125,11 @@ explain:
   token: ${EXPLAIN_H2A_TOKEN:}   # the service pass's token (h2a_…); keep it secret
   to: ${EXPLAIN_H2A_TO:lead}     # default address: lead, or role:<id> from the pass; the panel can pick any address the pass may write to
 
+# Lua plugins (a trial): *.lua files that turn JSON no built-in module knows
+# into event cards. Empty = off. Examples: examples/plugins.
+plugins:
+  dir: ${PLUGINS_DIR:}
+
 # UI event lists: how much /api/events and /api/events/preview return
 ui:
   default_limit: ${UI_DEFAULT_LIMIT:}       # Events returned when the request has no limit param. Empty or 0 = unlimited
