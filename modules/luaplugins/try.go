@@ -195,7 +195,7 @@ func (out *tryResult) run(ctx context.Context, w *process, in tryInput, ev *even
 	}
 	start := time.Now()
 	res = w.do(job{Name: in.Name, Source: in.Source, Request: req}, limit)
-	out.DurationMs = since(start)
+	out.DurationMs = millis(time.Since(start))
 	out.Taken, out.Card, out.Error = res.parsing, res.Card, res.Error
 	out.Warnings = append(out.Warnings, res.Warnings...)
 	if !out.Taken && out.Error == "" {
@@ -207,7 +207,7 @@ func (out *tryResult) run(ctx context.Context, w *process, in tryInput, ev *even
 	return nil
 }
 
-func since(start time.Time) float64 { return float64(time.Since(start).Microseconds()) / 1000 }
+func millis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // runPort does what the port would with a client that sends the bytes and
 // closes its sending side.
@@ -219,7 +219,10 @@ func (out *tryResult) runPort(ctx context.Context, w *process, in tryInput, l *l
 		return last
 	}
 	c := cutter{listen: l, ask: do, buf: sent, eof: true}
-	defer func() { out.Taken, out.Rest = len(out.Messages) > 0, c.buf }()
+	var ran time.Duration
+	defer func() {
+		out.Taken, out.Rest, out.DurationMs = len(out.Messages) > 0, c.buf, millis(ran)
+	}()
 	for len(c.buf) > 0 && ctx.Err() == nil {
 		if len(out.Messages) == maxTried {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("only the first %d messages were run", maxTried))
@@ -239,10 +242,11 @@ func (out *tryResult) runPort(ctx context.Context, w *process, in tryInput, l *l
 		at.Number++
 		start := time.Now()
 		res := do(job{Message: &at})
+		took := time.Since(start)
+		ran += took
 		one := tryMessage{Bytes: msg, Card: res.Card, Reply: res.Reply, Error: res.Error,
-			Warnings: append([]string{}, res.Warnings...), Close: res.Close, DurationMs: since(start)}
+			Warnings: append([]string{}, res.Warnings...), Close: res.Close, DurationMs: millis(took)}
 		out.Messages = append(out.Messages, one)
-		out.DurationMs += one.DurationMs
 		if res.State != nil {
 			at.State = *res.State
 		}
