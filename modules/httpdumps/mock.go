@@ -52,8 +52,8 @@ type MockRule struct {
 	Template bool `json:"template"`
 	// Seed, when not 0, makes a template's fake data the same on every request.
 	Seed int64 `json:"seed"`
-	// Conditions on request headers and JSON body fields (#512); all must
-	// hold. Empty: method, path and project alone decide.
+	// Conditions on request headers, JSON body fields and form fields (#512,
+	// #556); all must hold. Empty: method, path and project alone decide.
 	Conditions []MockCondition `json:"conditions"`
 	// ProxyTo, when set, forwards the request to that API instead of
 	// answering (#530): status, headers and body are not used. Only rules of

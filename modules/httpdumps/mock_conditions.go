@@ -10,9 +10,9 @@ import (
 	"strings"
 )
 
-// Mock rule conditions (#512): a rule may also require request headers and
-// JSON body fields. All conditions must hold, besides method, path and
-// project; a rule whose conditions fail is skipped.
+// Mock rule conditions (#512): a rule may also require request headers, JSON
+// body fields and form fields (#556). All conditions must hold, besides
+// method, path and project; a rule whose conditions fail is skipped.
 
 const (
 	MaxMockConditions     = 20
@@ -24,6 +24,7 @@ const (
 const (
 	MockInHeader = "header"
 	MockInBody   = "body"
+	MockInForm   = "form"
 )
 
 // Comparisons. A missing field never equals: equals and exists fail on it,
@@ -36,8 +37,9 @@ const (
 )
 
 // MockCondition is one requirement on the request. Name is a header name
-// (any case) or a JSON body path: card.number, items.0.id, items.*.id (any
-// item); $.card.number and items[0].id are read the same.
+// (any case), a JSON body path: card.number, items.0.id, items.*.id (any
+// item); $.card.number and items[0].id are read the same; or the decoded key
+// of a form field as the client sent it: metadata[order_id], expand[0].
 type MockCondition struct {
 	In    string `json:"in"`
 	Name  string `json:"name"`
@@ -70,8 +72,8 @@ func normalizeConditions(cs []MockCondition, errs ValidationError) []MockConditi
 			c.Op = MockOpEquals
 		}
 		switch {
-		case c.In != MockInHeader && c.In != MockInBody:
-			errs[key] = `in must be "header" or "body"`
+		case c.In != MockInHeader && c.In != MockInBody && c.In != MockInForm:
+			errs[key] = `in must be "header", "body" or "form"`
 		case c.Name == "":
 			errs[key] = "name is required"
 		case len(c.Name) > maxMockConditionName:
@@ -133,6 +135,12 @@ func (c MockCondition) holds(req *mockRequest) bool {
 		if req != nil {
 			if v, ok := req.jsonNumbers(); ok {
 				found = lookupBody(v, bodyPath(c.Name))
+			}
+		}
+	case MockInForm:
+		if req != nil {
+			for _, v := range req.form()[c.Name] {
+				found = append(found, v)
 			}
 		}
 	}

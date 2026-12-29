@@ -114,6 +114,79 @@ func TestMockRuleNormalize_Conditions(t *testing.T) {
 	}
 }
 
+// Form fields (#556); the body is what stripe-php sends for customers->create.
+func TestMockCondition_Form(t *testing.T) {
+	const ct = "application/x-www-form-urlencoded"
+	stripe := `name=Jane+Doe&email=jane.doe%40example.com&metadata[order_id]=1001&expand[0]=customer&tag=a&tag=b&empty=`
+	encoded := `name=Jane%20Doe&metadata%5Border_id%5D=1001`
+	tests := []struct {
+		name, ct, body, field, op, value string
+		want                             bool
+	}{
+		{"plus is a space", ct, stripe, "name", "equals", "Jane Doe", true},
+		{"%20 is a space", ct, encoded, "name", "equals", "Jane Doe", true},
+		{"value decoded", ct, stripe, "email", "equals", "jane.doe@example.com", true},
+		{"value is case-sensitive", ct, stripe, "name", "equals", "jane doe", false},
+		{"value is text, not a number", ct, stripe, "metadata[order_id]", "equals", "1001.0", false},
+		{"brackets", ct, stripe, "metadata[order_id]", "equals", "1001", true},
+		{"encoded brackets", ct, encoded, "metadata[order_id]", "equals", "1001", true},
+		{"list index", ct, stripe, "expand[0]", "equals", "customer", true},
+		{"no dot path", ct, stripe, "metadata.order_id", "exists", "", false},
+		{"any of repeated", ct, stripe, "tag", "equals", "b", true},
+		{"not_equals over repeated", ct, stripe, "tag", "not_equals", "b", false},
+		{"empty value exists", ct, stripe, "empty", "exists", "", true},
+		{"empty value equals", ct, stripe, "empty", "equals", "", true},
+		{"missing never equals", ct, stripe, "phone", "equals", "", false},
+		{"missing not_equals", ct, stripe, "phone", "not_equals", "1", true},
+		{"missing exists", ct, stripe, "phone", "exists", "", false},
+		{"missing not_exists", ct, stripe, "phone", "not_exists", "", true},
+		{"charset", "Application/X-WWW-Form-Urlencoded; charset=utf-8", stripe, "tag", "equals", "a", true},
+		{"no Content-Type", "", stripe, "tag", "equals", "a", true},
+		{"broken pair keeps the rest", ct, "a=%zz&b=2", "b", "equals", "2", true},
+		{"another type, equals", "text/plain", stripe, "tag", "equals", "a", false},
+		{"another type, not_equals", "application/json", stripe, "tag", "not_equals", "a", true},
+		{"another type, exists", "application/json", stripe, "tag", "exists", "", false},
+		{"another type, not_exists", "application/json", stripe, "tag", "not_exists", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &mockRequest{Header: http.Header{}, Body: []byte(tt.body)}
+			if tt.ct != "" {
+				req.Header.Set("Content-Type", tt.ct)
+			}
+			if got := (MockCondition{In: "form", Name: tt.field, Op: tt.op, Value: tt.value}).holds(req); got != tt.want {
+				t.Errorf("holds = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMockServer_FormConditions(t *testing.T) {
+	env := newMockEnv(t, nil)
+	env.create(t, `{"name":"customer","method":"POST","path":"/v1/customers","template":true,
+		"body":"{\"order\": {{ form \"metadata[order_id]\" | json }}}",
+		"conditions":[{"in":"form","name":"email","value":"jane.doe@example.com"}]}`)
+	hdr := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+
+	w := env.do(t, "POST", "/mock/v1/customers", "email=jane.doe%40example.com&metadata[order_id]=1001", hdr)
+	if w.Code != 200 || w.Body.String() != `{"order": "1001"}` {
+		t.Errorf("match: %d %s", w.Code, w.Body.String())
+	}
+	// The conditions read the body, the captured request still has it.
+	ev, _ := json.Marshal(env.requests(t, "")[0])
+	if !strings.Contains(string(ev), `"metadata[order_id]":"1001"`) {
+		t.Errorf("captured request lost its form: %s", ev)
+	}
+
+	if w = env.do(t, "POST", "/mock/v1/customers", "name=Jane", hdr); w.Code != 404 {
+		t.Errorf("no email: %d %s", w.Code, w.Body.String())
+	}
+	near, _ := json.Marshal(mockField(t, env.requests(t, "")[0])["near"])
+	if !strings.Contains(string(near), `"detail":"form email equals"`) || strings.Contains(string(near), "jane.doe") {
+		t.Errorf("near = %s", near)
+	}
+}
+
 // The issue's case: one endpoint, two answers by a body field and a header;
 // a rule without conditions below catches the rest.
 func TestMockServer_Conditions(t *testing.T) {

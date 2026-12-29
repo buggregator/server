@@ -11435,9 +11435,11 @@ components:
           enum:
           - header
           - body
+          - form
+          description: header; body = a field of a JSON body; form = a field of an application/x-www-form-urlencoded body.
         name:
           type: string
-          description: Header name (any case), or JSON body path like a.b, items.0.id, items.*.id.
+          description: 'Header name (any case), JSON body path like a.b, items.0.id, items.*.id, or form key as sent, brackets included, like metadata[order_id].'
         op:
           type: string
           enum:
@@ -11448,7 +11450,7 @@ components:
           default: equals
         value:
           type: string
-          description: Compared by the field's type. Not used by exists and not_exists.
+          description: A JSON body field is compared by its type, a header or a decoded form field exactly. Not used by exists and not_exists.
     MockValidationError:
       type: object
       required:

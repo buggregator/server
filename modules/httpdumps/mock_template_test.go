@@ -63,6 +63,12 @@ func TestMockTemplate_Helpers(t *testing.T) {
 		}
 	}
 
+	// form reads an urlencoded body; the first of repeated values.
+	f := &mockRequest{Body: []byte("name=Jane+Doe&metadata%5Border_id%5D=1001&tag=a&tag=b")}
+	if got, err := renderBody(t, MockRule{Path: "/", Body: `{{ form "name" }}|{{ form "metadata[order_id]" }}|{{ form "tag" }}|{{ form "none" }}`, Template: true}, f); err != nil || got != `Jane Doe|1001|a|` {
+		t.Errorf("form = %q, %v", got, err)
+	}
+
 	// bodyRaw echoes; a non-JSON body gives nothing to body.
 	r := &mockRequest{Body: []byte("plain text")}
 	if got, _ := renderBody(t, MockRule{Path: "/", Body: `{{ bodyRaw }}|{{ body "a" | json }}`, Template: true}, r); got != `plain text|null` {
