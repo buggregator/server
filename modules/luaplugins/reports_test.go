@@ -154,6 +154,7 @@ func TestReports(t *testing.T) {
 		{head + "\n<checkstyle>\n</checkstyle>\n", "PHPStan: no problems", "clean"},
 		{head + "\n<checkstyle version=\"4.0.4\">\n</checkstyle>\n", "PHP_CodeSniffer: no problems", "clean"},
 		{`{"runs":[{"tool":{"driver":{"name":"T"}},"results":[{"message":{"text":"m"}}]}]}`, "T: 1 problem in 1 file", "1 warning"},
+		{`<testsuites/>`, "no tests ran", "no tests"},
 		{read("requests/phpunit.teamcity.txt"), "shop: 2 of 10 tests failed", "failed"}, // over the port only
 	}
 	for i, c := range reports {
@@ -178,7 +179,7 @@ func TestReports(t *testing.T) {
 	if p := s.wait(t, len(reports)+1)[len(reports)]; !strings.Contains(p.Error, "not whole: xml.decode") {
 		t.Errorf("cut = %s", p.Error)
 	}
-	if p := send("/reports/eslint", read("requests/eslint.json")); p.Plugin != "eslint" || !strings.HasPrefix(p.Title, "ESLint: ") {
+	if p := send("/reports/eslint", read("requests/eslint.json")); p.Plugin != "eslint" || p.Title != "ESLint: 4 problems in 1 file" {
 		t.Errorf("eslint = %+v", p)
 	}
 }

@@ -23,7 +23,7 @@ return {
     for rule, n in pairs(rules) do kinds[#kinds + 1] = { n, rule } end
     table.sort(kinds, function(a, b) return a[1] > b[1] or a[1] == b[1] and a[2] < b[2] end)
     return {
-      title = "ESLint: " .. all .. " problems in " .. files .. " files",
+      title = "ESLint: " .. all .. (all == 1 and " problem in " or " problems in ") .. files .. (files == 1 and " file" or " files"),
       labels = { { text = errors .. " error", color = "red" }, { text = warnings .. " warning", color = "yellow" }, "linter" },
       blocks = {
         { type = "table", title = "By kind", columns = { "Count", "Rule" }, rows = kinds },

@@ -152,7 +152,7 @@ local function testCard(run)
     add { type = "table", title = "Skipped: " .. #rows .. " of " .. #skipped, columns = { "Test", "File", "Reason" }, rows = rows }
   end
 
-  local labels = { { text = #bad > 0 and "failed" or "passed", color = #bad > 0 and "red" or all == 0 and "yellow" or "green" }, "tests", time }
+  local labels = { { text = #bad > 0 and "failed" or all == 0 and "no tests" or "passed", color = #bad > 0 and "red" or all == 0 and "yellow" or "green" }, "tests", time }
   if #skipped > 0 then labels[#labels + 1] = { text = #skipped .. " skipped", color = "yellow" } end
   return {
     title = cut((run.name and run.name .. ": " or "") .. title, 250), labels = labels, blocks = blocks,
