@@ -106,7 +106,7 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			body = ruleBody
 		}
 	}
-	setMockSecurityHeaders(h)
+	SetMockSecurityHeaders(h)
 	setSniffedContentType(h, status, body)
 
 	sent := mockSent{Status: status, Headers: h, Body: body, DelayMs: delayMs, TemplateError: templateErr}
@@ -164,7 +164,9 @@ func scopeMockCookie(v string) string {
 	return c.String()
 }
 
-func setMockSecurityHeaders(h http.Header) {
+// SetMockSecurityHeaders keeps an answer written by the user or a plugin from
+// acting as the Buggregator page.
+func SetMockSecurityHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "sandbox")
 	h.Set("X-Content-Type-Options", "nosniff")
 }

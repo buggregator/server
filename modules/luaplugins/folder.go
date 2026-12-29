@@ -459,12 +459,17 @@ func (e *entry) halted() (why string, until time.Time) {
 }
 
 // call runs the plugin on a request.
-func (e *entry) call(req *request) result {
+func (e *entry) call(req *request) result { return e.send(job{Request: req}, e.limit) }
+
+// send runs a job of the plugin, unless it is halted; the job waits at most
+// wait for others before it.
+func (e *entry) send(j job, wait time.Duration) result {
 	ready := func() string { why, _ := e.halted(); return why }
 	if why := ready(); why != "" {
 		return notRun("%s", why)
 	}
-	return e.run(job{Name: e.name, Source: e.source, Request: req}, ready, e.killed)
+	j.Name, j.Source = e.name, e.source
+	return e.run(j, wait, ready, e.killed)
 }
 
 // ok notes a call without an error, with a card or not.
@@ -481,7 +486,7 @@ func (e *entry) ok(card bool) {
 }
 
 // fail notes a failed call; took: the request was the plugin's. event is the
-// uuid of the HTTP dump that holds it.
+// uuid of the event that holds it.
 func (e *entry) fail(res result, took bool, event string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

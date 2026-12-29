@@ -155,7 +155,7 @@ func (m *mockServer) forward(w http.ResponseWriter, r *http.Request, path, proje
 		body = append(body, '\n')
 		h := w.Header()
 		h.Set("Content-Type", "application/json")
-		setMockSecurityHeaders(h)
+		SetMockSecurityHeaders(h)
 		m.store(r, project, rule, mockSent{Status: status, Headers: h, Body: body}, fwd, nil)
 		w.WriteHeader(status)
 		if r.Method != http.MethodHead {
@@ -235,7 +235,7 @@ func (m *mockServer) forward(w http.ResponseWriter, r *http.Request, path, proje
 	}
 	// The answer is served from the UI's origin: keep it in an opaque
 	// origin, whatever the API sent.
-	setMockSecurityHeaders(h)
+	SetMockSecurityHeaders(h)
 	w.WriteHeader(resp.StatusCode)
 
 	// Stream to the client (flushing, for event streams) and keep a copy.

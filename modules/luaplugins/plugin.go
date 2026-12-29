@@ -24,12 +24,14 @@ type plugin struct {
 	l            *lua.LState
 	json         luaJSON
 	match, parse lua.LValue // match may be nil
+	cut          lua.LValue // listen.message as a function, or nil
 }
 
 // info is what the server keeps of a loaded file.
 type info struct {
 	Takes    *takes   `json:"takes"`
 	HasMatch bool     `json:"has_match"`
+	Listen   *listen  `json:"listen,omitempty"` // instead of takes and match
 	Warnings []string `json:"warnings"`
 }
 
@@ -55,7 +57,7 @@ func load(name, source string) (*plugin, error) {
 	}
 	t, ok := def.(*lua.LTable)
 	if !ok {
-		return nil, errors.New("the file must return a table with api, takes or match, and parse")
+		return nil, errors.New("the file must return a table with api, takes, match or listen, and parse")
 	}
 	v := t.RawGetString("api")
 	api, ok := luaInt(v)
@@ -76,13 +78,19 @@ func load(name, source string) (*plugin, error) {
 		}
 		p.match, p.HasMatch = m, true
 	}
-	if p.Takes == nil && p.match == nil {
-		return nil, errors.New("say what the plugin takes: takes with at least one key, or match")
+	if p.Listen, p.cut, err = readListen(t.RawGetString("listen")); err != nil {
+		return nil, err
+	}
+	switch takes := p.Takes != nil || p.match != nil; {
+	case p.Listen != nil && takes:
+		return nil, errors.New("listen goes without takes and match: a plugin has a port of its own or reads HTTP requests")
+	case p.Listen == nil && !takes:
+		return nil, errors.New("say what the plugin takes: takes with at least one key, match, or listen")
 	}
 	if p.parse = t.RawGetString("parse"); p.parse.Type() != lua.LTFunction {
 		return nil, errors.New("parse must be a function")
 	}
-	p.Warnings = unknownKeys(t, "", "api", "takes", "match", "parse")
+	p.Warnings = unknownKeys(t, "", "api", "takes", "match", "listen", "parse")
 	return p, nil
 }
 

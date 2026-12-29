@@ -151,10 +151,10 @@ func newLane(p *workers) *lane {
 	return l
 }
 
-// run gives j to the plugin's process when its turn comes. ready is asked
+// run gives j to the plugin's process when its turn comes, within wait. ready is asked
 // then: while the event waited the plugin may have been paused. killed hears of
 // a failure that ended the process before the next event has its turn.
-func (l *lane) run(j job, ready func() string, killed func(result)) result {
+func (l *lane) run(j job, wait time.Duration, ready func() string, killed func(result)) result {
 	if l.waiting.Add(1) > maxQueue+1 {
 		l.waiting.Add(-1)
 		return notRun("not run: %d events already wait for the plugin", maxQueue)
@@ -162,8 +162,8 @@ func (l *lane) run(j job, ready func() string, killed func(result)) result {
 	defer l.waiting.Add(-1)
 	select {
 	case l.turn <- struct{}{}:
-	case <-time.After(l.limit):
-		return notRun("not run: the plugin was busy with other events for %s", l.limit)
+	case <-time.After(wait):
+		return notRun("not run: the plugin was busy with other events for %s", wait)
 	}
 	defer func() { <-l.turn }()
 	if why := ready(); why != "" {

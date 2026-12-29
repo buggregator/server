@@ -41,7 +41,9 @@ type request struct {
 type job struct {
 	Name    string        `json:"name"`
 	Source  string        `json:"source"`
-	Request *request      `json:"request,omitempty"` // nil: only load the file
+	Request *request      `json:"request,omitempty"`
+	Message *message      `json:"message,omitempty"` // with neither: only load the file
+	Cut     bool          `json:"cut,omitempty"`     // Message is what has arrived: find its end
 	Limit   time.Duration `json:"limit"`             // the server's time cap
 }
 
@@ -56,6 +58,13 @@ type frame struct {
 	Card     *Card    `json:"card,omitempty"` // nil with no Error: match said no
 	Warnings []string `json:"warnings,omitempty"`
 	Error    string   `json:"error,omitempty"`
+
+	HTTPReply *httpReply `json:"http_reply,omitempty"`
+	// Of a message on a port.
+	Whole int     `json:"whole,omitempty"` // of a Cut: bytes of the first message, 0: not known yet
+	Reply []byte  `json:"reply,omitempty"`
+	State *[]byte `json:"state,omitempty"` // nil: as it was; empty: none
+	Close bool    `json:"close,omitempty"`
 }
 
 // RunWorker serves jobs from in until it ends.
@@ -145,8 +154,20 @@ func (j job) run(parsing func()) frame {
 	if err != nil {
 		return frame{Error: err.Error()}
 	}
+	if j.Message != nil {
+		switch {
+		case p.Listen == nil || j.Cut && p.cut == nil:
+			return frame{Error: "the plugin has no port"}
+		case j.Cut:
+			return p.cutMessage(j.Message.Bytes)
+		}
+		return p.parseMessage(j.Message, j.Name)
+	}
 	if j.Request == nil {
 		return frame{Info: &p.info}
+	}
+	if p.Listen != nil {
+		return frame{Error: "the plugin reads a port, not requests"}
 	}
 	arg, err := j.Request.lua(p.json)
 	if err != nil {
@@ -166,11 +187,19 @@ func (j job) run(parsing func()) frame {
 	if err != nil {
 		return frame{Error: err.Error()}
 	}
-	card, warnings, err := readCard(v, j.Name)
+	t, ok := v.(*lua.LTable)
+	if !ok {
+		return frame{Error: fmt.Sprintf("parse must return a table, got %s", v.Type())}
+	}
+	card, warnings, err := readCard(t, j.Name, "reply")
 	if err != nil {
 		return frame{Error: err.Error()}
 	}
-	return frame{Card: card, Warnings: warnings}
+	reply, err := readHTTPReply(t.RawGetString("reply"))
+	if err != nil {
+		return frame{Error: err.Error()}
+	}
+	return frame{Card: card, Warnings: warnings, HTTPReply: reply}
 }
 
 // newState opens only libraries without a way out: no package, debug, files

@@ -3047,7 +3047,7 @@ paths:
       - Plugins
       operationId: pluginTry
       summary: Run a plugin on a stored request
-      description: Stores nothing. The answer is 200 also when the plugin fails; error says why.
+      description: Stores nothing. The answer is 200 also when the plugin fails; error says why. A plugin with a port of its own is refused (422).
       security:
       - authToken: []
       requestBody:
@@ -8174,6 +8174,19 @@ components:
               additionalProperties: true
         has_match:
           type: boolean
+        listen:
+          type: object
+          description: Only of a plugin with a TCP port of its own. When the port is not open, error says why.
+          properties:
+            port:
+              type: integer
+            open:
+              type: boolean
+            connections:
+              type: integer
+            refused:
+              type: integer
+              description: Connections over the limit of 64, closed at once.
         modified_at:
           type: string
           format: date-time
@@ -8198,7 +8211,7 @@ components:
               format: date-time
             event:
               type: string
-              description: UUID of the http-dump that holds the request, or empty.
+              description: UUID of the http-dump that holds the request, or of the plugin event that holds a port's message, or empty.
         source:
           type: string
           description: Only of one plugin.
@@ -8275,6 +8288,18 @@ components:
           type: array
           items:
             type: string
+        reply:
+          type: object
+          description: What the sender would get, when the plugin answers itself.
+          properties:
+            status:
+              type: integer
+            headers:
+              type: object
+              additionalProperties:
+                type: string
+            body:
+              type: string
         duration_ms:
           type: number
     GenAICall:
