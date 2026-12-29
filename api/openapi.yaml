@@ -2019,8 +2019,8 @@ paths:
       - Mocks
       operationId: mockImportOpenAPI
       summary: Create mock rules from an OpenAPI spec
-      description: Give the spec text or a URL to download it from (not both). The import replaces all stored rules of the
-        group in one step. Content-Type must be application/json.
+      description: Give the spec text, a URL to download it from, or a known service. operations picks a part of the spec.
+        The import replaces all stored rules of the group in one step, edited ones included, unless add is true. Content-Type must be application/json.
       security:
       - authToken: []
       requestBody:
@@ -2040,14 +2040,77 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
         '422':
-          description: Invalid spec or url, or no operation could be imported.
+          description: Invalid spec, url or service, an operation the spec does not have, or no operation could be imported.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/MockValidationError'
         '500':
           $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/mocks/import/openapi/operations:
+    post:
+      tags:
+      - Mocks
+      operationId: mockListOpenAPIOperations
+      summary: List the operations of an OpenAPI spec
+      description: Reads the spec as an import does and stores nothing. operations of the body is ignored. Content-Type must
+        be application/json.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MockOpenAPIImport'
+      responses:
+        '200':
+          description: Operations of the spec.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockOpenAPIOperations'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Invalid spec, unknown service, or the url could not be downloaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/mocks/services:
+    get:
+      tags:
+      - Mocks
+      operationId: mockListServices
+      summary: List the services whose API can be mocked by name
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: Known services.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MockService'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/mocks/order:
@@ -11623,25 +11686,126 @@ components:
           description: Template error, or null.
     MockOpenAPIImport:
       type: object
-      description: Give spec or url, not both.
+      description: Give one of spec, url and service.
       properties:
         spec:
           type: string
-          description: Spec text, YAML or JSON, at most 5 MB.
+          description: Spec text, YAML (at most 10 MB) or JSON (at most 20 MB).
         url:
           type: string
-          description: http or https URL to download the spec from (10 s timeout, at most 5 MB).
+          description: http or https URL to download the spec from (30 s timeout, the same sizes).
+        service:
+          type: string
+          description: ID of a service from GET /api/mocks/services; its spec is downloaded from the service.
         project:
           type: string
           description: Project of the rules. Empty means every project.
         group:
           type: string
-          description: Group name. Default openapi:<title>, or openapi:<project>:<title> with a project.
+          description: Group name. Default openapi:<title>, or openapi:<project>:<title> with a project; the title is
+            the service's name for a service.
         base_path:
           type:
           - string
           - 'null'
           description: 'Prefix for every path. Null or missing: path of servers[0].url. Empty: none.'
+        operations:
+          type: array
+          items:
+            type: string
+          example:
+          - POST /v1/customers
+          - GET /v1/customers/{customer}
+          description: 'Only these operations, as POST /api/mocks/import/openapi/operations names them. The path may have
+            the base path; names of path parameters do not matter. Empty: the usual ones of a service, every operation of
+            a spec or url. ["*"]: every operation.'
+        add:
+          type: boolean
+          default: false
+          description: Keep the rules the group has, edited ones included, and add only the operations it lacks; rules of
+            the answer are the added ones. False replaces the group.
+    MockService:
+      type: object
+      required:
+      - id
+      - name
+      - description
+      - url
+      - operations
+      properties:
+        id:
+          type: string
+          example: stripe
+        name:
+          type: string
+          example: Stripe
+        description:
+          type: string
+        url:
+          type: string
+          description: The OpenAPI spec the service publishes.
+        operations:
+          type: array
+          items:
+            type: string
+          description: Operations an import takes when it names none.
+    MockOpenAPIOperation:
+      type: object
+      required:
+      - operation
+      - method
+      - path
+      - name
+      - summary
+      - tags
+      - deprecated
+      - recommended
+      properties:
+        operation:
+          type: string
+          description: What operations of an import takes.
+          example: POST /chat/completions
+        method:
+          type: string
+        path:
+          type: string
+          description: Path of the rule, with the base path.
+          example: /v1/chat/completions
+        name:
+          type: string
+          description: operationId of the spec, or empty.
+        summary:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        deprecated:
+          type: boolean
+        recommended:
+          type: boolean
+          description: One of the service's usual operations. Always false without service.
+    MockOpenAPIOperations:
+      type: object
+      required:
+      - title
+      - group
+      - base_path
+      - operations
+      properties:
+        title:
+          type: string
+          description: Spec title.
+        group:
+          type: string
+          description: Group an import with the same fields replaces.
+        base_path:
+          type: string
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/MockOpenAPIOperation'
+          description: Every operation, in the spec's order.
     MockOpenAPISkip:
       type: object
       required:

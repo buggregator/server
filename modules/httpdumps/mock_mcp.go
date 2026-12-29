@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -369,13 +370,40 @@ func registerMockTools(server *sdkmcp.Server, rules *mockStore, requests mockReq
 	})
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name: "mock_services_list",
+		Description: "Popular services (Stripe, OpenAI, PayPal, Twilio…) whose API can be mocked by id with mock_import_openapi, no spec needed: the spec is downloaded from the service itself. " +
+			"operations are the ones an import takes when you name none.",
+	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, _ struct{}) (*sdkmcp.CallToolResult, any, error) {
+		return mockToolResult(map[string]any{"services": mockServices}), nil, nil
+	})
+
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name: "mock_openapi_operations",
+		Description: "List the operations of an OpenAPI spec without importing anything, to choose the operations for mock_import_openapi. Give spec, url or service as there. " +
+			"search keeps the operations with every word of it in the method, path, name, summary or tags. Returns total (all that match) and the first limit of them; path is where the mock answers, under /mock.",
+	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in mockOperationsInput) (*sdkmcp.CallToolResult, any, error) {
+		res, err := listOpenAPI(ctx, rules, OpenAPIImport{Spec: in.Spec, URL: in.URL, Service: in.Service, BasePath: in.BasePath})
+		if err != nil {
+			return nil, nil, err
+		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+		found := searchOperations(res.Operations, in.Search)
+		return mockToolResult(map[string]any{"title": res.Title, "base_path": res.BasePath, "total": len(found),
+			"operations": found[:min(limit, 500, len(found))]}), nil, nil
+	})
+
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "mock_import_openapi",
-		Description: "Import an OpenAPI 3.0/3.1 spec (YAML or JSON; text in spec, or url to download, http/https, at most 5 MB, 10 s): one rule per operation, in one group. " +
+		Description: "Import an OpenAPI 3.0/3.1 spec (YAML or JSON; text in spec, url to download, http/https, or a service of mock_services_list; at most 20 MB, YAML 10 MB): one rule per operation, in one group. " +
+			"operations takes only the ones your code calls, e.g. [\"POST /v1/payment_intents\"] (find them with mock_openapi_operations); without it a service gives its usual ones and a spec all of them, at most 500 rules per project. " +
 			"Status = the lowest 2xx response; body = the spec's example as is, else a template built from the schema with fake data (edit it afterwards like any rule). " +
 			"Path params: a root field named like a param (or id for the last one) echoes it. Paths get servers[0].url's path in front unless base_path is given (\"\" = none). " +
-			"Re-importing the same group replaces its rules. Local $refs only; oneOf/anyOf take the first option. Returns the rules and the skipped operations with reasons.",
+			"Re-importing the same group replaces its rules, edits included; add=true keeps them and adds only the operations the group lacks. Local $refs only; oneOf/anyOf take the first option. Returns the rules and the skipped operations with reasons.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in mockImportInput) (*sdkmcp.CallToolResult, any, error) {
-		res, err := importOpenAPI(ctx, rules, OpenAPIImport(in), "mcp")
+		res, err := importOpenAPI(ctx, rules, in.toImport(), "mcp")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -401,9 +429,40 @@ func registerMockTools(server *sdkmcp.Server, rules *mockStore, requests mockReq
 type mockImportInput struct {
 	Spec     string  `json:"spec,omitempty" jsonschema:"The spec text, YAML or JSON"`
 	URL      string  `json:"url,omitempty" jsonschema:"Or where to download the spec (http/https)"`
+	Service  string  `json:"service,omitempty" jsonschema:"Or the id of a service from mock_services_list, e.g. stripe"`
 	Project  string  `json:"project,omitempty" jsonschema:"Project of the rules; empty = every project"`
 	Group    string  `json:"group,omitempty" jsonschema:"Group name; default openapi:<info.title>, or openapi:<project>:<info.title> with a project"`
 	BasePath *string `json:"base_path,omitempty" jsonschema:"Prefix for every path; default the path of servers[0].url, empty string = none"`
+	// Operations: see OpenAPIImport.
+	Operations []string `json:"operations,omitempty" jsonschema:"Only these operations, each METHOD /path as mock_openapi_operations lists them; the names of path parameters do not matter. [\"*\"] = all"`
+	Add        bool     `json:"add,omitempty" jsonschema:"true: keep the group's rules and add only the missing operations; false: replace the group"`
+}
+
+func (in mockImportInput) toImport() OpenAPIImport {
+	return OpenAPIImport{Spec: in.Spec, URL: in.URL, Service: in.Service, Project: in.Project, Group: in.Group,
+		BasePath: in.BasePath, Operations: in.Operations, Add: in.Add}
+}
+
+type mockOperationsInput struct {
+	Spec     string  `json:"spec,omitempty" jsonschema:"The spec text, YAML or JSON"`
+	URL      string  `json:"url,omitempty" jsonschema:"Or where to download the spec (http/https)"`
+	Service  string  `json:"service,omitempty" jsonschema:"Or the id of a service from mock_services_list, e.g. stripe"`
+	BasePath *string `json:"base_path,omitempty" jsonschema:"Prefix for every path; default the path of servers[0].url, empty string = none"`
+	Search   string  `json:"search,omitempty" jsonschema:"Words, e.g. post payment_intents"`
+	Limit    int     `json:"limit,omitempty" jsonschema:"Default 50, at most 500"`
+}
+
+// searchOperations keeps the operations that have every word of search.
+func searchOperations(ops []OpenAPIOperation, search string) []OpenAPIOperation {
+	words := strings.Fields(strings.ToLower(search))
+	out := []OpenAPIOperation{}
+	for _, o := range ops {
+		text := strings.ToLower(strings.Join(append([]string{o.Method, o.Path, o.Name, o.Summary}, o.Tags...), " "))
+		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 type mockGroupInput struct {

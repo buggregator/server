@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -79,16 +81,26 @@ func registerMockAPI(mux *http.ServeMux, rules *mockStore, db *sql.DB, protect f
 		mockJSON(w, http.StatusOK, out)
 	})
 
-	route("POST /api/mocks/import/openapi", func(w http.ResponseWriter, r *http.Request) {
-		// JSON only: a cross-site form or text/plain POST (no preflight) must
-		// not make the server download URLs.
-		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-			mockJSON(w, http.StatusUnsupportedMediaType, map[string]any{"message": "Content-Type must be application/json", "code": 415})
+	route("GET /api/mocks/services", func(w http.ResponseWriter, r *http.Request) {
+		mockJSON(w, http.StatusOK, map[string]any{"data": mockServices})
+	})
+
+	route("POST /api/mocks/import/openapi/operations", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := readOpenAPIImport(w, r)
+		if !ok {
 			return
 		}
-		var in OpenAPIImport
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxOpenAPISpec+(1<<20))).Decode(&in); err != nil {
-			mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+		out, err := listOpenAPI(r.Context(), rules, in)
+		if err != nil {
+			mockError(w, err)
+			return
+		}
+		mockJSON(w, http.StatusOK, out)
+	})
+
+	route("POST /api/mocks/import/openapi", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := readOpenAPIImport(w, r)
+		if !ok {
 			return
 		}
 		res, err := importOpenAPI(r.Context(), rules, in, "api")
@@ -152,6 +164,36 @@ func registerMockAPI(mux *http.ServeMux, rules *mockStore, db *sql.DB, protect f
 		}
 		mockJSON(w, http.StatusOK, map[string]any{"status": true})
 	})
+}
+
+// maxOpenAPIBody caps an import request: the spec is a JSON string in it, so
+// every quote and new line of a JSON spec takes two bytes.
+const maxOpenAPIBody = 2*MaxOpenAPISpec + 1<<20
+
+// readOpenAPIImport decodes the body of an import or of its operations list.
+func readOpenAPIImport(w http.ResponseWriter, r *http.Request) (OpenAPIImport, bool) {
+	var in OpenAPIImport
+	// JSON only: a cross-site form or text/plain POST (no preflight) must
+	// not make the server download URLs.
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		mockJSON(w, http.StatusUnsupportedMediaType, map[string]any{"message": "Content-Type must be application/json", "code": 415})
+		return in, false
+	}
+	body := r.Body
+	err := json.NewDecoder(http.MaxBytesReader(w, body, maxOpenAPIBody)).Decode(&in)
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		// Read on for a while: a client still sending would see a closed
+		// connection instead of the answer.
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, 2*maxOpenAPIBody))
+		mockJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"message": fmt.Sprintf("the request is larger than %d MB; a spec may be at most %d MB, or give its url", maxOpenAPIBody>>20, MaxOpenAPISpec>>20), "code": 413})
+		return in, false
+	case err != nil:
+		mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+		return in, false
+	}
+	return in, true
 }
 
 // ruleInput is a decoded rule and which optional keys the body had.

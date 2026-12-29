@@ -134,6 +134,7 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"clear all", evil, "cross-site", "DELETE", "/api/events", "", "", 403, ""},
 		{"clear all preflight", evil, "cross-site", "OPTIONS", "/api/events", "DELETE", "", 403, ""},
 		{"openapi import", evil, "cross-site", "POST", "/api/mocks/import/openapi", "", `{"url":"http://127.0.0.1:1/x"}`, 403, ""},
+		{"openapi operations", evil, "cross-site", "POST", "/api/mocks/import/openapi/operations", "", `{"url":"http://127.0.0.1:1/x"}`, 403, ""},
 		{"openapi import preflight", evil, "cross-site", "OPTIONS", "/api/mocks/import/openapi", "POST", "", 403, ""},
 		{"websocket", evil, "cross-site", "GET", "/connection/websocket", "", "", 403, ""},
 		{"no fetch metadata", evil, "", "GET", "/api/events", "", "", 403, ""},

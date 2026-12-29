@@ -229,8 +229,10 @@ func mockPathParams(pattern, path string) map[string]string {
 			}
 			break
 		}
-		if i < len(xs) && strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
-			params[p[1:len(p)-1]] = xs[i]
+		if i < len(xs) {
+			if name, value, ok := matchSegment(p, xs[i]); ok && name != "" {
+				params[name] = value
+			}
 		}
 	}
 	return params

@@ -362,7 +362,7 @@ func genaiPrices(defs []app.GenAIPriceDef) []genai.Price {
 func openAPIMockRules(defs []app.MockOpenAPIDef) []httpdumps.MockRule {
 	var rules []httpdumps.MockRule
 	for _, d := range defs {
-		res, err := httpdumps.OpenAPIRulesFromFile(d.File, httpdumps.OpenAPIImport{Project: d.Project, Group: d.Group, BasePath: d.BasePath})
+		res, err := httpdumps.OpenAPIRulesFromFile(d.File, httpdumps.OpenAPIImport{Project: d.Project, Group: d.Group, BasePath: d.BasePath, Operations: d.Operations})
 		if err != nil {
 			slog.Warn("mock: skipping OpenAPI spec", "file", d.File, "err", err)
 			continue

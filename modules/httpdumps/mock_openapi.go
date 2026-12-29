@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,10 +28,13 @@ import (
 // are ordinary rules of one group; a re-import replaces the group.
 
 const (
-	// MaxOpenAPISpec caps a spec, uploaded or downloaded.
-	MaxOpenAPISpec = 5 << 20
+	// MaxOpenAPISpec caps a spec, uploaded or downloaded (GitHub's is 14 MB).
+	MaxOpenAPISpec = 20 << 20
+	// maxOpenAPIYAML caps a spec that is not JSON: reading YAML takes many
+	// times its size in memory.
+	maxOpenAPIYAML = 10 << 20
 	// openAPIFetchTimeout bounds downloading a spec by URL.
-	openAPIFetchTimeout = 10 * time.Second
+	openAPIFetchTimeout = 30 * time.Second
 	// maxSchemaDepth stops nested and recursive schemas ($ref cycles).
 	maxSchemaDepth = 8
 	// maxGenItems caps the items generated for an array.
@@ -53,11 +57,21 @@ var errImportTooSlow = fmt.Errorf("import too slow: test renders took over %v in
 type OpenAPIImport struct {
 	Spec    string `json:"spec"`    // the spec text (YAML or JSON)
 	URL     string `json:"url"`     // or where to download it (http/https)
+	Service string `json:"service"` // or a known service (mock_services.go), e.g. "stripe"
 	Project string `json:"project"` // project of the rules; empty = every project
 	Group   string `json:"group"`   // group name; default "openapi:<title>", "openapi:<project>:<title>" with a project
 	// BasePath goes before every path; nil = the path of servers[0].url
 	// ("/v1" from "https://api.example.com/v1"), "" = none.
 	BasePath *string `json:"base_path"`
+	// Operations to import, "POST /v1/customers"; empty = all of them, or the
+	// recommended ones of Service. ["*"] = all.
+	Operations []string `json:"operations"`
+	// Add keeps the rules the group has, edits included, and adds only the
+	// operations it lacks; without it the import replaces the group.
+	Add bool `json:"add"`
+	// recommended: Operations are the service's list, not the caller's; one
+	// the service dropped from its spec is reported, not refused.
+	recommended bool
 }
 
 // OpenAPISkip is an operation the import could not turn into a rule.
@@ -76,6 +90,8 @@ type OpenAPIResult struct {
 }
 
 var errOpenAPI = errors.New("openapi")
+
+var errSpecTooLarge = fmt.Errorf("spec is larger than %d MB", MaxOpenAPISpec>>20)
 
 // OpenAPI import by URL, config mocks_openapi_fetch. Cloud metadata,
 // link-local and special addresses are refused in every mode (see
@@ -167,7 +183,7 @@ func httpOpenAPIFetcher(client *http.Client) openAPIFetcher {
 			return nil, fmt.Errorf("%w: download: %v", errOpenAPI, err)
 		}
 		if len(data) > MaxOpenAPISpec {
-			return nil, fmt.Errorf("%w: spec is larger than 5 MB", errOpenAPI)
+			return nil, fmt.Errorf("%w: %w", errOpenAPI, errSpecTooLarge)
 		}
 		return data, nil
 	}
@@ -269,51 +285,173 @@ func marshalJSON(v any, indent string) ([]byte, error) {
 
 var openAPIMethods = []string{"get", "post", "put", "patch", "delete", "head", "options"}
 
-// buildOpenAPIRules turns a spec into rules (not stored, normalized).
-func buildOpenAPIRules(spec []byte, in OpenAPIImport) (OpenAPIResult, error) {
+// parseOpenAPISpec reads a spec, JSON or YAML, into Go values with *omap for
+// objects. JSON has its own reader: YAML's refuses valid JSON escapes (a
+// surrogate pair such as "\ud83d\ude00") and is slow on specs of megabytes.
+func parseOpenAPISpec(spec []byte) (any, error) {
+	spec = bytes.TrimPrefix(spec, []byte("\xef\xbb\xbf"))
+	var jsonErr error
+	if t := bytes.TrimLeft(spec, " \t\r\n"); len(t) > 0 && t[0] == '{' {
+		var v any
+		if v, jsonErr = decodeJSON(t); jsonErr == nil {
+			return v, nil
+		}
+		// Not JSON, but it may be YAML that starts with a flow mapping.
+	}
+	if len(spec) > maxOpenAPIYAML {
+		if jsonErr != nil {
+			return nil, fmt.Errorf("not valid JSON: %v", jsonErr)
+		}
+		return nil, fmt.Errorf("a YAML spec must be at most %d MB; give it as JSON", maxOpenAPIYAML>>20)
+	}
 	var node yaml.Node
 	if err := yaml.Unmarshal(spec, &node); err != nil {
-		return OpenAPIResult{}, fmt.Errorf("%w: not YAML or JSON: %v", errOpenAPI, err)
+		if jsonErr != nil {
+			err = jsonErr
+		}
+		return nil, fmt.Errorf("not YAML or JSON: %v", err)
 	}
-	v, err := decodeYAMLNode(&node, 0)
+	return decodeYAMLNode(&node, 0)
+}
+
+// decodeJSON reads one JSON document as decodeYAMLNode reads a YAML one.
+func decodeJSON(data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	v, err := decodeJSONValue(dec, 0)
 	if err != nil {
-		return OpenAPIResult{}, fmt.Errorf("%w: %v", errOpenAPI, err)
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("text after the end of the document")
+	}
+	return v, nil
+}
+
+func decodeJSONValue(dec *json.Decoder, depth int) (any, error) {
+	if depth > 200 {
+		return nil, errors.New("document nests too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		if t == '[' {
+			out := []any{}
+			for dec.More() {
+				v, err := decodeJSONValue(dec, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, v)
+			}
+			_, err := dec.Token()
+			return out, err
+		}
+		o := &omap{m: map[string]any{}}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			k, _ := key.(string)
+			v, err := decodeJSONValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			if _, dup := o.m[k]; !dup {
+				o.keys = append(o.keys, k)
+			}
+			o.m[k] = v
+		}
+		_, err := dec.Token()
+		return o, err
+	case json.Number:
+		if n, err := strconv.Atoi(t.String()); err == nil {
+			return n, nil
+		}
+		if f, err := t.Float64(); err == nil {
+			return f, nil
+		}
+		return t, nil
+	}
+	return tok, nil
+}
+
+// openAPIDoc is a parsed OpenAPI 3 document.
+type openAPIDoc struct {
+	root, paths *omap
+	title       string
+	base        string // goes before every path
+}
+
+func parseOpenAPI(spec []byte, basePath *string) (*openAPIDoc, error) {
+	v, err := parseOpenAPISpec(spec)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errOpenAPI, err)
 	}
 	root, _ := v.(*omap)
 	if root == nil {
-		return OpenAPIResult{}, fmt.Errorf("%w: the spec is not an object", errOpenAPI)
+		return nil, fmt.Errorf("%w: the spec is not an object", errOpenAPI)
 	}
 	if root.get("swagger") != nil {
-		return OpenAPIResult{}, fmt.Errorf("%w: Swagger 2.0 is not supported; convert it to OpenAPI 3", errOpenAPI)
+		return nil, fmt.Errorf("%w: Swagger 2.0 is not supported; convert it to OpenAPI 3", errOpenAPI)
 	}
 	if ver := fmt.Sprint(root.get("openapi")); !strings.HasPrefix(ver, "3.") {
-		return OpenAPIResult{}, fmt.Errorf("%w: not an OpenAPI 3 document (no openapi: 3.x)", errOpenAPI)
+		return nil, fmt.Errorf("%w: not an OpenAPI 3 document (no openapi: 3.x)", errOpenAPI)
 	}
 	paths, _ := root.get("paths").(*omap)
 	if paths == nil || len(paths.keys) == 0 {
-		return OpenAPIResult{}, fmt.Errorf("%w: the spec has no paths", errOpenAPI)
+		return nil, fmt.Errorf("%w: the spec has no paths", errOpenAPI)
 	}
-
-	g := &schemaGen{root: root}
 	info, _ := root.get("info").(*omap)
 	// Only a string title: any other value would be dumped into the group name.
 	title, _ := info.get("title").(string)
-	res := OpenAPIResult{Title: strings.TrimSpace(title), Rules: []MockRule{}, Skipped: []OpenAPISkip{}}
-	if res.Title == "" {
-		res.Title = "spec"
+	if title = strings.TrimSpace(title); title == "" {
+		title = "spec"
+	}
+	return &openAPIDoc{root: root, paths: paths, title: title, base: openAPIBasePath(root, basePath)}, nil
+}
+
+// buildOpenAPIRules turns a spec into rules (not stored, normalized).
+func buildOpenAPIRules(spec []byte, in OpenAPIImport) (OpenAPIResult, error) {
+	doc, err := parseOpenAPI(spec, in.BasePath)
+	if err != nil {
+		return OpenAPIResult{}, err
+	}
+	picked, unknown, err := doc.pick(in.Operations)
+	if err != nil {
+		return OpenAPIResult{}, err
+	}
+	res := OpenAPIResult{Title: doc.title, Rules: []MockRule{}, Skipped: []OpenAPISkip{}}
+	if len(unknown) > 0 && !in.recommended {
+		return OpenAPIResult{}, unknownOperations(unknown)
+	}
+	for _, op := range unknown {
+		method, path, _ := cutOperation(op)
+		res.Skipped = append(res.Skipped, OpenAPISkip{Method: method, Path: doc.base + path, Reason: "no longer in the service's spec"})
 	}
 	res.Group = strings.TrimSpace(in.Group)
 	if res.Group == "" {
 		res.Group = defaultOpenAPIGroup(in.Project, res.Title)
 	}
-	base := openAPIBasePath(root, in.BasePath)
+	g, base := &schemaGen{root: doc.root}, doc.base
 
 	started, rendered := time.Now(), map[string]error{}
-	for _, p := range paths.keys {
-		item, _ := g.resolve(paths.get(p)).(*omap)
+	for _, p := range doc.paths.keys {
+		item, _ := g.resolve(doc.paths.get(p)).(*omap)
 		for _, method := range openAPIMethods {
 			op, _ := item.get(method).(*omap)
-			if op == nil {
+			if op == nil || (picked != nil && !picked[operationKey(method, p)]) {
+				continue
+			}
+			if strings.Contains(p, "?") {
+				res.Skipped = append(res.Skipped, OpenAPISkip{Method: strings.ToUpper(method), Path: base + p, Reason: "a path with a query string"})
 				continue
 			}
 			// Past the import budget or the rule cap, the rest is skipped
@@ -351,7 +489,32 @@ func buildOpenAPIRules(spec []byte, in OpenAPIImport) (OpenAPIResult, error) {
 			res.Rules = append(res.Rules, rule)
 		}
 	}
+	res.Rules = specificFirst(res.Rules)
 	return res, nil
+}
+
+// shadows reports whether a, standing first, answers every request meant for
+// b: the same method and a wider path.
+func shadows(a, b MockRule) bool {
+	return a.Method == b.Method && matchMockPath(a.Path, b.Path) && !matchMockPath(b.Path, a.Path)
+}
+
+// specificFirst moves a rule before the first one that would answer in its
+// place: /emails/receiving goes before /emails/{id}, whatever the spec's
+// order. The other rules keep it.
+func specificFirst(rules []MockRule) []MockRule {
+	out := make([]MockRule, 0, len(rules))
+	for _, r := range rules {
+		at := len(out)
+		for i := range out {
+			if shadows(out[i], r) {
+				at = i
+				break
+			}
+		}
+		out = slices.Insert(out, at, r)
+	}
+	return out
 }
 
 // defaultOpenAPIGroup names the group of an import without one. The project
@@ -392,8 +555,8 @@ func renderKey(rule *MockRule) string {
 func testRenderRule(rule *MockRule) error {
 	segs := strings.Split(rule.Path, "/")
 	for i, seg := range segs {
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			segs[i] = "1"
+		if prefix, _, suffix, ok := paramSegment(seg); ok {
+			segs[i] = prefix + "1" + suffix
 		}
 	}
 	path := strings.Join(segs, "/")
@@ -432,6 +595,9 @@ func openAPIBasePath(root *omap, override *string) string {
 type schemaGen struct {
 	root       *omap
 	pathParams []string
+	// rootDepth is the depth of the response's root object: 0, or deeper
+	// when the root is a oneOf or anyOf.
+	rootDepth int
 	// Budget of the body being built: nodes visited and bytes written.
 	// Past either, every value is "null" and the operation is skipped.
 	nodes, bytes int
@@ -511,7 +677,7 @@ func (g *schemaGen) resolve(v any) any {
 
 func (g *schemaGen) rule(path, method string, op *omap, project string) (MockRule, error) {
 	rule := MockRule{Method: method, Path: path, Project: project, Enabled: true, Headers: map[string]string{}}
-	g.nodes, g.bytes, g.over = 0, 0, false // per body; the import totals go on
+	g.nodes, g.bytes, g.over, g.rootDepth = 0, 0, false, 0 // per body; the import totals go on
 	rule.Name = method + " " + path
 	if id, _ := op.get("operationId").(string); id != "" {
 		rule.Name = id
@@ -520,8 +686,8 @@ func (g *schemaGen) rule(path, method string, op *omap, project string) (MockRul
 	}
 	g.pathParams = nil
 	for _, seg := range splitPath(path) {
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			g.pathParams = append(g.pathParams, seg[1:len(seg)-1])
+		if _, name, _, ok := paramSegment(seg); ok {
+			g.pathParams = append(g.pathParams, name)
 		}
 	}
 
@@ -627,16 +793,41 @@ func (g *schemaGen) example(media *omap) (any, bool) {
 		return nil, false
 	}
 	if ex, ok := media.m["example"]; ok {
-		return ex, true
+		return g.exampleValue(ex), true
 	}
 	if exs, _ := media.get("examples").(*omap); exs != nil && len(exs.keys) > 0 {
 		if e, _ := g.resolve(exs.get(exs.keys[0])).(*omap); e != nil {
 			if v, ok := e.m["value"]; ok {
-				return v, true
+				return g.exampleValue(v), true
 			}
 		}
 	}
 	return nil, false
+}
+
+// exampleValue follows a value that is only a $ref to a shared example, as
+// GitHub's spec writes it; any other value is the body as is.
+func (g *schemaGen) exampleValue(v any) any {
+	for range 8 {
+		o, _ := v.(*omap)
+		if o == nil || len(o.keys) != 1 {
+			return v
+		}
+		ref, _ := o.get("$ref").(string)
+		if !strings.HasPrefix(ref, "#/components/examples/") {
+			return v
+		}
+		shared, _ := g.resolve(o).(*omap)
+		if shared == nil {
+			return v
+		}
+		next, ok := shared.m["value"]
+		if !ok {
+			return v
+		}
+		v = next
+	}
+	return v
 }
 
 func exampleBody(ex any, isJSON bool) (string, error) {
@@ -719,6 +910,9 @@ func (g *schemaGen) value(schema any, indent, prop string, rootField bool, depth
 	}
 	for _, k := range []string{"oneOf", "anyOf"} {
 		if alts, _ := s.get(k).([]any); len(alts) > 0 {
+			if depth == g.rootDepth {
+				g.rootDepth++
+			}
 			return g.value(alts[0], indent, prop, rootField, depth+1)
 		}
 	}
@@ -764,7 +958,7 @@ func (g *schemaGen) value(schema any, indent, prop string, rootField bool, depth
 				break
 			}
 			b.WriteString(inner + keyText + ": ")
-			b.WriteString(g.value(props.get(k), inner, k, depth == 0, depth+1))
+			b.WriteString(g.value(props.get(k), inner, k, depth == g.rootDepth, depth+1))
 			if i < len(props.keys)-1 {
 				b.WriteString(",")
 			}
@@ -794,6 +988,8 @@ func (g *schemaGen) value(schema any, indent, prop string, rootField bool, depth
 			return `{{ fake "date" | json }}`
 		case "date":
 			return `{{ now "2006-01-02" | json }}`
+		case "decimal": // a number as text, e.g. Stripe's unit_amount_decimal
+			return `"{{ fake "number" 1 1000 }}"`
 		case "time":
 			return `{{ now "15:04:05" | json }}`
 		}
@@ -974,7 +1170,7 @@ func OpenAPIRulesFromFile(path string, in OpenAPIImport) (OpenAPIResult, error) 
 		return OpenAPIResult{}, err
 	}
 	if len(data) > MaxOpenAPISpec {
-		return OpenAPIResult{}, errors.New("spec is larger than 5 MB")
+		return OpenAPIResult{}, errSpecTooLarge
 	}
 	res, err := buildOpenAPIRules(data, in)
 	if err != nil {
@@ -986,33 +1182,78 @@ func OpenAPIRulesFromFile(path string, in OpenAPIImport) (OpenAPIResult, error) 
 	return res, nil
 }
 
-// importOpenAPI reads the spec (text or URL), builds the rules and replaces
-// the group with them.
-func importOpenAPI(ctx context.Context, rules *mockStore, in OpenAPIImport, source string) (OpenAPIResult, error) {
-	spec := []byte(in.Spec)
-	switch {
-	case strings.TrimSpace(in.Spec) != "" && in.URL != "":
-		return OpenAPIResult{}, ValidationError{"spec": "give spec or url, not both"}
-	case strings.TrimSpace(in.Spec) == "" && in.URL == "":
-		return OpenAPIResult{}, ValidationError{"spec": "give the spec text or its url"}
-	case in.URL != "":
-		data, err := rules.fetchOpenAPI(ctx, in.URL)
-		if err != nil {
-			return OpenAPIResult{}, ValidationError{"url": strings.TrimPrefix(err.Error(), "openapi: ")}
+// loadOpenAPI returns the spec text of an import: given, downloaded, or the
+// one of a known service, whose name and recommended operations fill in what
+// the caller left out.
+func loadOpenAPI(ctx context.Context, rules *mockStore, in *OpenAPIImport) ([]byte, error) {
+	given := 0
+	for _, v := range []string{in.Spec, in.URL, in.Service} {
+		if strings.TrimSpace(v) != "" {
+			given++
 		}
-		spec = data
-	case len(spec) > MaxOpenAPISpec:
-		return OpenAPIResult{}, ValidationError{"spec": "must be at most 5 MB"}
 	}
+	if given > 1 {
+		return nil, ValidationError{"spec": "give one of spec, url and service"}
+	}
+	if given == 0 {
+		return nil, ValidationError{"spec": "give the spec text, its url or a service"}
+	}
+	if strings.TrimSpace(in.Spec) != "" {
+		if len(in.Spec) > MaxOpenAPISpec {
+			return nil, ValidationError{"spec": fmt.Sprintf("must be at most %d MB", MaxOpenAPISpec>>20)}
+		}
+		return []byte(in.Spec), nil
+	}
+	field, from := "url", in.URL
+	if in.Service != "" {
+		svc, ok := mockServiceByID(in.Service)
+		if !ok {
+			return nil, ValidationError{"service": "unknown; one of " + strings.Join(mockServiceIDs(), ", ")}
+		}
+		field, from = "service", svc.URL
+		if strings.TrimSpace(in.Group) == "" {
+			in.Group = defaultOpenAPIGroup(strings.TrimSpace(in.Project), svc.Name)
+		}
+		if len(in.Operations) == 0 {
+			in.Operations, in.recommended = svc.Operations, true
+		}
+	}
+	data, err := rules.fetchOpenAPI(ctx, from)
+	if err != nil {
+		return nil, ValidationError{field: strings.TrimPrefix(err.Error(), "openapi: ")}
+	}
+	return data, nil
+}
+
+// openAPIError turns an error of a spec into the validation error of a field.
+func openAPIError(err error) error {
+	var verr ValidationError
+	if errors.As(err, &verr) {
+		return err
+	}
+	return ValidationError{"spec": strings.TrimPrefix(err.Error(), "openapi: ")}
+}
+
+// importOpenAPI reads the spec (text, URL or service), builds the rules and
+// replaces the group with them, or adds the missing ones to it.
+func importOpenAPI(ctx context.Context, rules *mockStore, in OpenAPIImport, source string) (OpenAPIResult, error) {
 	in.Project = strings.TrimSpace(in.Project)
+	spec, err := loadOpenAPI(ctx, rules, &in)
+	if err != nil {
+		return OpenAPIResult{}, err
+	}
 	res, err := buildOpenAPIRules(spec, in)
 	if err != nil {
-		return OpenAPIResult{}, ValidationError{"spec": strings.TrimPrefix(err.Error(), "openapi: ")}
+		return OpenAPIResult{}, openAPIError(err)
 	}
 	if len(res.Rules) == 0 {
 		return res, ValidationError{"spec": "no operation could be imported"}
 	}
-	stored, err := rules.replaceGroup(res.Group, source, res.Rules)
+	store := rules.replaceGroup
+	if in.Add {
+		store = rules.addToGroup
+	}
+	stored, err := store(res.Group, source, res.Rules)
 	if err != nil {
 		return OpenAPIResult{}, err
 	}

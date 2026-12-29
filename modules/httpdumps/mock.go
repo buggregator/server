@@ -166,12 +166,41 @@ func validateMockPath(p string) error {
 		case strings.Contains(s, "*"):
 			return errors.New("* must be a whole segment")
 		case strings.HasPrefix(s, "{") || strings.HasSuffix(s, "}"):
-			if len(s) < 3 || !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
-				return fmt.Errorf("bad parameter segment %q, use {name}", s)
+			if _, _, _, ok := paramSegment(s); !ok {
+				return fmt.Errorf("bad parameter segment %q, use {name} or {name}.json", s)
 			}
 		}
 	}
 	return nil
+}
+
+// paramSegment splits a pattern segment with a parameter into the text before
+// it, its name and the text after it: {id}, or {Sid}.json as in Twilio's API.
+func paramSegment(s string) (prefix, name, suffix string, ok bool) {
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		return "", s[1:max(len(s)-1, 1)], "", len(s) > 2
+	}
+	i, j := strings.IndexByte(s, '{'), strings.IndexByte(s, '}')
+	if i < 0 || j <= i+1 || strings.Count(s, "{") != 1 || strings.Count(s, "}") != 1 {
+		return "", "", "", false
+	}
+	return s[:i], s[i+1 : j], s[j+1:], true
+}
+
+// matchSegment reports whether the path segment x fits the pattern segment p
+// and returns the parameter's name ("" for an exact segment) and value.
+func matchSegment(p, x string) (name, value string, ok bool) {
+	prefix, name, suffix, isParam := paramSegment(p)
+	if !isParam {
+		return "", "", p == x
+	}
+	if prefix == "" && suffix == "" {
+		return name, x, true
+	}
+	if len(x) <= len(prefix)+len(suffix) || !strings.HasPrefix(x, prefix) || !strings.HasSuffix(x, suffix) {
+		return "", "", false
+	}
+	return name, x[len(prefix) : len(x)-len(suffix)], true
 }
 
 func splitPath(p string) []string {
@@ -183,7 +212,8 @@ func splitPath(p string) []string {
 }
 
 // matchMockPath reports whether path matches pattern: exact segments,
-// {param} for one segment, and a trailing * for the rest (zero or more segments).
+// {param} for one segment (or a part of it: {id}.json), and a trailing * for
+// the rest (zero or more segments).
 // A trailing slash is ignored on both sides.
 func matchMockPath(pattern, path string) bool {
 	ps, xs := splitPath(pattern), splitPath(path)
@@ -194,10 +224,7 @@ func matchMockPath(pattern, path string) bool {
 		if i >= len(xs) {
 			return false
 		}
-		if strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
-			continue
-		}
-		if p != xs[i] {
+		if _, _, ok := matchSegment(p, xs[i]); !ok {
 			return false
 		}
 	}
@@ -532,13 +559,70 @@ func (s *mockStore) reorder(ids []string) error {
 // place, in one transaction: a re-import never leaves half a group. The rules
 // must be normalized; they go after the other stored rules.
 func (s *mockStore) replaceGroup(group, source string, rules []MockRule) ([]MockRule, error) {
+	return s.storeGroup(group, source, rules, true)
+}
+
+// addToGroup stores the rules whose method, path and project the group does
+// not have yet and returns them; the group's own rules stay as they are.
+func (s *mockStore) addToGroup(group, source string, rules []MockRule) ([]MockRule, error) {
+	key := func(r MockRule) string { return r.Project + "\x00" + operationKey(r.Method, r.Path) }
+	has := map[string]bool{}
+	for _, r := range s.list() {
+		if r.Group == group && !r.ReadOnly {
+			has[key(r)] = true
+		}
+	}
+	missing := make([]MockRule, 0, len(rules))
+	for _, r := range rules {
+		if !has[key(r)] {
+			missing = append(missing, r)
+		}
+	}
+	added, err := s.storeGroup(group, source, missing, false)
+	if err != nil {
+		return nil, err
+	}
+	// The new rules are last: one that a rule of the group would answer for
+	// (/emails/receiving after /emails/{id}) goes before that rule.
+	for i, r := range added {
+		if pos := s.shadowedAt(r); pos >= 0 {
+			if err := s.move(r.ID, pos); err != nil {
+				return nil, err
+			}
+		}
+		if added[i], err = s.get(r.ID); err != nil {
+			return nil, err
+		}
+	}
+	return added, nil
+}
+
+// shadowedAt is the index, among the stored rules, of the first rule of r's
+// group that stands before r and answers all its requests; -1 = none.
+func (s *mockStore) shadowedAt(r MockRule) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i, o := range s.stored {
+		if o.ID == r.ID {
+			break
+		}
+		if o.Group == r.Group && o.Project == r.Project && shadows(o, r) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *mockStore) storeGroup(group, source string, rules []MockRule, replace bool) ([]MockRule, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM mock_rules WHERE group_name = ?`, group); err != nil {
-		return nil, err
+	if replace {
+		if _, err := tx.Exec(`DELETE FROM mock_rules WHERE group_name = ?`, group); err != nil {
+			return nil, err
+		}
 	}
 	perProject := map[string]int{}
 	for _, r := range rules {
