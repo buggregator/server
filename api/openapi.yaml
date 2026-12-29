@@ -3032,13 +3032,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/PluginSaved'
         '400':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '403':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '409':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '422':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/plugins/try:
@@ -3064,13 +3064,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/PluginTryResult'
         '400':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '404':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '409':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '422':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/plugins/{name}:
@@ -3096,7 +3096,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Plugin'
         '404':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
     delete:
@@ -3113,9 +3113,9 @@ paths:
         '204':
           description: Deleted.
         '403':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '404':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/plugins/{name}/on:
@@ -3137,9 +3137,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Plugin'
         '403':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '404':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/plugins/{name}/off:
@@ -3161,9 +3161,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Plugin'
         '403':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '404':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /api/ray/locks/{name}:
@@ -8072,6 +8072,16 @@ components:
       schema:
         type: string
   responses:
+    PluginError:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
     Error:
       description: Error
       content:

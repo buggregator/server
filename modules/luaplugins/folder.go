@@ -417,7 +417,9 @@ func (f *folder) versionSource(name, id string) (string, error) {
 func (f *folder) turn(e *entry, on bool) error {
 	f.reload.Lock()
 	defer f.reload.Unlock()
-	if e.off == on {
+	_, gone := os.Lstat(f.path(e.name, e.off))
+	_, there := os.Lstat(f.path(e.name, !on))
+	if e.off == on && (gone == nil || there != nil) { // else another request has switched it
 		// Both files are there: the one that gives way goes to the history.
 		if old, err := os.ReadFile(f.path(e.name, !on)); err == nil {
 			if err := f.remember(e.name, string(old)); err != nil {
