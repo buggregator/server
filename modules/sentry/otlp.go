@@ -445,8 +445,8 @@ func otlpOp(kind tracepb.Span_SpanKind, attrs map[string]any) string {
 		case tracepb.Span_SPAN_KIND_CONSUMER:
 			return "queue.process"
 		}
-		// Reading and acknowledging a message are client spans: they are no
-		// call to the queue.
+		// Reading and acknowledging a message are client spans: the call
+		// sequence leaves them out (consumeOp).
 		for _, key := range []string{"messaging.operation.type", "messaging.operation"} {
 			switch attrs[key] {
 			case "receive":
