@@ -41,9 +41,11 @@ func normalizeSQL(q string) string {
 type nPlusOneSpan struct {
 	SpanID        string
 	TransactionID string
+	Request       string // the span of the request, when the transaction does not tell
 	Description   string
 	DurationMS    float64
 	Attributes    string // JSON object, may be empty
+	Scope         string // the OpenTelemetry instrumentation that wrote it
 }
 
 // detectNPlusOne groups database spans by transaction and normalized query
@@ -61,18 +63,24 @@ func detectNPlusOne(spans []nPlusOneSpan) []map[string]any {
 		first      int
 	}
 	groups := map[string]*group{}
+	// A library over a driver (SQLAlchemy over psycopg2) writes each query
+	// twice, once per instrumentation: only the one that saw most counts.
+	most := map[string]*group{}
 	for i, s := range spans {
 		q := normalizeSQL(s.Description)
 		if q == "" {
 			continue
 		}
-		key := s.TransactionID + "\x00" + q
-		g := groups[key]
+		key := s.TransactionID + "\x00" + s.Request + "\x00" + q
+		g := groups[key+"\x00"+s.Scope]
 		if g == nil {
 			g = &group{txn: s.TransactionID, query: q, first: i}
-			groups[key] = g
+			groups[key+"\x00"+s.Scope] = g
 		}
 		g.count++
+		if m := most[key]; m == nil || g.count > m.count {
+			most[key] = g
+		}
 		g.totalMS += s.DurationMS
 		g.spanIDs = append(g.spanIDs, s.SpanID)
 		if g.origin == "" {
@@ -81,7 +89,7 @@ func detectNPlusOne(spans []nPlusOneSpan) []map[string]any {
 	}
 
 	var found []*group
-	for _, g := range groups {
+	for _, g := range most {
 		if g.count >= nPlusOneThreshold {
 			found = append(found, g)
 		}
@@ -134,10 +142,127 @@ func spanOrigin(attrsJSON string) string {
 	return file
 }
 
+// sqlTxnControl matches START TRANSACTION, COMMIT WORK, SAVEPOINT x and the like.
+var sqlTxnControl = regexp.MustCompile(`(?i)^\s*(?:(?:start|begin|end|set)\s+(?:work|tran|transaction|deferred|immediate|exclusive|isolation|read)\b|(?:commit|rollback|savepoint|release)\b)`)
+
+// spanQuery is the query a database span ran, "" when it names none.
+//
+// A db.* op has it in the description. A plain "db" may hold anything: an
+// OpenTelemetry span is named "SELECT" or "SELECT shop" whatever it asked, and
+// both OpenTelemetry and Sentry Python send "connect". So the query attribute
+// goes first, an OpenTelemetry name never counts, nor does a single word or a
+// statement that only opens or closes a database transaction. A
+// key-value store's statement has its keys masked ("GET ?"): different reads
+// look the same.
+func spanQuery(op, source, description, attrsJSON string) string {
+	if op != "db" {
+		return description
+	}
+	var attrs map[string]any
+	_ = json.Unmarshal([]byte(attrsJSON), &attrs)
+	attr := func(key string) string { s, _ := attrs[key].(string); return s }
+	switch firstNonEmpty(attr("db.system.name"), attr("db.system")) {
+	case "redis", "valkey", "memcached":
+		return ""
+	}
+	q := firstNonEmpty(attr("db.query.text"), attr("db.statement"))
+	if q == "" && source != sourceOTel {
+		q = description
+	}
+	if len(strings.Fields(q)) < 2 || sqlTxnControl.MatchString(q) {
+		return ""
+	}
+	return q
+}
+
+// spanScope is the name of the OpenTelemetry instrumentation that wrote a span.
+func spanScope(source, attrsJSON string) string {
+	if source != sourceOTel {
+		return ""
+	}
+	var attrs struct {
+		Scope struct {
+			Name string `json:"name"`
+		} `json:"otel.scope"`
+	}
+	_ = json.Unmarshal([]byte(attrsJSON), &attrs)
+	return attrs.Scope.Name
+}
+
+// setTransactions gives the spans stored without a transaction (OTLP, streamed
+// Sentry spans) the nearest one above them, and the request they belong to. A
+// trace may hold many requests, and the same query once in each is no N+1. A
+// request that a service sent to itself is no transaction (handleOp).
+func setTransactions(db *sql.DB, spans []nPlusOneSpan, traceID, projectClause string, projectArgs []any) error {
+	args := append([]any{traceID}, projectArgs...)
+	type node struct{ parent, op string }
+	nodes := map[string]node{}
+	txns := map[string]string{}
+	read := func(query string, add func(a, b, c string)) error {
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a, b, c string
+			if err := rows.Scan(&a, &b, &c); err != nil {
+				return err
+			}
+			add(a, b, c)
+		}
+		return rows.Err()
+	}
+	if err := read(`SELECT span_id, COALESCE(parent_span_id, ''), COALESCE(op, '') FROM sentry_spans
+		WHERE trace_id = ? AND span_id IS NOT NULL`+projectClause,
+		func(id, parent, op string) { nodes[id] = node{parent, op} }); err != nil {
+		return err
+	}
+	if err := read(`SELECT COALESCE(CASE WHEN json_valid(t.payload) THEN `+txnSpanIDSQL+` END, ''), t.id, ''
+		FROM sentry_transactions t WHERE t.trace_id = ?`+projectClause,
+		func(id, txn, _ string) { txns[id] = txn }); err != nil {
+		return err
+	}
+
+	// Each span is walked once; a loop of parents ends at a span seen before.
+	type owner struct{ txn, request string }
+	owners := map[string]owner{}
+	var path []string
+	for i := range spans {
+		if spans[i].TransactionID != "" {
+			continue
+		}
+		path = path[:0]
+		var found owner
+		for id := spans[i].SpanID; id != ""; id = nodes[id].parent {
+			if o, ok := owners[id]; ok {
+				found = o
+				break
+			}
+			if txn := txns[id]; txn != "" {
+				found = owner{txn, id}
+				owners[id] = found
+				break
+			}
+			owners[id] = owner{}
+			path = append(path, id)
+		}
+		// Down again: a handler starts a request of its own.
+		for j := len(path) - 1; j >= 0; j-- {
+			if handleOp.MatchString(nodes[path[j]].op) {
+				found.request = path[j]
+			}
+			owners[path[j]] = found
+		}
+		spans[i].TransactionID, spans[i].Request = found.txn, found.request
+	}
+	return nil
+}
+
 // loadNPlusOne runs detectNPlusOne over a trace's database spans.
 func loadNPlusOne(db *sql.DB, traceID string, projectClause string, projectArgs []any) []map[string]any {
 	rows, err := db.Query(
-		`SELECT span_id, transaction_id, description, start_ts, end_ts, duration_ms, attributes
+		`SELECT span_id, transaction_id, COALESCE(op, ''), source, description, start_ts, end_ts, duration_ms, attributes
 		FROM sentry_spans WHERE trace_id = ? AND peer_type = 'db'`+projectClause+` ORDER BY start_ts`,
 		append([]any{traceID}, projectArgs...)...,
 	)
@@ -147,14 +272,15 @@ func loadNPlusOne(db *sql.DB, traceID string, projectClause string, projectArgs 
 	defer rows.Close()
 
 	var spans []nPlusOneSpan
+	orphans := 0 // spans stored without a transaction
 	for rows.Next() {
 		var (
-			spanID             string
+			spanID, op, source string
 			txnID, desc, attrs sql.NullString
 			startTS, endTS     sql.NullString
 			durationMS         sql.NullInt64
 		)
-		if rows.Scan(&spanID, &txnID, &desc, &startTS, &endTS, &durationMS, &attrs) != nil {
+		if rows.Scan(&spanID, &txnID, &op, &source, &desc, &startTS, &endTS, &durationMS, &attrs) != nil {
 			continue
 		}
 		// duration_ms is whole milliseconds, and a repeated query often takes
@@ -168,10 +294,20 @@ func loadNPlusOne(db *sql.DB, traceID string, projectClause string, projectArgs 
 		spans = append(spans, nPlusOneSpan{
 			SpanID:        spanID,
 			TransactionID: txnID.String,
-			Description:   desc.String,
+			Description:   spanQuery(op, source, desc.String, attrs.String),
 			DurationMS:    dur,
 			Attributes:    attrs.String,
+			Scope:         spanScope(source, attrs.String),
 		})
+		if txnID.String == "" {
+			orphans++
+		}
+	}
+	rows.Close() // one connection: the next queries need it
+	if orphans >= nPlusOneThreshold {
+		if err := setTransactions(db, spans, traceID, projectClause, projectArgs); err != nil {
+			return []map[string]any{}
+		}
 	}
 	return detectNPlusOne(spans)
 }
