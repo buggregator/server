@@ -70,6 +70,8 @@ tags:
 - name: Profiler
 - name: Ingestion
   description: Where SDKs send events (matched by the event handlers)
+- name: Plugins
+  description: Lua plugins - files that turn JSON no built-in module knows into event cards
 - name: Ray
   description: Ray pauses (ray()->pause())
 paths:
@@ -2990,6 +2992,180 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/Error'
+  /api/plugins:
+    get:
+      tags:
+      - Plugins
+      operationId: pluginsList
+      summary: List the Lua plugins
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: Plugins in name order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - Plugins
+      operationId: pluginSave
+      summary: Save a Lua plugin
+      description: It works from the next request. A file that does not load is refused (422) and nothing is written. The old text
+        stays among the versions.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PluginSaveInput'
+      responses:
+        '200':
+          description: The saved plugin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginSaved'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/plugins/try:
+    post:
+      tags:
+      - Plugins
+      operationId: pluginTry
+      summary: Run a plugin on a stored request
+      description: Stores nothing. The answer is 200 also when the plugin fails; error says why.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PluginTryInput'
+      responses:
+        '200':
+          description: The card, or why there is none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginTryResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/plugins/{name}:
+    get:
+      tags:
+      - Plugins
+      operationId: pluginGet
+      summary: Get one plugin with its source and versions
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/PluginName'
+      - name: version
+        in: query
+        description: ID from versions; source is then that earlier text.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Plugin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plugin'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags:
+      - Plugins
+      operationId: pluginDelete
+      summary: Delete a plugin
+      description: Its text stays among the versions.
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/PluginName'
+      responses:
+        '204':
+          description: Deleted.
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/plugins/{name}/on:
+    post:
+      tags:
+      - Plugins
+      operationId: pluginOn
+      summary: Turn a plugin on
+      description: Also ends a pause or a stop.
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/PluginName'
+      responses:
+        '200':
+          description: Plugin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plugin'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/plugins/{name}/off:
+    post:
+      tags:
+      - Plugins
+      operationId: pluginOff
+      summary: Turn a plugin off
+      description: Its requests are ordinary HTTP dumps again.
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/PluginName'
+      responses:
+        '200':
+          description: Plugin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plugin'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/ray/locks/{name}:
     post:
       tags:
@@ -7715,6 +7891,13 @@ components:
       name: X-Auth-Token
       description: JWT from the SSO login. Needed only when auth is on.
   parameters:
+    PluginName:
+      name: name
+      in: path
+      required: true
+      description: The plugin's file name without .lua.
+      schema:
+        type: string
     CronSlug:
       name: slug
       in: path
@@ -7922,6 +8105,168 @@ components:
                 type: string
                 description: The event id (empty for envelopes without one)
   schemas:
+    PluginList:
+      type: object
+      required: [enabled, dir, api, plugins]
+      properties:
+        enabled:
+          type: boolean
+        dir:
+          type: string
+        api:
+          type: integer
+          description: The newest plugin format this server knows.
+        kept:
+          type: boolean
+          description: Whether plugins outlive the container the server runs in. Left out when not known.
+        error:
+          type: string
+          description: Why the folder cannot be read.
+        plugins:
+          type: array
+          items:
+            $ref: '#/components/schemas/Plugin'
+    Plugin:
+      type: object
+      properties:
+        name:
+          type: string
+        state:
+          type: string
+          enum: [ok, error, paused, stopped, 'off']
+        error:
+          type: string
+          description: Why the plugin is not run.
+        process:
+          type: string
+          enum: [asleep, idle, running]
+        paused_until:
+          type: string
+          format: date-time
+        warnings:
+          type: array
+          items:
+            type: string
+        takes:
+          type: object
+          nullable: true
+          description: What a request must have - method, path, headers, body. A value is true (is there) or the exact one.
+          properties:
+            method:
+              type: string
+            path:
+              type: string
+            headers:
+              type: object
+              additionalProperties: true
+            body:
+              type: object
+              additionalProperties: true
+        has_match:
+          type: boolean
+        modified_at:
+          type: string
+          format: date-time
+        taken:
+          type: integer
+          description: Cards made since the server started.
+        failed:
+          type: integer
+          description: Requests taken without a card since the server started.
+        last_taken_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_error:
+          type: object
+          nullable: true
+          properties:
+            message:
+              type: string
+            at:
+              type: string
+              format: date-time
+            event:
+              type: string
+              description: UUID of the http-dump that holds the request, or empty.
+        source:
+          type: string
+          description: Only of one plugin.
+        versions:
+          type: array
+          description: Only of one plugin; its last 10 earlier texts, newest first.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              at:
+                type: string
+                format: date-time
+    PluginSaved:
+      allOf:
+      - $ref: '#/components/schemas/Plugin'
+      - type: object
+        properties:
+          kept:
+            type: boolean
+          note:
+            type: string
+            description: How to keep plugins, when they would go away with the container.
+    PluginSaveInput:
+      type: object
+      required: [name, source]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{0,63}$'
+        source:
+          type: string
+        overwrite:
+          type: boolean
+          default: false
+    PluginTryInput:
+      type: object
+      required: [event]
+      description: source or name is required; with both, source is run under that name.
+      properties:
+        source:
+          type: string
+        name:
+          type: string
+        event:
+          type: string
+          description: UUID of an http-dump or plugin event.
+    PluginTryResult:
+      type: object
+      properties:
+        taken:
+          type: boolean
+        why:
+          type: string
+          description: What did not hold, e.g. body.object or match.
+        card:
+          type: object
+          nullable: true
+          properties:
+            title:
+              type: string
+            labels:
+              type: array
+              items:
+                type: object
+            blocks:
+              type: array
+              items:
+                type: object
+        error:
+          type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        duration_ms:
+          type: number
     GenAICall:
       type: object
       properties:
