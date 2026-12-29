@@ -160,6 +160,9 @@ func TestReports(t *testing.T) {
 		{`{"runs":[{"tool":{"driver":{"name":"T"}},"results":[{"message":{"text":"m"}}]}]}`, "T: 1 problem in 1 file", "1 warning"},
 		{twoSuites, "1 of 2 tests failed", "failed"},
 		{`<testsuites><testsuite name="cart" time="1"><testcase name="a" time="1"/></testsuite><testsuite name="order" time="9"><testcase name="b" time="9"/></testsuite></testsuites>`, "2 tests passed", "passed"},
+		{`<testsuites><testsuite name="/a/x.xml"><testcase name="a" time="5"/><testsuite name="Inner" time="1"><testcase name="b" time="1"/></testsuite></testsuite></testsuites>`, "2 tests passed", "passed"},
+		{"##teamcity[testSuiteStarted name='Shop\\Tests\\CartTest']\n##teamcity[testSuiteStarted name='testTotal']\n##teamcity[testStarted name='one']\n##teamcity[testFinished name='one' duration='1']\n##teamcity[testSuiteFinished name='testTotal']\n" + // a data provider
+			"##teamcity[testStarted name='b']\n##teamcity[testFailed name='b' message='x']\n##teamcity[testFinished name='b' duration='1']\n##teamcity[testSuiteFinished name='Shop\\Tests\\CartTest']\n", "1 of 2 tests failed", "failed"},
 		{twoSuitesTeamCity, "1 of 2 tests failed", "failed"}, // over the port only
 		{`<testsuites/>`, "no tests ran", "no tests"},
 		{read("requests/phpunit.teamcity.txt"), "shop: 2 of 10 tests failed", "failed"}, // over the port only
@@ -170,8 +173,10 @@ func TestReports(t *testing.T) {
 		if p.Title != c.title || p.Labels[0].Text != c.label {
 			t.Errorf("port: %s | %+v | %s", p.Title, p.Labels, p.Error)
 		}
-		if strings.HasPrefix(c.title, "2 tests") && p.Labels[2].Text != "10.00 s" {
-			t.Errorf("time = %+v", p.Labels)
+		for part, time := range map[string]string{`name="order"`: "10.00 s", `name="Inner"`: "6.00 s"} {
+			if strings.Contains(c.report, part) && p.Labels[2].Text != time {
+				t.Errorf("time = %+v, want %s", p.Labels, time)
+			}
 		}
 		if strings.Contains(c.report, "##teamcity") {
 			continue

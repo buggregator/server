@@ -28,11 +28,11 @@ local function count(n, one, many) return n .. " " .. (n == 1 and one or many) e
 
 -- The name of a run is that of its only suite; with Unit beside Feature it has
 -- none. A suite named by a file or by PHPUnit itself only holds others.
--- suite: { name, suites = { suite, … } }
+-- suite: { name, suites = { suite, … }, tests = it has some of its own }
 local function runName(suite)
   local name = suite.name or ""
   if name ~= "" and name ~= "CLI Arguments" and not find(name, "[/\\]") then return name end
-  if #suite.suites == 1 then return runName(suite.suites[1]) end
+  if #suite.suites == 1 and not suite.tests then return runName(suite.suites[1]) end
 end
 
 -- run.tests: { name, where, time, result = "passed" | "failed" | "error" | "skipped", details }
@@ -61,10 +61,10 @@ local function junit(root)
             test.details = message and not find(text, message, 1, true) and message .. "\n" .. text or text
           end
         end
-        run.tests[#run.tests + 1] = test
+        run.tests[#run.tests + 1], this.tests = test, true
       end
     end
-    if not this.time and #this.suites > 0 then
+    if not this.time and not this.tests and #this.suites > 0 then
       this.time = 0
       for _, s in ipairs(this.suites) do this.time = this.time and s.time and this.time + s.time end
     end
@@ -97,7 +97,7 @@ local function teamcity(bytes)
       elseif kind == "testStarted" then
         local file, name = match(a.locationHint or "", "^php_qn://(.-)::\\?(.*)$")
         test = { name = name or a.name, where = file or "", time = 0, result = "passed" }
-        open[a.name] = test
+        open[a.name], stack[#stack].tests = test, true
         run.tests[#run.tests + 1] = test
       elseif test and kind == "testFailed" then
         test.result, test.details = "failed", (a.message or "") .. "\n\n" .. (a.details or "")
