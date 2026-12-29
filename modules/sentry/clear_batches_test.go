@@ -122,14 +122,20 @@ func dump(t *testing.T, db *sql.DB) string {
 	return out.String()
 }
 
-func setClearKeepMax(t *testing.T, n int) {
-	old, pause := clearKeepMax, storage.BatchPause
-	clearKeepMax, storage.BatchPause = n, 0
-	t.Cleanup(func() { clearKeepMax, storage.BatchPause = old, pause })
+// clearWays are the ways a table is cleared: emptied with the kept rows put
+// back, by one DELETE, in batches.
+var clearWays = map[string]struct{ keepMax, fewRows int }{
+	"refill": {1000, -1}, "one delete": {-10, 1000}, "batches": {-10, -1},
 }
 
-// Both ways of a clear, emptying a table with the kept rows put back and
-// batches, leave exactly what one DELETE per table left.
+func setClearWay(t *testing.T, name string) {
+	way := clearWays[name]
+	keep, few, pause := clearKeepMax, clearFewRows, storage.BatchPause
+	clearKeepMax, clearFewRows, storage.BatchPause = way.keepMax, way.fewRows, 0
+	t.Cleanup(func() { clearKeepMax, clearFewRows, storage.BatchPause = keep, few, pause })
+}
+
+// Every way of a clear leaves exactly what one DELETE per table left.
 func TestClearSentry_SameRowsAsOneDelete(t *testing.T) {
 	seeded, _ := clearTestDB(t)
 	until := seedClear(t, seeded)
@@ -160,9 +166,9 @@ func TestClearSentry_SameRowsAsOneDelete(t *testing.T) {
 				if left == all {
 					t.Fatal("the clear took nothing: the test checks nothing")
 				}
-				for way, keepMax := range map[string]int{"refill": 1000, "batches": -10} {
+				for way := range clearWays {
 					t.Run(fmt.Sprintf("%s project=%q pinned=%v until=%d", way, project, pinned, bound), func(t *testing.T) {
-						setClearKeepMax(t, keepMax)
+						setClearWay(t, way)
 						got := copyDB()
 						if err := clearSentry(context.Background(), got, project, pinned, bound); err != nil {
 							t.Fatal(err)
@@ -180,9 +186,9 @@ func TestClearSentry_SameRowsAsOneDelete(t *testing.T) {
 // A row stored while a clear without until runs stays, even when it gets the
 // rowid of a row something else deleted meanwhile.
 func TestClearSentry_KeepsRowsStoredMeanwhile(t *testing.T) {
-	for way, keepMax := range map[string]int{"refill": 1000, "batches": -10} {
+	for way := range clearWays {
 		t.Run(way, func(t *testing.T) {
-			setClearKeepMax(t, keepMax)
+			setClearWay(t, way)
 			db, _ := clearTestDB(t)
 			seedProject(t, db, "shop", "old", "trace-old")
 			later := time.Now().Add(time.Minute).UnixMicro()
@@ -202,7 +208,7 @@ func TestClearSentry_KeepsRowsStoredMeanwhile(t *testing.T) {
 // A clear that breaks off between two batches leaves no row without its
 // parent and no trace with a wrong count; the next clear does the rest.
 func TestClearSentry_BreakAndRepeat(t *testing.T) {
-	setClearKeepMax(t, -10)
+	setClearWay(t, "batches")
 	db, _ := clearTestDB(t)
 	for i := range 150 { // more than one batch of errors and transactions
 		seedProject(t, db, "shop", fmt.Sprint("e", i), fmt.Sprint("t", i%7))

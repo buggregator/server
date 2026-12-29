@@ -20,6 +20,9 @@ var clearMu sync.Mutex
 // (with their breadcrumbs) and transactions, big rows, may keep a tenth.
 var clearKeepMax = 50000
 
+// clearFewRows is how many rows one transaction deletes one by one.
+var clearFewRows = 2000
+
 // clearSentry deletes the Sentry rows of one project (every project when
 // project is empty), keeping errors whose event is pinned when keepPinned is
 // set, and rows stored after until when it is given. Foreign keys are not
@@ -150,10 +153,15 @@ func (c *clearRun) keepsFew(table, cond string) (bool, error) {
 	if table == "sentry_error_events" || table == "sentry_transactions" {
 		most /= 10
 	}
-	query := fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM %s WHERE (%s) IS NOT TRUE LIMIT %d)`, table, cond, most+1)
-	var n int
-	err := c.db.QueryRowContext(c.ctx, query, c.args(query)...).Scan(&n)
-	return n <= most, err
+	return c.atMost(most, table, "("+cond+") IS NOT TRUE")
+}
+
+// atMost reports whether at most n rows of table match cond.
+func (c *clearRun) atMost(n int, table, cond string) (bool, error) {
+	query := fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM %s WHERE %s LIMIT %d)`, table, cond, max(n, 0)+1)
+	var found int
+	err := c.db.QueryRowContext(c.ctx, query, c.args(query)...).Scan(&found)
+	return found <= n, err
 }
 
 // refill empties table and puts back the rows that match keep: SQLite empties
@@ -177,7 +185,7 @@ func (c *clearRun) rows(table, cond string) error {
 	if few {
 		return c.alone(refill(table, "("+cond+") IS NOT TRUE")...)
 	}
-	return c.sweep(table, func(window string) []string {
+	return c.sweep(table, cond, func(window string) []string {
 		return []string{`DELETE FROM ` + table + ` WHERE ` + window + ` AND ` + cond}
 	})
 }
@@ -194,7 +202,7 @@ func (c *clearRun) errors(cond string) error {
 		return c.alone(append(append(refill("sentry_breadcrumbs", gone), refill("sentry_exceptions", gone)...),
 			refill("sentry_error_events", "("+cond+") IS NOT TRUE")...)...)
 	}
-	return c.sweep("sentry_error_events", func(window string) []string {
+	return c.sweep("sentry_error_events", cond, func(window string) []string {
 		ids := `(SELECT id FROM sentry_error_events WHERE ` + window + ` AND ` + cond + `)`
 		return []string{
 			`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN ` + ids,
@@ -238,7 +246,7 @@ func (c *clearRun) traces(cond string) error {
 		return c.alone(append(stmts, tidyTracesStmts...)...)
 	}
 	sweep := func(table string, before ...string) error {
-		return c.sweep(table, func(window string) []string {
+		return c.sweep(table, cond, func(window string) []string {
 			which := ` FROM ` + table + ` WHERE ` + window + ` AND ` + cond
 			stmts := []string{createClearTraces, emptyClearTraces, `INSERT OR IGNORE INTO sentry_clear_traces SELECT trace_id` + which}
 			for _, st := range before {
@@ -271,7 +279,13 @@ func (c *clearRun) cronRuns(monitors, stored string) error {
 // sweep goes through the rows table has now in rowid order, a window at a
 // time, and runs the statements of each window in one transaction. A window
 // is so many rows read, not deleted: its time has a bound whatever matches.
-func (c *clearRun) sweep(table string, stmts func(window string) []string) error {
+// When few rows match cond, one transaction takes them all.
+func (c *clearRun) sweep(table, cond string, stmts func(window string) []string) error {
+	if few, err := c.atMost(clearFewRows, table, cond); err != nil {
+		return err
+	} else if few {
+		return c.alone(stmts("1")...)
+	}
 	var at, last int64
 	if err := c.db.QueryRowContext(c.ctx, `SELECT COALESCE(MIN(rowid), 0) - 1, COALESCE(MAX(rowid), 0) FROM `+table).Scan(&at, &last); err != nil {
 		return err
