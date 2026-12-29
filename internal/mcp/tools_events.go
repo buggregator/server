@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -80,7 +81,7 @@ type eventDeleteInput struct {
 	UUID string `json:"uuid" jsonschema:"Event UUID to delete"`
 }
 
-func registerEventTools(server *sdkmcp.Server, store event.Store) {
+func registerEventTools(server *sdkmcp.Server, store event.Store, deleter EventDeleter) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "events_list",
 		Description: "List debugging events captured by Buggregator. Returns event metadata (uuid, type, timestamp, project) without payloads to keep output compact. Use event_get to fetch full details.",
@@ -174,7 +175,11 @@ func registerEventTools(server *sdkmcp.Server, store event.Store) {
 		Name:        "event_delete",
 		Description: "Delete an event by UUID.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, input eventDeleteInput) (*sdkmcp.CallToolResult, any, error) {
-		if err := store.Delete(ctx, input.UUID); err != nil {
+		err := deleter.Delete(ctx, input.UUID)
+		if errors.Is(err, event.ErrNotFound) {
+			return nil, nil, fmt.Errorf("%w: %s", err, input.UUID)
+		}
+		if err != nil {
 			return nil, nil, fmt.Errorf("failed to delete event: %w", err)
 		}
 		return &sdkmcp.CallToolResult{

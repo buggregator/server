@@ -49,7 +49,7 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 	for _, m := range mods {
 		providers = append(providers, m.(mcpserver.ToolProvider))
 	}
-	return mcpserver.NewServer(db, store, providers...)
+	return mcpserver.NewServer(db, store, store, providers...)
 }
 
 func toolNames(t *testing.T, server *sdkmcp.Server) []string {

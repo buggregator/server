@@ -78,7 +78,7 @@ func (a *App) Run() bool {
 	// Before anything stores or deletes events: the watcher joins the registry.
 	var mcpSrv *sdkmcp.Server
 	if a.cfg.MCP.Enabled {
-		mcpSrv = a.newMCPServer(ctx, store)
+		mcpSrv = a.newMCPServer(ctx, store, eventService)
 	}
 
 	// Feed filters: the facets cleanup trigger, then index the events stored
@@ -394,14 +394,14 @@ func (a *App) wireEventService() (event.Store, *httpserver.EventService) {
 
 // newMCPServer builds the MCP server with the modules' tools and starts the
 // notices to clients subscribed to its resources.
-func (a *App) newMCPServer(ctx context.Context, store event.Store) *sdkmcp.Server {
+func (a *App) newMCPServer(ctx context.Context, store event.Store, deleter mcpserver.EventDeleter) *sdkmcp.Server {
 	var providers []mcpserver.ToolProvider
 	for _, m := range a.registry.Modules() {
 		if tp, ok := m.(mcpserver.ToolProvider); ok {
 			providers = append(providers, tp)
 		}
 	}
-	server := mcpserver.NewServer(a.db, store, providers...)
+	server := mcpserver.NewServer(a.db, store, deleter, providers...)
 	if a.cfg.MCP.ReadOnly {
 		mcpserver.MakeReadOnly(server)
 	}

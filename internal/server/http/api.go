@@ -232,16 +232,17 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 	// Delete single event.
 	protect("DELETE /api/event/{uuid}", func(w http.ResponseWriter, r *http.Request) {
 		uuid := r.PathValue("uuid")
-		ev, _ := store.FindByUUID(r.Context(), uuid)
-		if err := store.Delete(r.Context(), uuid); err != nil {
+		err := es.Delete(r.Context(), uuid)
+		if errors.Is(err, event.ErrNotFound) {
+			// 2.23.x answers 200 here: its frontend shows an error on a 404
+			// when the event is gone already. Pages that still show it drop it.
+			es.BroadcastDeleted(uuid, "")
+			err = nil
+		}
+		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		project := ""
-		if ev != nil {
-			project = ev.Project
-		}
-		es.BroadcastDeleted(uuid, project)
 		writeJSON(w, map[string]any{"status": true})
 	})
 
