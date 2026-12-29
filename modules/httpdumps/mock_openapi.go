@@ -440,7 +440,7 @@ func buildOpenAPIRules(spec []byte, in OpenAPIImport) (OpenAPIResult, error) {
 	if res.Group == "" {
 		res.Group = defaultOpenAPIGroup(in.Project, res.Title)
 	}
-	g, base := &schemaGen{root: doc.root}, doc.base
+	g, base := &schemaGen{root: doc.root, summaries: doc.summaries()}, doc.base
 
 	started, rendered := time.Now(), map[string]error{}
 	for _, p := range doc.paths.keys {
@@ -593,7 +593,9 @@ func openAPIBasePath(root *omap, override *string) string {
 
 // schemaGen builds rules and body templates from one spec.
 type schemaGen struct {
-	root       *omap
+	root *omap
+	// summaries counts the operations of the spec by their short summary.
+	summaries  map[string]int
 	pathParams []string
 	// rootDepth is the depth of the response's root object: 0, or deeper
 	// when the root is a oneOf or anyOf.
@@ -675,15 +677,64 @@ func (g *schemaGen) resolve(v any) any {
 	return nil
 }
 
+// maxSummaryName caps the summary in a rule's name, in characters.
+const maxSummaryName = 80
+
+// shortSummary is an operation's summary on one line, cut at a word.
+func shortSummary(op *omap) string {
+	s, _ := op.get("summary").(string)
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxSummaryName {
+		return s
+	}
+	cut := string(r[:maxSummaryName-1])
+	if i := strings.LastIndexByte(cut, ' '); i > len(cut)/2 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " ,.;:") + "…"
+}
+
+// summaries counts the whole spec, not the picked operations: a rule gets the
+// same name whether its operation is imported alone, with others or later.
+func (d *openAPIDoc) summaries() map[string]int {
+	n := map[string]int{}
+	g := &schemaGen{root: d.root}
+	for _, p := range d.paths.keys {
+		if strings.Contains(p, "?") {
+			continue // never becomes a rule
+		}
+		item, _ := g.resolve(d.paths.get(p)).(*omap)
+		for _, method := range openAPIMethods {
+			if op, _ := item.get(method).(*omap); op != nil {
+				n[shortSummary(op)]++
+			}
+		}
+	}
+	return n
+}
+
+// ruleName is the operation's summary, else its id, else "METHOD /path". A
+// summary several operations share gets the id (or the method and path) too.
+func (g *schemaGen) ruleName(method, path string, op *omap) string {
+	id, _ := op.get("operationId").(string)
+	if id = strings.TrimSpace(id); id == "" {
+		id = method + " " + path
+	}
+	switch s := shortSummary(op); {
+	case s == "":
+		return id
+	case g.summaries[s] > 1:
+		return s + " (" + id + ")"
+	default:
+		return s
+	}
+}
+
 func (g *schemaGen) rule(path, method string, op *omap, project string) (MockRule, error) {
 	rule := MockRule{Method: method, Path: path, Project: project, Enabled: true, Headers: map[string]string{}}
 	g.nodes, g.bytes, g.over, g.rootDepth = 0, 0, false, 0 // per body; the import totals go on
-	rule.Name = method + " " + path
-	if id, _ := op.get("operationId").(string); id != "" {
-		rule.Name = id
-	} else if s, _ := op.get("summary").(string); s != "" {
-		rule.Name = s
-	}
+	rule.Name = g.ruleName(method, path, op)
 	g.pathParams = nil
 	for _, seg := range splitPath(path) {
 		if _, name, _, ok := paramSegment(seg); ok {

@@ -388,3 +388,44 @@ func TestOpenAPI_AddToGroup(t *testing.T) {
 		t.Errorf("again: %v, %d rules", err, len(res.Rules))
 	}
 }
+
+// A rule is named by the summary; the id tells apart operations that share
+// one, also when only one of them is imported.
+func TestOpenAPI_RuleNames(t *testing.T) {
+	long := strings.Repeat("слово ", 20)
+	spec := `{"openapi": "3.0.0", "info": {"title": "Names"}, "paths": {
+    "/customers": {"post": {"operationId": "PostCustomers", "summary": " Create a\n customer ", "responses": {"200": {}}}},
+    "/account": {"get": {"operationId": "GetAccount", "summary": "Retrieve account", "responses": {"200": {}}}},
+    "/accounts/{id}": {"get": {"summary": "Retrieve account", "responses": {"200": {}}}},
+    "/ping": {"get": {"operationId": "Ping", "summary": "  ", "responses": {"200": {}}}},
+    "/bare": {"get": {"responses": {"200": {}}}},
+    "/beta": {"get": {"operationId": "Beta", "summary": "Answer", "responses": {"200": {}}}},
+    "/beta?beta=true": {"get": {"operationId": "BetaQuery", "summary": "Answer", "responses": {"200": {}}}},
+    "/long/a": {"get": {"operationId": "LongA", "summary": "` + long + `a", "responses": {"200": {}}}},
+    "/long/b": {"get": {"operationId": "LongB", "summary": "` + long + `b", "responses": {"200": {}}}}
+  }}`
+	cut := strings.TrimSpace(strings.Repeat("слово ", 13)) + "…"
+	want := map[string]string{
+		"POST /customers":    "Create a customer",
+		"GET /account":       "Retrieve account (GetAccount)",
+		"GET /accounts/{id}": "Retrieve account (GET /accounts/{id})",
+		"GET /ping":          "Ping",
+		"GET /bare":          "GET /bare",
+		"GET /beta":          "Answer",
+		"GET /long/a":        cut + " (LongA)",
+		"GET /long/b":        cut + " (LongB)",
+	}
+	all := importSpec(t, spec, OpenAPIImport{})
+	if len(all.Rules) != len(want) {
+		t.Fatalf("rules = %s, skipped %+v", ruleKeys(all.Rules), all.Skipped)
+	}
+	for op, name := range want {
+		method, path, _ := strings.Cut(op, " ")
+		if got := ruleBy(t, all.Rules, method, path).Name; got != name {
+			t.Errorf("%s = %q, want %q", op, got, name)
+		}
+		if got := importSpec(t, spec, OpenAPIImport{Operations: []string{op}}).Rules[0].Name; got != name {
+			t.Errorf("%s alone = %q, want %q", op, got, name)
+		}
+	}
+}
