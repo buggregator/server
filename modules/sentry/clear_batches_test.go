@@ -204,12 +204,12 @@ func TestClearSentry_KeepsRowsStoredMeanwhile(t *testing.T) {
 func TestClearSentry_BreakAndRepeat(t *testing.T) {
 	setClearKeepMax(t, -10)
 	db, _ := clearTestDB(t)
-	for i := range 600 { // more than one batch of errors and transactions
+	for i := range 150 { // more than one batch of errors and transactions
 		seedProject(t, db, "shop", fmt.Sprint("e", i), fmt.Sprint("t", i%7))
 	}
 	for _, table := range []string{"sentry_error_events", "sentry_spans", "sentry_transactions"} {
 		// The second batch of the table fails.
-		if _, err := db.Exec(`CREATE TRIGGER stop_here BEFORE DELETE ON ` + table + ` WHEN old.rowid > 500 BEGIN SELECT RAISE(ABORT, 'stop'); END`); err != nil {
+		if _, err := db.Exec(`CREATE TRIGGER stop_here BEFORE DELETE ON ` + table + ` WHEN old.rowid > 60 BEGIN SELECT RAISE(ABORT, 'stop'); END`); err != nil {
 			t.Fatal(err)
 		}
 		before := countRows(t, db, table, "")

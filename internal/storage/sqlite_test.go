@@ -569,14 +569,22 @@ func TestSQLiteStore_DeleteAll_Until(t *testing.T) {
 }
 
 // clearStore is a file database with a pool, as the server runs it, holding n
-// events; deleting one takes about work steps of a counter.
-func clearStore(t *testing.T, n, work int, busy string) (*sql.DB, *storage.SQLiteStore) {
+// events; deleting one takes about perEvent more, on a fast machine or a slow one.
+func clearStore(t *testing.T, n int, perEvent time.Duration, busy string) (*sql.DB, *storage.SQLiteStore) {
 	t.Helper()
 	db, err := storage.OpenPooled("file:"+filepath.Join(t.TempDir(), "clear.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout("+busy+")", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	count := func(steps int) string {
+		return `SELECT COUNT(*) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ` + strconv.Itoa(steps) + `) SELECT i FROM c)`
+	}
+	started := time.Now()
+	if _, err := db.Exec(count(20000)); err != nil {
+		t.Fatal(err)
+	}
+	work := 1 + int(20000*perEvent/time.Since(started))
 	for _, q := range []string{
 		`CREATE TABLE events (uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
 			timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT)`,
@@ -584,7 +592,7 @@ func clearStore(t *testing.T, n, work int, busy string) (*sql.DB, *storage.SQLit
 			INSERT INTO events (uuid, type, payload, timestamp, project) SELECT 'old-' || i, 'ray', '{}', '100.000000', 'default' FROM n`,
 		`CREATE TABLE work (n INTEGER)`,
 		`CREATE TRIGGER slow AFTER DELETE ON events BEGIN
-			INSERT INTO work SELECT COUNT(*) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ` + strconv.Itoa(work) + `) SELECT i FROM c);
+			INSERT INTO work ` + count(work) + `;
 		END`,
 	} {
 		if _, err := db.Exec(q); err != nil {
@@ -603,7 +611,7 @@ func newEvent(uuid string, ts float64) event.Event {
 // A clear was one statement: an event that waited for the database longer
 // than busy_timeout was refused, and lost.
 func TestSQLiteStore_DeleteAll_StoresNewEventsMeanwhile(t *testing.T) {
-	db, store := clearStore(t, 1000, 5000, "1000")
+	db, store := clearStore(t, 1000, 2*time.Millisecond, "1000")
 	ctx := context.Background()
 	done := make(chan error, 1)
 	go func() {
@@ -636,7 +644,7 @@ func TestSQLiteStore_DeleteAll_StoresNewEventsMeanwhile(t *testing.T) {
 
 // What comes in, is replaced by key or pinned between two batches stays.
 func TestSQLiteStore_DeleteAll_KeepsWhatChangesMeanwhile(t *testing.T) {
-	db, store := clearStore(t, 1000, 1, "5000")
+	db, store := clearStore(t, 1000, 0, "5000")
 	ctx := context.Background()
 	calls := 0
 	store.OnDelete(func([]string) {
@@ -671,7 +679,7 @@ func TestSQLiteStore_DeleteAll_KeepsWhatChangesMeanwhile(t *testing.T) {
 
 // A clear that breaks off has whole batches done; the next one does the rest.
 func TestSQLiteStore_DeleteAll_BreakAndRepeat(t *testing.T) {
-	db, store := clearStore(t, 1000, 1, "5000")
+	db, store := clearStore(t, 1000, 0, "5000")
 	ctx, stop := context.WithCancel(context.Background())
 	hooked := 0
 	store.OnDelete(func(uuids []string) { hooked += len(uuids); stop() })

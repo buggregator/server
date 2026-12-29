@@ -13,7 +13,7 @@ import (
 // 2 GB, 100 events a commit took three times as long per event as 1000.
 const (
 	batchTime  = 250 * time.Millisecond // the longest a batch should take
-	batchStart = 500
+	batchStart = 50
 	batchMin   = 10
 	batchMax   = 10000
 )
