@@ -153,7 +153,9 @@ func (c ExplainConfig) On() bool { return c.URL != "" && c.Token != "" }
 
 // MCPConfig controls the MCP (Model Context Protocol) server.
 type MCPConfig struct {
-	Enabled    bool   `yaml:"enabled"`     // Enable MCP server (default: false).
+	// Enabled: not set = MCP on the main port only (/mcp); true = also the
+	// listener of Transport; false = no MCP at all.
+	Enabled    *bool  `yaml:"enabled"`
 	Transport  string `yaml:"transport"`   // "socket" (Unix socket, default) or "http" (HTTP SSE for remote access).
 	SocketPath string `yaml:"socket_path"` // Unix socket path (for transport=socket). Default: /tmp/buggregator-mcp.sock
 	Addr       string `yaml:"addr"`        // HTTP listen address (for transport=http). Default: :8001
@@ -166,6 +168,13 @@ type MCPConfig struct {
 	// rules (default: true; false leaves the read and preview tools).
 	MockWrite *bool `yaml:"mock_write"`
 }
+
+// On reports whether MCP is served at all: on /mcp of the main port.
+func (c MCPConfig) On() bool { return c.Enabled == nil || *c.Enabled }
+
+// Listens reports whether the listener of its own (socket or HTTP address,
+// see Transport) is on: only when asked for.
+func (c MCPConfig) Listens() bool { return c.Enabled != nil && *c.Enabled }
 
 // MockWriteOn reports whether the MCP mock write tools are on (default true).
 func (c MCPConfig) MockWriteOn() bool { return c.MockWrite == nil || *c.MockWrite }
@@ -558,7 +567,7 @@ func (c Config) ListenPorts() map[string]int {
 	add("otlp_grpc", c.OTLP.GRPCAddr, c.Modules.IsEnabled("sentry"))
 	add("otlp_http", c.OTLP.HTTPAddr, c.Modules.IsEnabled("sentry"))
 	add("xdebug", c.Xdebug.Addr, c.Xdebug.Enabled)
-	add("mcp", c.MCP.Addr, c.MCP.Enabled && c.MCP.Transport == "http")
+	add("mcp", c.MCP.Addr, c.MCP.Listens() && c.MCP.Transport == "http")
 	return ports
 }
 
@@ -690,14 +699,7 @@ func LoadConfig() Config {
 	}
 
 	// MCP.
-	cfg.MCP.Enabled = fileCfg.MCP.Enabled || os.Getenv("MCP_ENABLED") == "true"
-	cfg.MCP.Transport = coalesce(os.Getenv("MCP_TRANSPORT"), fileCfg.MCP.Transport, "socket")
-	cfg.MCP.SocketPath = coalesce(os.Getenv("MCP_SOCKET_PATH"), fileCfg.MCP.SocketPath, "/tmp/buggregator-mcp.sock")
-	cfg.MCP.Addr = coalesce(os.Getenv("MCP_ADDR"), fileCfg.MCP.Addr, ":8001")
-	cfg.MCP.AuthToken = coalesce(os.Getenv("MCP_AUTH_TOKEN"), fileCfg.MCP.AuthToken)
-	cfg.MCP.ReadOnly = envBool("MCP_READ_ONLY", fileCfg.MCP.ReadOnly)
-	mockWrite := envBool("MCP_MOCK_WRITE", fileCfg.MCP.MockWriteOn())
-	cfg.MCP.MockWrite = &mockWrite
+	cfg.MCP = loadMCPConfig(fileCfg.MCP)
 
 	// Explain this error over h2a.
 	cfg.Explain.URL = coalesce(os.Getenv("EXPLAIN_H2A_URL"), fileCfg.Explain.URL)
@@ -932,6 +934,23 @@ func sizeOr(name, v string, def int64) int64 {
 		return def
 	}
 	return n
+}
+
+// loadMCPConfig applies the MCP_* variables and defaults over the file's section.
+func loadMCPConfig(file MCPConfig) MCPConfig {
+	var c MCPConfig
+	c.Enabled = file.Enabled
+	if on := envBool("MCP_ENABLED", true); on == envBool("MCP_ENABLED", false) { // set
+		c.Enabled = &on
+	}
+	c.Transport = coalesce(os.Getenv("MCP_TRANSPORT"), file.Transport, "socket")
+	c.SocketPath = coalesce(os.Getenv("MCP_SOCKET_PATH"), file.SocketPath, "/tmp/buggregator-mcp.sock")
+	c.Addr = coalesce(os.Getenv("MCP_ADDR"), file.Addr, ":8001")
+	c.AuthToken = coalesce(os.Getenv("MCP_AUTH_TOKEN"), file.AuthToken)
+	c.ReadOnly = envBool("MCP_READ_ONLY", file.ReadOnly)
+	mockWrite := envBool("MCP_MOCK_WRITE", file.MockWriteOn())
+	c.MockWrite = &mockWrite
+	return c
 }
 
 // envBool returns the env var as a bool when it is set ("true"/"false"),

@@ -54,7 +54,7 @@ func startServer(t *testing.T) (addr string, send func(eventType, payload string
 		})
 	}
 	registry.RegisterProtectedRoutes(mux, auth)
-	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, auth, serverhttp.ListLimits{}, nil, nil)
+	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, auth, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.URL, func(eventType, payload string) {

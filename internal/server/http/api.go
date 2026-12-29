@@ -19,6 +19,13 @@ type AuthSettings struct {
 	LoginURL string
 }
 
+// MCPSettings tells the UI, via /api/settings, how an agent connects to /mcp.
+type MCPSettings struct {
+	State    string // "on", "off", "token_required" (sign-in on, no token set: closed)
+	Auth     string // "none" or "token"
+	ReadOnly bool
+}
+
 // ListLimits bounds what /api/events and /api/events/preview return.
 //
 // Both endpoints used to return every event matching type/project: Limit and
@@ -151,7 +158,7 @@ func listMeta(opts event.FindOptions, returned int) map[string]any {
 // updateStatus gives the new-version check result for /api/settings; nil when
 // the check is off. ports are the listen ports shown in /api/settings
 // (name → port, only listeners that are on).
-func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewRegistry, es *EventService, version string, db *sql.DB, enabledEvents []string, authSettings AuthSettings, authMiddleware func(http.Handler) http.Handler, listLimits ListLimits, updateStatus func() any, ports map[string]int) {
+func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewRegistry, es *EventService, version string, db *sql.DB, enabledEvents []string, authSettings AuthSettings, authMiddleware func(http.Handler) http.Handler, listLimits ListLimits, updateStatus func() any, ports map[string]int, mcp MCPSettings) {
 	// Public routes (no auth required).
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"version": version})
@@ -171,6 +178,12 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			"events":  enabledEvents,
 			"update":  update,
 			"ports":   ports,
+			"mcp": map[string]any{
+				"state":     mcp.State,
+				"path":      "/mcp",
+				"auth":      mcp.Auth,
+				"read_only": mcp.ReadOnly,
+			},
 		})
 	})
 

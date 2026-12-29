@@ -75,3 +75,20 @@ func TestHandleRPC_RefusesRelease(t *testing.T) {
 		t.Error("the release handler was reached over RPC")
 	}
 }
+
+// /mcp is not reachable through the RPC bridge: the bridged request has no
+// Origin, so its checks would not see the page behind it.
+func TestRPC_RefusesMCP(t *testing.T) {
+	reached := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(http.ResponseWriter, *http.Request) { reached = true })
+	h := NewMuxRPCHandler(mux)
+	for _, uri := range []string{"mcp", "/mcp", "/./mcp", "/%6dcp"} {
+		if _, err := h.HandleRPC("POST", uri, nil); err != nil {
+			t.Fatal(err)
+		}
+		if reached {
+			t.Fatalf("%s reached the handler", uri)
+		}
+	}
+}

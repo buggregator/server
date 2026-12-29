@@ -49,7 +49,7 @@ func newRoutedMux(t *testing.T, authOn bool) (*http.ServeMux, *auth.TokenStore) 
 	mw := auth.Middleware(tokens, authOn)
 	registry.RegisterProtectedRoutes(mux, mw)
 	serverhttp.RegisterAttachmentAPI(mux, db, attachments, mw)
-	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{Enabled: authOn}, mw, serverhttp.ListLimits{}, nil, nil)
+	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{Enabled: authOn}, mw, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
 
 	mux.Handle("/", serverhttp.NewIngestionPipeline(registry.Handlers(), es, fstest.MapFS{}))
 	return mux, tokens

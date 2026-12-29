@@ -42,7 +42,7 @@ func guardedHandlerWith(t *testing.T, origins, hosts []string) (http.Handler, ev
 	noop := func(next http.Handler) http.Handler { return next }
 	registry.RegisterProtectedRoutes(mux, noop)
 	es := serverhttp.NewEventService(store, hub, registry, nil, db)
-	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, []string{"sentry"}, serverhttp.AuthSettings{}, noop, serverhttp.ListLimits{}, nil, map[string]int{"http": 8000})
+	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, []string{"sentry"}, serverhttp.AuthSettings{}, noop, serverhttp.ListLimits{}, nil, map[string]int{"http": 8000}, serverhttp.MCPSettings{})
 	mux.HandleFunc("GET /connection/websocket", hub.HandleUpgrade)
 	mux.HandleFunc("GET /ws", hub.HandleUpgrade)
 	mux.Handle("/", serverhttp.NewIngestionPipeline(registry.Handlers(), es, fstest.MapFS{"index.html": {Data: []byte("spa")}}))
