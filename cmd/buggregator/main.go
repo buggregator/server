@@ -335,6 +335,7 @@ func run() bool {
 	}
 	pluginsMod := luaplugins.New(cfg.Plugins.Dir, dump)
 	pluginsMod.SetMCPWrite(cfg.MCP.PluginWriteOn())
+	pluginsMod.SetContainer(selfupdate.InContainer())
 	defer pluginsMod.Close()
 	registry.Register(pluginsMod)
 	if httpDumpMod != nil {

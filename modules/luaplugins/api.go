@@ -23,6 +23,7 @@ type listing struct {
 	Enabled bool   `json:"enabled"`
 	Dir     string `json:"dir"`
 	API     int    `json:"api"`
+	Kept    *bool  `json:"kept,omitempty"`  // plugins survive a new container; not known: left out
 	Error   string `json:"error,omitempty"` // the folder cannot be read
 	Plugins []view `json:"plugins"`
 }
@@ -77,6 +78,7 @@ func (m *Module) list() listing {
 		return out
 	}
 	entries, dirErr := m.folder.current()
+	out.Kept = m.kept()
 	out.Enabled, out.Dir, out.Error = true, m.folder.dir, dirErr
 	for _, e := range entries {
 		out.Plugins = append(out.Plugins, e.view())
@@ -254,30 +256,42 @@ type saveInput struct {
 	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"Replace the plugin of this name; its old text stays among its versions. Default false"`
 }
 
+// saved is the answer to a save.
+type saved struct {
+	view
+	Kept *bool  `json:"kept,omitempty"`
+	Note string `json:"note,omitempty"`
+}
+
 // save checks a plugin and writes it into the folder: one that does not load
 // never replaces one that works.
-func (m *Module) save(ctx context.Context, in saveInput) (view, error) {
+func (m *Module) save(ctx context.Context, in saveInput) (saved, error) {
 	if m.folder == nil {
-		return view{}, errOff
+		return saved{}, errOff
 	}
 	if err := checkName(in.Name); err != nil {
-		return view{}, refuse(http.StatusUnprocessableEntity, "%v", err)
+		return saved{}, refuse(http.StatusUnprocessableEntity, "%v", err)
 	}
 	if len(in.Source) > maxFile {
-		return view{}, refuse(http.StatusUnprocessableEntity, "source is over %d KB", maxFile>>10)
+		return saved{}, refuse(http.StatusUnprocessableEntity, "source is over %d KB", maxFile>>10)
 	}
 	var res result
 	if err := m.trial(ctx, func(w *process) { res = w.do(job{Name: in.Name, Source: in.Source}, m.workers.limit) }); err != nil {
-		return view{}, err
+		return saved{}, err
 	}
 	if res.Info == nil {
-		return view{}, refuse(http.StatusUnprocessableEntity, "not saved, the plugin does not load: %s", res.Error)
+		return saved{}, refuse(http.StatusUnprocessableEntity, "not saved, the plugin does not load: %s", res.Error)
 	}
 	if err := m.written(m.folder.save(in.Name, in.Source, in.Overwrite)); err != nil {
-		return view{}, err
+		return saved{}, err
 	}
 	slog.Info("plugins: saved", "plugin", in.Name)
-	return m.now(in.Name)
+	v, err := m.now(in.Name)
+	out := saved{view: v, Kept: m.kept()}
+	if out.Kept != nil && !*out.Kept {
+		out.Note = notKept
+	}
+	return out, err
 }
 
 func (m *Module) now(name string) (view, error) {

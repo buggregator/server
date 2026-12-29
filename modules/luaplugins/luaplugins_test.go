@@ -718,6 +718,26 @@ func TestSaveUnderLoad(t *testing.T) {
 	wg.Wait()
 }
 
+func TestKept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("paths of a Linux container")
+	}
+	const base = "1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /nodir/tmp rw - tmpfs tmpfs rw\n" +
+		"3 1 8:1 /v/_data /nodir/data rw shared:1 - ext4 /dev/sda rw\n4 1 8:1 /pods/x/volumes/kubernetes.io~empty-dir/d /nodir/empty rw - ext4 /dev/sda rw\n" +
+		`5 1 8:1 /x /nodir/my\040files rw - ext4 /dev/sda rw`
+	for dir, want := range map[string]string{
+		"/nodir/plugins": "false", "/nodir/data/plugins": "true", "/nodir/data": "true", "/nodir/database": "false",
+		"/nodir/tmp/plugins": "false", "/nodir/empty/plugins": "false", "/nodir/my files/plugins": "true",
+	} {
+		if got := keptIn(dir, base); got == nil || fmt.Sprint(*got) != want {
+			t.Errorf("%s: %v, want %s", dir, got, want)
+		}
+	}
+	if got := keptIn("/nodir", ""); got != nil {
+		t.Errorf("no mounts: %v", *got)
+	}
+}
+
 func TestSaveNotWritable(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("mode bits do not hold here")

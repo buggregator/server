@@ -30,7 +30,8 @@ type Module struct {
 	store   event.Store
 	trying  chan struct{} // holds one per try-out or check at a time
 
-	mcpWrite bool // mcp.plugin_write
+	mcpWrite  bool // mcp.plugin_write
+	container bool // the server runs in one
 }
 
 // New makes the module for the *.lua files in dir; "" is off: stored cards
@@ -52,6 +53,9 @@ func (m *Module) Type() string { return Type }
 
 // SetMCPWrite turns the MCP tools that change plugins on or off. Default: on.
 func (m *Module) SetMCPWrite(on bool) { m.mcpWrite = on }
+
+// SetContainer tells that the server runs in a container.
+func (m *Module) SetContainer(on bool) { m.container = on }
 
 // Close stops the helper processes.
 func (m *Module) Close() { m.workers.close() }

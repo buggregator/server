@@ -59,7 +59,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	}
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "plugin_save",
-		Description: "Saves a Lua plugin. It works from the next request, for everybody who uses this server. A file that does not load is refused, and the old one goes on working. Try it with plugin_try first.",
+		Description: "Saves a Lua plugin. It works from the next request, for everybody who uses this server. A file that does not load is refused, and the old one goes on working. Try it with plugin_try first. Pass a note in the answer on to the person.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in saveInput) (*sdkmcp.CallToolResult, any, error) {
 		return answer(m.save(ctx, in))
 	})

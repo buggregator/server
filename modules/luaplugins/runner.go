@@ -191,14 +191,15 @@ func (l *lane) run(j job, ready func() string, killed func(result)) result {
 		return res
 	}
 	l.doing.Store(idle)
-	l.timer = time.AfterFunc(l.sleep, func() {
-		select {
-		case l.turn <- struct{}{}:
+	var timer *time.Timer
+	timer = time.AfterFunc(l.sleep, func() {
+		l.turn <- struct{}{}
+		defer func() { <-l.turn }()
+		if l.timer == timer { // else an event came meanwhile and set its own
 			l.drop()
-			<-l.turn
-		default: // at work: that event sets a new timer
 		}
 	})
+	l.timer = timer
 	return res
 }
 
