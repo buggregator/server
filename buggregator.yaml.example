@@ -207,7 +207,9 @@ otlp:
   http_addr: ${OTLP_HTTP_ADDR::4318}
 
 # MCP server: lets AI agents (Claude Code, Codex, Cursor...) read events, Sentry
-# errors, dumps and profiles, and delete events. Off by default.
+# errors, dumps and profiles, and delete events. On by default at /mcp of the
+# main port, for whoever can open the UI; enabled: false turns it off, read_only:
+# true leaves only viewing. The transports below are extra and need enabled: true.
 # transport: socket — a Unix socket on this machine; the agent starts `buggregator mcp`
 # as its MCP command, which connects to the socket. No auth: keep the socket local.
 # transport: http — remote access on addr; set auth_token, or anyone who can reach
@@ -235,7 +237,7 @@ otlp:
 # sets breakpoints (xdebug_breakpoint_set, xdebug_breakpoint_remove; listing them,
 # xdebug_breakpoints, is always on). Breakpoints are saved in the database and sent
 # to every session Buggregator drives; a condition is PHP code and needs allow_eval.
-# Off by default. MCP tools need mcp.enabled.
+# Off by default. Its MCP tools are there unless mcp.enabled is false.
 # mode: proxy — relay to the IDE; no IDE = the script runs on without a debugger.
 #       auto — relay when the IDE answers, else Buggregator drives the session
 #              (step, continue, stop in the UI). standalone — never dial the IDE.

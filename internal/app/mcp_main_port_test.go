@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
 	"github.com/buggregator/server/v2/internal/server/ws"
@@ -66,7 +67,7 @@ func TestMCPMainPort_Access(t *testing.T) {
 		{name: "agent, nothing set", cfg: Config{Server: defaults}, want: 200, body: "serverInfo"},
 		{name: "agent, by another name", cfg: Config{Server: defaults}, host: "bugs.example.com", want: 200, body: "serverInfo"},
 
-		{name: "other site", cfg: Config{Server: defaults}, origin: evil, site: "cross-site", want: 403, body: "cross_origin"},
+		{name: "other site", cfg: Config{Server: defaults}, origin: evil, site: "cross-site", want: 403, body: "MCP is not available"},
 		{name: "other site, preflight", cfg: Config{Server: defaults}, method: "OPTIONS", origin: evil, want: 403, body: "cross_origin"},
 		{name: "page without an origin", cfg: Config{Server: defaults}, origin: "null", want: 403, body: "origin_null"},
 		{name: "other host", cfg: Config{Server: defaults}, host: "evil.example", origin: evil, want: 403, body: "host_not_allowed"},
@@ -112,7 +113,7 @@ func TestMCPMainPort_Access(t *testing.T) {
 			if resp.StatusCode != tt.want || !strings.Contains(string(body), tt.body) {
 				t.Errorf("%d %s, want %d with %q", resp.StatusCode, body, tt.want, tt.body)
 			}
-			if (tt.body == "cross_origin" || tt.body == "origin_null") && resp.Header.Get("Access-Control-Allow-Origin") != "" {
+			if (tt.name == "other site" || tt.body == "cross_origin" || tt.body == "origin_null") && resp.Header.Get("Access-Control-Allow-Origin") != "" {
 				t.Error("a refusal carries CORS headers")
 			}
 		})
@@ -165,6 +166,24 @@ func TestMCPMainPort_StopWithAgentConnected(t *testing.T) {
 	defer cancel()
 	if err := srv.Config.Shutdown(done); err != nil {
 		t.Errorf("shutdown with an agent connected: %v", err)
+	}
+}
+
+// With metrics on, the agent's event stream must open: the metrics wrapper
+// has to pass Flush on, or the stream's headers never leave the server.
+func TestMCPMainPort_MetricsOn(t *testing.T) {
+	inner := mcpMainPort(t, t.Context(), Config{})
+	srv := httptest.NewServer(metrics.HTTPMiddleware(inner.Config.Handler, metrics.NewCollector()))
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
+	done := make(chan struct{})
+	go func() { // Connect does not heed its context here
+		defer close(done)
+		defer connectMCP(t, srv).Close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("an MCP client cannot connect with metrics on")
 	}
 }
 

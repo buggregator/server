@@ -59,6 +59,9 @@ func OriginGuard(next http.Handler, mux *http.ServeMux, origins, hosts []string)
 			refuse(w, "origin_null", "not available to pages without an origin (sandboxed frames, file://)")
 			return
 		case r.Header.Get("Sec-Fetch-Site") == "same-origin", allowed[NormalizeOrigin(origin)], sameOrLoopbackOrigin(origin, r.Host):
+		case r.URL.Path == "/mcp":
+			refuse(w, "cross_origin", "MCP is not available to pages of other sites")
+			return
 		default:
 			refuse(w, "cross_origin", "not available to pages of other sites: add the origin to server.cors_origins (CORS_ORIGINS)")
 			return
