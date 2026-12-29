@@ -79,7 +79,7 @@ func (a *App) Run() bool {
 
 	// Before anything stores or deletes events: the watcher joins the registry.
 	var mcpSrv *sdkmcp.Server
-	if a.cfg.MCP.Enabled {
+	if a.cfg.MCP.On() {
 		mcpSrv = a.newMCPServer(ctx, store, eventService)
 	}
 
@@ -206,7 +206,7 @@ func (a *App) Run() bool {
 	ports := a.cfg.ListenPorts()
 
 	// Register core API routes (settings endpoint is public, others go through auth middleware).
-	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.eventTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports)
+	httpserver.RegisterAPI(mux, store, a.registry.Previews(), eventService, a.cfg.Version, a.db, a.cfg.eventTypes(), authSettings, authMiddleware, a.listLimits(), updateStatus, ports, a.mcpSettings())
 
 	updater.Register(mux, authMiddleware)
 	kinds.Register(mux, a.db, a.cfg.Modules.IsEnabled, authMiddleware)
@@ -277,8 +277,9 @@ func (a *App) Run() bool {
 		a.registerMetrics(mux, authMiddleware, pipeline)
 	}
 
-	// Start MCP server if enabled.
-	if mcpSrv != nil {
+	// MCP on the main port, and its own listener when asked for.
+	a.registerMCP(ctx, mux, mcpSrv)
+	if a.cfg.MCP.Listens() {
 		switch a.cfg.MCP.Transport {
 		case "http":
 			go func() {
@@ -395,6 +396,33 @@ func (a *App) wireEventService() (event.Store, *httpserver.EventService) {
 	es := httpserver.NewEventService(store, a.hub, a.registry, a.metrics, a.db)
 	a.registry.WireEventService(es)
 	return store, es
+}
+
+// mcpSettings is what the UI is told about /mcp. With sign-in on, /mcp stays
+// closed until a token is set.
+func (a *App) mcpSettings() httpserver.MCPSettings {
+	s := httpserver.MCPSettings{State: "on", Auth: "none", ReadOnly: a.cfg.MCP.ReadOnly}
+	if a.cfg.MCP.AuthToken != "" {
+		s.Auth = "token"
+	}
+	switch {
+	case !a.cfg.MCP.On():
+		s.State = "off"
+	case a.cfg.Auth.Enabled && a.cfg.MCP.AuthToken == "":
+		s.State = "token_required"
+	}
+	return s
+}
+
+// registerMCP puts MCP on /mcp of the main port. With MCP off the path is
+// not taken: a request to it is an HTTP dump, like any other.
+func (a *App) registerMCP(ctx context.Context, mux *http.ServeMux, server *sdkmcp.Server) {
+	switch a.mcpSettings().State {
+	case "on":
+		mux.Handle("/mcp", mcpserver.Handler(ctx, a.cfg.MCP.AuthToken, a.cfg.Server.CORSOrigins, a.cfg.Server.AllowedHosts, server))
+	case "token_required":
+		mux.Handle("/mcp", mcpserver.ClosedHandler())
+	}
 }
 
 // newMCPServer builds the MCP server with the modules' tools and starts the

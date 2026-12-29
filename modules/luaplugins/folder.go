@@ -155,11 +155,23 @@ func (f *folder) current() ([]*entry, string) {
 		f.reload.Lock()
 	}
 	defer f.reload.Unlock()
-	files, err = f.scan()
+	return f.reread()
+}
+
+// changed rereads the folder after the server's own change of it, so the very
+// next request finds the new state whatever else is being read.
+func (f *folder) changed() {
+	f.reload.Lock()
+	defer f.reload.Unlock()
+	f.reread()
+}
+
+// reread needs the reload lock.
+func (f *folder) reread() ([]*entry, string) {
+	files, err := f.scan()
 	if entries, dirErr, ok := f.same(files, err); ok {
 		return entries, dirErr
 	}
-
 	f.mu.Lock()
 	old := map[string]*entry{}
 	for _, e := range f.entries {

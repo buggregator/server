@@ -25,6 +25,10 @@ func (rw *responseWriter) WriteHeader(code int) {
 // Unwrap lets http.ResponseController reach the wrapped writer.
 func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
 
+// Flush sends what is buffered: the MCP library asserts http.Flusher on the
+// writer itself, and without it an agent's event stream never opens.
+func (rw *responseWriter) Flush() { _ = http.NewResponseController(rw.ResponseWriter).Flush() }
+
 // Hijack lets the WebSocket upgrade take over the connection: the websocket
 // library asserts http.Hijacker on the writer itself and does not unwrap it.
 func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

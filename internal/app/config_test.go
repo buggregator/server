@@ -510,9 +510,9 @@ func TestConfig_ListenPorts(t *testing.T) {
 	}{
 		{"defaults: xdebug and mcp off", func(*Config) {},
 			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "otlp_http": 4318}},
-		{"xdebug on, mcp over http", func(c *Config) { c.Xdebug.Enabled = true; c.MCP.Enabled = true; c.MCP.Transport = "http" },
+		{"xdebug on, mcp over http", func(c *Config) { c.Xdebug.Enabled = true; c.MCP.Enabled = new(true); c.MCP.Transport = "http" },
 			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "otlp_http": 4318, "xdebug": 9003, "mcp": 8001}},
-		{"mcp over socket has no port", func(c *Config) { c.MCP.Enabled = true },
+		{"mcp over socket has no port", func(c *Config) { c.MCP.Enabled = new(true) },
 			map[string]int{"http": 8000, "smtp": 2525, "monolog": 9913, "var_dumper": 9912, "proxy": 8080, "otlp_http": 4318}},
 		{"modules off", func(c *Config) { c.Modules.SMTP = &off; c.Modules.Monolog = &off; c.Modules.VarDump = &off },
 			map[string]int{"http": 8000, "proxy": 8080, "otlp_http": 4318}},
@@ -649,6 +649,38 @@ func TestPluginsConfig(t *testing.T) {
 			cfg := LoadConfig()
 			if cfg.Plugins.Dir != tt.dir || cfg.MCP.PluginWriteOn() != tt.write {
 				t.Errorf("dir %q, write %v; want %q, %v", cfg.Plugins.Dir, cfg.MCP.PluginWriteOn(), tt.dir, tt.write)
+			}
+		})
+	}
+}
+
+// MCP_ENABLED not set = the main port only, true = also the listener, false
+// = off; the variable wins over the file.
+func TestConfig_MCPEnabled(t *testing.T) {
+	for _, tt := range []struct {
+		env, file   string
+		on, listens bool
+	}{
+		{"", "", true, false},
+		{"", "true", true, true},
+		{"", "false", false, false},
+		{"true", "", true, true},
+		{"false", "", false, false},
+		{"false", "true", false, false},
+		{"true", "false", true, true},
+		{"", "${MCP_ENABLED:false}", false, false},
+	} {
+		t.Run("env="+tt.env+" file="+tt.file, func(t *testing.T) {
+			t.Setenv("MCP_ENABLED", tt.env)
+			path := filepath.Join(t.TempDir(), "buggregator.yaml")
+			yaml := ""
+			if tt.file != "" {
+				yaml = "mcp:\n  enabled: " + tt.file + "\n"
+			}
+			os.WriteFile(path, []byte(yaml), 0o600)
+			mcp := loadMCPConfig(loadConfigFile(path).MCP)
+			if mcp.On() != tt.on || mcp.Listens() != tt.listens {
+				t.Errorf("on %v listens %v, want %v %v", mcp.On(), mcp.Listens(), tt.on, tt.listens)
 			}
 		})
 	}

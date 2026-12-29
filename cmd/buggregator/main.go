@@ -279,7 +279,7 @@ func run() bool {
 	if cfg.Explain.On() {
 		explainMod := explain.New(explain.Config{
 			URL: cfg.Explain.URL, Token: cfg.Explain.Token, To: cfg.Explain.To,
-			MCP: explain.MCP{On: cfg.MCP.Enabled, ReadOnly: cfg.MCP.ReadOnly, Transport: cfg.MCP.Transport},
+			MCP: explain.MCP{On: cfg.MCP.Listens(), ReadOnly: cfg.MCP.ReadOnly, Transport: cfg.MCP.Transport},
 		})
 		hub.AddServerChannel(explain.StatusChannel)
 		registry.Register(explainMod)

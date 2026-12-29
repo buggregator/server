@@ -16,8 +16,8 @@ import (
 // rpcRefused are paths the RPC bridge never forwards. Any page can open the
 // WebSocket (no CORS there) and the bridged request carries no Origin, so a
 // same-origin check in the handler cannot tell it from curl. The UI calls the
-// update and release APIs over fetch only.
-var rpcRefused = []string{"/api/update", "/api/smtp/release"}
+// update and release APIs over fetch only, and never calls /mcp.
+var rpcRefused = []string{"/api/update", "/api/smtp/release", "/mcp"}
 
 // MuxRPCHandler routes Centrifugo RPC calls to the HTTP mux.
 type MuxRPCHandler struct {

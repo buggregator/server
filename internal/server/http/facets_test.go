@@ -56,7 +56,7 @@ func setupFacetAPI(t *testing.T) (*http.ServeMux, *storage.SQLiteStore) {
 	es := serverhttp.NewEventService(store, ws.NewHub(), registry, nil, db)
 	noop := func(next http.Handler) http.Handler { return next }
 	serverhttp.RegisterAPI(mux, store, event.NewPreviewRegistry(), es, "test", db, []string{"sentry"},
-		serverhttp.AuthSettings{}, noop, serverhttp.ListLimits{}, nil, map[string]int{"http": 8000})
+		serverhttp.AuthSettings{}, noop, serverhttp.ListLimits{}, nil, map[string]int{"http": 8000}, serverhttp.MCPSettings{})
 	return mux, store
 }
 

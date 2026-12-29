@@ -687,6 +687,37 @@ func TestSaveAndSwitch(t *testing.T) {
 	}
 }
 
+// A save counts from the next request, also while others reread the folder.
+func TestSaveUnderLoad(t *testing.T) {
+	m, dir := newTestModule(t, map[string]string{"other.lua": plug(`error("x")`)})
+	m.folder.current()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					m.folder.current()
+				}
+			}
+		})
+	}
+	for i := range 15 {
+		writePlugin(t, dir, "other.lua", plug(fmt.Sprintf(`error("x%d")`, i))) // makes them reread
+		if code, out := api(t, m, "POST", "/api/plugins", saveBody("a", plug(fmt.Sprintf(`return { title = %d }`, i)), true)); code != 200 {
+			t.Fatalf("save %d: %d %v", i, code, out)
+		}
+		if _, p := handle(t, m, `{}`); p["title"] != fmt.Sprint(i) {
+			t.Fatalf("after save %d: %v", i, p)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
+
 func TestSaveNotWritable(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("mode bits do not hold here")

@@ -288,8 +288,9 @@ func (m *Module) now(name string) (view, error) {
 	return e.view(), nil
 }
 
-// written gives a failed change of the folder its status.
+// written takes in a change of the folder; a failed one gets its status.
 func (m *Module) written(err error) error {
+	m.folder.changed()
 	switch {
 	case errors.Is(err, errExists):
 		return refuse(http.StatusConflict, "%v", err)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -41,16 +43,46 @@ func StartHTTP(ctx context.Context, addr, authToken string, corsOrigins, allowed
 // a token, whatever address the server listens on. MCP clients send no Origin
 // and connect by any name.
 func httpHandler(authToken string, corsOrigins, allowedHosts []string, server *sdkmcp.Server) http.Handler {
-	var h http.Handler = sdkmcp.NewStreamableHTTPHandler(
-		func(r *http.Request) *sdkmcp.Server {
-			return server
-		},
-		nil,
-	)
+	return serverhttp.HostGuard(streamable(authToken, server, nil), corsOrigins, allowedHosts)
+}
+
+// Handler serves MCP on /mcp of the main port, behind its OriginGuard, and
+// is stricter than the page: no other site gets in, listed in cors_origins or
+// not (the SDK's Origin check), and "*" in allowed_hosts does not count.
+//
+// The SDK's own Host check is off: behind a reverse proxy on this machine
+// every connection is a loopback one with a foreign Host. HostGuard judges
+// browsers, which is who that check is against.
+//
+// Streams end with ctx: http.Server.Shutdown would wait for them forever.
+func Handler(ctx context.Context, authToken string, corsOrigins, allowedHosts []string, server *sdkmcp.Server) http.Handler {
+	names := slices.DeleteFunc(slices.Clone(allowedHosts), func(h string) bool { return strings.TrimSpace(h) == "*" })
+	h := streamable(authToken, server, &sdkmcp.StreamableHTTPOptions{DisableLocalhostProtection: true})
+	h = serverhttp.HostGuard(h, corsOrigins, names)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(ctx, cancel)()
+		h.ServeHTTP(w, r.WithContext(rctx))
+	})
+}
+
+// ClosedHandler answers /mcp while sign-in is on and no token is set: without
+// one MCP would be a way around the sign-in.
+func ClosedHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"mcp_token_required","error":"sign-in is on: set mcp.auth_token (MCP_AUTH_TOKEN) on the server and send it as a Bearer token"}` + "\n"))
+	})
+}
+
+func streamable(authToken string, server *sdkmcp.Server, opts *sdkmcp.StreamableHTTPOptions) http.Handler {
+	var h http.Handler = sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, opts)
 	if authToken != "" {
 		h = authMiddleware(authToken, h)
 	}
-	return serverhttp.HostGuard(h, corsOrigins, allowedHosts)
+	return h
 }
 
 func authMiddleware(token string, next http.Handler) http.Handler {
