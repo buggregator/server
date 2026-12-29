@@ -37,39 +37,22 @@ import (
 // ingestion routes from the rest.
 func OriginGuard(next http.Handler, mux *http.ServeMux, origins, hosts []string) http.Handler {
 	allowed := make(map[string]bool, len(origins))
-	allowedHosts := make(map[string]bool, len(origins)+len(hosts))
-	anyHost := false
 	for _, o := range origins {
-		if o == "" || o == "*" {
-			continue
-		}
-		o = NormalizeOrigin(o)
-		allowed[o] = true
-		if u, err := url.Parse(o); err == nil && u.Hostname() != "" {
-			allowedHosts[u.Hostname()] = true
+		if o != "" && o != "*" {
+			allowed[NormalizeOrigin(o)] = true
 		}
 	}
-	for _, h := range hosts {
-		h = strings.ToLower(strings.TrimSpace(h))
-		if h == "*" {
-			anyHost = true
-		}
-		if h != "" {
-			allowedHosts[hostname(h)] = true
-		}
-	}
+	hostRefused := hostCheck(origins, hosts)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !guardedPath(r.URL.Path) || isIngestion(mux, r) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		origin := r.Header.Get("Origin")
-		fromBrowser := origin != "" || r.Header.Get("Sec-Fetch-Site") != ""
-		if fromBrowser && !anyHost && !hostAllowed(r.Host, allowedHosts) {
-			refuse(w, "host_not_allowed", "host "+hostname(r.Host)+" is not allowed: add it to server.allowed_hosts (ALLOWED_HOSTS)")
+		if hostRefused(w, r) {
 			return
 		}
+		origin := r.Header.Get("Origin")
 		switch {
 		case origin == "":
 		case origin == "null":
@@ -82,6 +65,49 @@ func OriginGuard(next http.Handler, mux *http.ServeMux, origins, hosts []string)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// HostGuard is OriginGuard's Host check alone, on every path: for a listener
+// of its own (MCP over HTTP) that has its own Origin check.
+func HostGuard(next http.Handler, origins, hosts []string) http.Handler {
+	hostRefused := hostCheck(origins, hosts)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hostRefused(w, r) {
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+// hostCheck answers 403 and returns true when a browser request (Origin or
+// fetch metadata) names a Host that is not allowed, see OriginGuard.
+func hostCheck(origins, hosts []string) func(http.ResponseWriter, *http.Request) bool {
+	allowed := make(map[string]bool, len(origins)+len(hosts))
+	anyHost := false
+	for _, o := range origins {
+		if o == "" || o == "*" {
+			continue
+		}
+		if u, err := url.Parse(NormalizeOrigin(o)); err == nil && u.Hostname() != "" {
+			allowed[u.Hostname()] = true
+		}
+	}
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "*" {
+			anyHost = true
+		}
+		if h != "" {
+			allowed[hostname(h)] = true
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		fromBrowser := r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != ""
+		if !fromBrowser || anyHost || hostAllowed(r.Host, allowed) {
+			return false
+		}
+		refuse(w, "host_not_allowed", "host "+hostname(r.Host)+" is not allowed: add it to server.allowed_hosts (ALLOWED_HOSTS)")
+		return true
+	}
 }
 
 // NormalizeOrigin brings an origin to scheme://host[:port] in lower case,
