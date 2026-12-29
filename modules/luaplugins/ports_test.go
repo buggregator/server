@@ -3,6 +3,7 @@ package luaplugins
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -635,5 +636,109 @@ func TestPortExamples(t *testing.T) {
 	}
 	if list = s.wait(t, 9); list[4].Title != "SET a" || list[8].Labels[0].Text != "error" {
 		t.Errorf("redis: %+v", list[3:])
+	}
+}
+
+// The examples that stand in for a service; the bytes are those of real
+// clients: predis 3.9 and phpredis 6.3 for Redis, php8-smpp 0.1 and smpplib 2.2
+// for SMPP.
+func TestStandInExamples(t *testing.T) {
+	files := map[string]string{}
+	port := map[string]int{"redis-answers.lua": 6391, "smpp.lua": 2775}
+	for name, usual := range port {
+		b, err := os.ReadFile(filepath.Join("../../examples/plugins", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		port[name] = freePort(t)
+		files[name] = strings.Replace(string(b), fmt.Sprintf("port = %d", usual), fmt.Sprintf("port = %d", port[name]), 1)
+	}
+	_, s, _ := listenModule(t, files, nil)
+
+	command := func(words ...string) string {
+		out := fmt.Sprintf("*%d\r\n", len(words))
+		for _, w := range words {
+			out += fmt.Sprintf("$%d\r\n%s\r\n", len(w), w)
+		}
+		return out
+	}
+	// A second connection stays open and gets its answers in between.
+	other := dial(t, port["redis-answers.lua"])
+	ask := func(words ...string) string {
+		t.Helper()
+		if _, err := other.Write([]byte(command(words...))); err != nil {
+			t.Fatal(err)
+		}
+		_ = other.SetReadDeadline(time.Now().Add(10 * time.Second))
+		b := make([]byte, 1024)
+		n, err := other.Read(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b[:n])
+	}
+	if got := ask("SELECT", "1"); got != "+OK\r\n" {
+		t.Errorf("select: %q", got)
+	}
+	got := talk(t, port["redis-answers.lua"],
+		command("HELLO", "3")+command("CLIENT", "SETINFO", "LIB-NAME", "predis")+command("SET", "a", "1")+command("GET", "a")+
+			command("GET", "product:7:name")+command("MGET", "product:7:stock", "user:42")+command("GET", "user:42")+
+			command("EXISTS", "session:abc", "no")+command("INCR", "a"))
+	if want := "-NOPROTO unsupported protocol version\r\n+OK\r\n+OK\r\n$-1\r\n$8\r\nBlue mug\r\n*2\r\n$1\r\n3\r\n$-1\r\n-WRONGTYPE "; !strings.HasPrefix(got, want) {
+		t.Errorf("redis: %q", got)
+	}
+	if !strings.HasSuffix(got, "\r\n:1\r\n-ERR no answer for INCR in this stand-in for Redis\r\n") {
+		t.Errorf("redis: %q", got)
+	}
+	if got := ask("HGETALL", "user:42"); got != "*4\r\n$4\r\ncity\r\n$6\r\nLondon\r\n$4\r\nname\r\n$3\r\nAda\r\n" {
+		t.Errorf("hash: %q", got)
+	}
+	list := s.wait(t, 11)
+	if p := list[5]; p.Title != "GET product:7:name" || p.Labels[0].Text != "ok" || list[4].Labels[0].Text != "no such key" || list[9].Labels[0].Text != "error" {
+		t.Errorf("redis: %+v", list)
+	}
+
+	pdu := func(command, sequence uint32, body string) string {
+		b := binary.BigEndian.AppendUint32(nil, uint32(16+len(body)))
+		b = binary.BigEndian.AppendUint32(b, command)
+		b = binary.BigEndian.AppendUint32(b, 0)
+		return string(binary.BigEndian.AppendUint32(b, sequence)) + body
+	}
+	sms := func(sequence uint32, to string, class, coding byte, text, rest string) string {
+		return pdu(4, sequence, "\x00\x05\x00Shop\x00\x01\x01"+to+"\x00"+string([]byte{class, 0, 0, 0, 0, 1, 0, coding, 0, byte(len(text))})+text+rest)
+	}
+	got = talk(t, port["smpp.lua"],
+		pdu(9, 1, "shop\x00secret\x00WWW\x00\x34\x00\x00\x00"),
+		sms(2, "4512345678", 0, 0, "10\x1b\x65 \x00", ""), // the escape code, then @ as a zero byte
+		sms(3, "4500000000", 0, 0, "no", ""),
+		// UCS-2 with a pair of units for one sign; a zero byte after the text, then the optional fields of a part
+		sms(4, "4512345678", 0, 8, "\x04\x1f\xd8\x3d\xdc\x4d", "\x00\x02\x0c\x00\x02\x00\x07\x02\x0e\x00\x01\x02\x02\x0f\x00\x01\x01"),
+		sms(5, "4512345678", 0x40, 0, "\x05\x00\x03\x07\x02\x02rest", ""),
+		pdu(0x15, 6, ""), pdu(3, 7, "x\x00"), pdu(6, 8, ""))
+	var answers []string
+	for len(got) >= 16 {
+		n := int(binary.BigEndian.Uint32([]byte(got)))
+		if n < 16 || n > len(got) {
+			t.Fatalf("smpp: %q", got)
+		}
+		answers = append(answers, fmt.Sprintf("%x %d %d", got[4:8], got[11], got[15]))
+		got = got[n:]
+	}
+	if want := "80000009 0 1,80000004 0 2,80000004 11 3,80000004 0 4,80000004 0 5,80000015 0 6,80000000 3 7,80000006 0 8"; strings.Join(answers, ",") != want {
+		t.Errorf("smpp: %v", answers)
+	}
+	list = s.wait(t, 16)[11:]
+	for i, want := range []string{"10€ @ accepted", "no refused", "П👍 accepted part 1 of 2", "rest accepted part 2 of 2"} {
+		p := list[i]
+		have := *p.Blocks[0].Text
+		for _, l := range p.Labels {
+			have += " " + l.Text
+		}
+		if have != want {
+			t.Errorf("sms %d: %q, want %q", i, have, want)
+		}
+	}
+	if list[4].Title != "Unknown command 0x00000003" {
+		t.Errorf("smpp: %+v", list[4])
 	}
 }
