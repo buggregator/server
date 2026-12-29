@@ -188,7 +188,7 @@ func TestReadyPlugins(t *testing.T) {
 	m, _ := newTestModule(t, nil)
 	added := func() (out []string) {
 		for _, e := range m.examples() {
-			if len(e.Title) < 10 || !strings.HasPrefix(e.About, e.Title) || strings.Contains(e.Title, "--") || e.Source == "" {
+			if len(e.Title) < 10 || !strings.HasPrefix(e.About, e.Title) || strings.Contains(e.Title, "--") || strings.HasSuffix(e.Title, ":") || e.Source == "" {
 				t.Errorf("example = %q %q", e.Title, e.About)
 			}
 			if e.Added {
