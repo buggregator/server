@@ -14,7 +14,7 @@ import (
 // A subscribed client hears of a new event once and reads it.
 func TestMCP_Resources(t *testing.T) {
 	db, store, _ := setupDB(t)
-	server := mcpserver.NewServer(db, store)
+	server := mcpserver.NewServer(db, store, store)
 	watcher := mcpserver.NewWatcher(server)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

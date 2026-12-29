@@ -258,6 +258,16 @@ func TestAPI_Events_CRUD(t *testing.T) {
 			t.Error("expected event to be deleted")
 		}
 	})
+
+	for _, uuid := range []string{"test-uuid-1", "nonexistent"} {
+		t.Run("delete missing event "+uuid, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/event/"+uuid, nil))
+			if w.Code != 404 || !strings.Contains(w.Body.String(), "event not found") {
+				t.Errorf("status = %d, body = %s; want 404 event not found", w.Code, w.Body)
+			}
+		})
+	}
 }
 
 func TestAPI_DeleteAll(t *testing.T) {
