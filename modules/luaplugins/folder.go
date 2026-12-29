@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +18,7 @@ import (
 
 const (
 	maxFile     = 1 << 20
-	loadRetry   = time.Minute // after a file ran over the caps while loading
+	loadRetry   = time.Minute // after a file could not be read or ran over the caps while loading
 	offSuffix   = ".off"      // of a plugin that is turned off
 	historyDir  = ".history"
 	maxVersions = 10
@@ -231,7 +232,9 @@ func errText(err error) string {
 func (f *folder) load(now file) *entry {
 	e := &entry{file: now, state: f.state(now)}
 	var err error
-	if e.source, err = readFile(f.path(now.name, now.off)); err == nil {
+	if e.source, err = readFile(f.path(now.name, now.off)); err != nil {
+		e.retryAt = time.Now().Add(loadRetry) // new rights do not change the file
+	} else {
 		err = checkName(now.name)
 	}
 	if err != nil {
@@ -324,11 +327,22 @@ func writeFile(path, text string) error {
 	if err = errors.Join(err, tmp.Close(), os.Chmod(tmp.Name(), 0o644)); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return patiently(func() error { return os.Rename(tmp.Name(), path) })
+}
+
+// patiently repeats a rename or a remove that Windows refuses while anybody
+// has the file open: another request looking at it, an editor, a virus scanner.
+func patiently(change func() error) error {
+	err := change()
+	for i := 0; i < 50 && runtime.GOOS == "windows" && err != nil && !errors.Is(err, fs.ErrNotExist); i++ {
+		time.Sleep(20 * time.Millisecond)
+		err = change()
+	}
+	return err
 }
 
 func removeFile(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := patiently(func() error { return os.Remove(path) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -399,7 +413,7 @@ func (f *folder) turn(e *entry, on bool) error {
 	f.reload.Lock()
 	defer f.reload.Unlock()
 	if e.off == on {
-		if err := os.Rename(f.path(e.name, e.off), f.path(e.name, !on)); err != nil {
+		if err := patiently(func() error { return os.Rename(f.path(e.name, e.off), f.path(e.name, !on)) }); err != nil {
 			return err
 		}
 	}
