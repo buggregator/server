@@ -138,6 +138,8 @@ const echo = `return { title = msg.number .. ":" .. #msg.bytes, reply = "[" .. m
 
 func TestPortMessages(t *testing.T) {
 	long := strings.Repeat("x", 100_000)
+	_, postgres, _ := strings.Cut(format, "\nmessage = ")
+	postgres, _, _ = strings.Cut(postgres, "\n")
 	for _, tt := range []struct {
 		name, message string
 		parts         []string
@@ -151,6 +153,7 @@ func TestPortMessages(t *testing.T) {
 		{"length of the whole, low byte first", `{ length = 4, skip = 1, add = -4, little = true }`, []string{"Q\x06\x00\x00\x00hi"}, "[Q\x06\x00\x00\x00hi]", ""},
 		{"function", `function(b) local n = string.byte(b) if #b > n then return n + 1 end end`, []string{"\x02a", "b\x01c"}, "[\x02ab][\x01c]", ""},
 		{"function that knows before the end", `function(b) return string.byte(b) + 1 end`, []string{"\x03a", "b", "c"}, "[\x03abc]", ""},
+		{"PostgreSQL, as in format.md", postgres, []string{"\x00\x00", "\x00\x08\x04\xd2\x16\x2fQ\x00\x00", "\x00\x06hi"}, "[\x00\x00\x00\x08\x04\xd2\x16\x2f][Q\x00\x00\x00\x06hi]", ""},
 		{"nothing sent", `"close"`, nil, "", ""},
 		{"cut off", `{ length = 1 }`, []string{"\x01a\x05b"}, "[\x01a]", "in the middle of a message"},
 		{"negative length", `{ length = 1, add = -4 }`, []string{"\x01a"}, "", "less than nothing"},

@@ -33,7 +33,9 @@ return {
   end,
 }
 
-message: "line"; "close" (all until the client closes its sending side); { length = 4, skip = 0, add = 0, little = false } (a length field of 1, 2, 4 or 8 bytes after skip bytes; add is added to its value; PostgreSQL is { length = 4, skip = 1, add = -4 }); or function(bytes), which returns how many bytes the first message has, or nil when that is not known yet.
+message: "line"; "close" (all until the client closes its sending side); { length = 4, skip = 0, add = 0, little = false } (a length field of 1, 2, 4 or 8 bytes after skip bytes; add is added to its value: -4 when a 4-byte length counts itself); or function(bytes), which returns how many bytes the first message has, or nil when that is not known yet.
+A protocol whose first message looks different needs the function. PostgreSQL clients start without the type byte that later messages have:
+message = function(b) if #b < 5 then return nil end if b:byte(1) == 0 then return (string.unpack(">I4", b)) end return 1 + string.unpack(">I4", b, 2) end
 msg: bytes (any bytes, without the line end for "line", else the whole message), port, remote, project, number (1 for the first message of the connection), state. Read and write binary data with string.unpack, string.pack, string.byte.
 parse returns the card and, if needed: reply (text of any bytes), state (kept for the next message of this connection as msg.state: text, number, boolean or a table of them, 64 KB; false clears it), close = true (after the reply), card = false (no card, for a ping).
 Caps: 1 MB a message or a reply, 64 connections. A message that fails is stored as a card with the error and its bytes. Try it before saving: plugin_try with text ("PING\r\n") or hex ("00 04 70 69 6e 67") cuts these bytes into messages as the port would, at most 20 of them, and shows card, reply and error of each; state goes from one to the next. After saving, plugins_list shows whether the port is open (listen.open, else error). In Docker the port must also be published at docker run (-p 5140:5140); tell the person.
