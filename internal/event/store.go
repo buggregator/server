@@ -48,7 +48,8 @@ type Store interface {
 	FindAll(ctx context.Context, opts FindOptions) ([]Event, error)
 	// Delete removes one event; ErrNotFound when there is none.
 	Delete(ctx context.Context, uuid string) error
-	// DeleteAll returns the uuids of the events it removed.
+	// DeleteAll returns the uuids of the events it removed, also with an
+	// error: it works in batches, and those done stay done.
 	DeleteAll(ctx context.Context, opts DeleteOptions) ([]string, error)
 	// UpdatePayload replaces the payload of a stored event; ErrNotFound when
 	// there is none.

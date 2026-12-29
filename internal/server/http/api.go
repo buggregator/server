@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -287,7 +288,8 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			KeepPinned: body.KeepPinned,
 			Until:      until,
 		}
-		deleted, err := store.DeleteAll(r.Context(), opts)
+		// A page that is closed meanwhile must not leave the clear half done.
+		deleted, err := store.DeleteAll(context.WithoutCancel(r.Context()), opts)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
