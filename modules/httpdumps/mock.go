@@ -717,3 +717,9 @@ func boolInt(b bool) int {
 	}
 	return 0
 }
+
+// MatchPath is the path rule of the mock server for other modules.
+func MatchPath(pattern, path string) bool { return matchMockPath(pattern, path) }
+
+// ValidatePath says what is wrong with a pattern for MatchPath.
+func ValidatePath(pattern string) error { return validateMockPath(pattern) }

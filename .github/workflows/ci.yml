@@ -50,6 +50,20 @@ jobs:
           go test -c -o /tmp/runas.test ./internal/runas
           sudo /tmp/runas.test -test.v
 
+  # The Lua plugins run in processes of their own: started, killed and their
+  # files replaced on Windows too.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test the plugin processes
+        run: go test -count=1 -v ./modules/luaplugins
+
   sdk:
     runs-on: ubuntu-latest
     steps:

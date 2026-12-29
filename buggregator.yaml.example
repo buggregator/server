@@ -126,6 +126,13 @@ explain:
   token: ${EXPLAIN_H2A_TOKEN:}   # the service pass's token (h2a_…); keep it secret
   to: ${EXPLAIN_H2A_TO:lead}     # default address: lead, or role:<id> from the pass; the panel can pick any address the pass may write to
 
+# Lua plugins: small *.lua files that turn JSON no built-in module knows into
+# event cards. An agent writes and saves them over MCP; examples: examples/plugins.
+plugins:
+  enabled: ${PLUGINS_ENABLED:true}
+  dir: ${PLUGINS_DIR:}              # Empty: "plugins" next to the database file, or in the user's config directory
+
+
 # UI event lists: how much /api/events and /api/events/preview return
 ui:
   default_limit: ${UI_DEFAULT_LIMIT:}       # Events returned when the request has no limit param. Empty or 0 = unlimited
@@ -224,6 +231,7 @@ otlp:
 #   addr: ${MCP_ADDR::8001}                                 # For transport=http (all interfaces)
 #   auth_token: ${MCP_AUTH_TOKEN:}                          # Bearer token for /mcp and transport=http. Empty = no auth
 #   mock_write: ${MCP_MOCK_WRITE:true}                       # mock_rule_create/update/delete/from_request, mock_import_openapi, mock_openapi_operations, mock_services_list, mock_group_delete; false = read and preview only
+#   plugin_write: ${MCP_PLUGIN_WRITE:true}                   # plugin_save, plugin_switch; false = list, read and try only
 #   read_only: ${MCP_READ_ONLY:false}                        # true = no tool that changes data or drives xdebug (event_delete, mock writes, xdebug step/continue/stop/wait/eval/breakpoint_set/remove)
 #   # For harnsy agents (explain/assist): transport http, addr 127.0.0.1:8001, read_only true,
 #   # an auth_token; add http://127.0.0.1:8001/ with "Authorization: Bearer <token>" to the

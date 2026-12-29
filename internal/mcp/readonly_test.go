@@ -11,6 +11,7 @@ import (
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/genai"
 	"github.com/buggregator/server/v2/modules/httpdumps"
+	"github.com/buggregator/server/v2/modules/luaplugins"
 	"github.com/buggregator/server/v2/modules/ray"
 	"github.com/buggregator/server/v2/modules/sms"
 	"github.com/buggregator/server/v2/modules/smtp"
@@ -37,6 +38,7 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 		xdebug.New(xdebug.Config{Addr: "127.0.0.1:0", AllowEval: true, AllowControl: true}),
 		xdebugtrace.New(t.TempDir(), xdebugtrace.Limits{}),
 		genai.New(nil),
+		luaplugins.New(t.TempDir(), nil),
 	}
 	reg := module.NewRegistry()
 	for _, m := range mods {

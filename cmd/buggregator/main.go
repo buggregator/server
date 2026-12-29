@@ -26,6 +26,7 @@ import (
 	"github.com/buggregator/server/v2/modules/html"
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/inspector"
+	"github.com/buggregator/server/v2/modules/luaplugins"
 	"github.com/buggregator/server/v2/modules/monolog"
 	"github.com/buggregator/server/v2/modules/profiler"
 	"github.com/buggregator/server/v2/modules/proxy"
@@ -72,6 +73,14 @@ func main() {
 	// "buggregator healthcheck": is the running server able to store events?
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
+	// A helper process that runs Lua plugins.
+	if len(os.Args) == 2 && os.Args[1] == luaplugins.WorkerArg {
+		if err := luaplugins.RunWorker(os.Stdin, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
 	}
 
 	// The helper process of runas.Drop.
@@ -307,8 +316,9 @@ func run() bool {
 		slog.Info("webhooks registered", "count", len(whConfigs))
 	}
 
+	var httpDumpMod *httpdumps.Module
 	if enabled.IsEnabled("http-dump") {
-		httpDumpMod := httpdumps.New(attachments, db)
+		httpDumpMod = httpdumps.New(attachments, db)
 		httpDumpMod.SetMockProxyTo(cfg.MocksProxyTo)
 		httpDumpMod.SetMockRules(append(mockRules(cfg.Mocks), openAPIMockRules(cfg.MocksOpenAPI)...))
 		httpDumpMod.SetMCPMockWrite(cfg.MCP.MockWriteOn())
@@ -316,6 +326,19 @@ func run() bool {
 		httpDumpMod.SetReplayTo(cfg.HTTPReplay)
 		httpDumpMod.SetProxyRules(proxyRules(cfg.ProxyRules))
 		proxyMod.SetInterceptor(httpDumpMod.ProxyInterceptor())
+	}
+	// Lua plugins: cards from JSON no built-in module took, before the
+	// catch-all, which keeps what they fail on.
+	var dump module.HTTPIngestionHandler
+	if httpDumpMod != nil {
+		dump = httpDumpMod.HTTPHandler()
+	}
+	pluginsMod := luaplugins.New(cfg.Plugins.Dir, dump)
+	pluginsMod.SetMCPWrite(cfg.MCP.PluginWriteOn())
+	pluginsMod.SetContainer(selfupdate.InContainer())
+	defer pluginsMod.Close()
+	registry.Register(pluginsMod)
+	if httpDumpMod != nil {
 		registry.Register(httpDumpMod) // catch-all, must be last
 	}
 

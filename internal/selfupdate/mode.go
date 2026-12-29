@@ -152,6 +152,9 @@ func LoopbackOnly(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// InContainer reports whether the process runs in Docker, Podman or Kubernetes.
+func InContainer() bool { return container() != "" }
+
 // container tells where the process runs.
 func container() string {
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
