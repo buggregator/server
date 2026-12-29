@@ -258,6 +258,10 @@ type mockStore struct {
 	// proxy forwards proxy_to rules (mocks_proxy_to); nil when off.
 	proxy *http.Client
 
+	// groupMu runs one group import at a time: adding to a group first looks
+	// at what it has, so two at once would store an operation twice.
+	groupMu sync.Mutex
+
 	mu     sync.RWMutex
 	config []MockRule
 	stored []MockRule
@@ -559,12 +563,16 @@ func (s *mockStore) reorder(ids []string) error {
 // place, in one transaction: a re-import never leaves half a group. The rules
 // must be normalized; they go after the other stored rules.
 func (s *mockStore) replaceGroup(group, source string, rules []MockRule) ([]MockRule, error) {
+	s.groupMu.Lock()
+	defer s.groupMu.Unlock()
 	return s.storeGroup(group, source, rules, true)
 }
 
 // addToGroup stores the rules whose method, path and project the group does
 // not have yet and returns them; the group's own rules stay as they are.
 func (s *mockStore) addToGroup(group, source string, rules []MockRule) ([]MockRule, error) {
+	s.groupMu.Lock()
+	defer s.groupMu.Unlock()
 	key := func(r MockRule) string { return r.Project + "\x00" + operationKey(r.Method, r.Path) }
 	has := map[string]bool{}
 	for _, r := range s.list() {

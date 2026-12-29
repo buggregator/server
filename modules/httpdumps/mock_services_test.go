@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -365,6 +366,22 @@ func TestOpenAPI_AddToGroup(t *testing.T) {
 	}
 	if w := env.do(t, "GET", "/mock/v1/emails/receiving", "", nil); !strings.Contains(w.Body.String(), "😀") {
 		t.Errorf("receiving answers %s", w.Body.String())
+	}
+	// A double click: the operation is stored once.
+	twice := in
+	twice.Operations = []string{"*"}
+	env.mod.mocks.deleteGroup("openapi:Mailer")
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if _, err := importOpenAPI(context.Background(), env.mod.mocks, twice, "api"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := len(env.mod.mocks.list()); n != 4 {
+		t.Errorf("%d rules after imports at once, want 4", n)
 	}
 	// Nothing left to add is no error.
 	if res, err = importOpenAPI(context.Background(), env.mod.mocks, in, "api"); err != nil || len(res.Rules) != 0 {
