@@ -8,6 +8,8 @@ var WriteTools = []string{
 	"event_delete",
 	"mock_rule_create", "mock_rule_update", "mock_rule_delete",
 	"mock_rule_from_request", "mock_import_openapi", "mock_group_delete",
+	// Only an import needs these two; mock_openapi_operations downloads a URL.
+	"mock_services_list", "mock_openapi_operations",
 	"proxy_rule_create", "proxy_rule_update", "proxy_rule_delete", "http_dump_replay",
 	"smtp_rule_create", "smtp_rule_update", "smtp_rule_delete",
 	"xdebug_step", "xdebug_continue", "xdebug_stop", "xdebug_wait",

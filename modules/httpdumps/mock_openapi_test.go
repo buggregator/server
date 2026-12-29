@@ -55,7 +55,7 @@ paths:
               examples:
                 first:
                   $ref: "#/components/examples/Orders"
-  /files/{name}.json:
+  /files/{dir}-{name}.json:
     get:
       responses:
         "200":
@@ -133,7 +133,7 @@ func TestOpenAPI_Build(t *testing.T) {
 	if res.Group != "openapi:shop:Shop API" || res.Title != "Shop API" || len(res.Rules) != 5 {
 		t.Fatalf("result: %s %s %d rules, skipped %+v", res.Group, res.Title, len(res.Rules), res.Skipped)
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0].Path != "/v1/files/{name}.json" {
+	if len(res.Skipped) != 1 || res.Skipped[0].Path != "/v1/files/{dir}-{name}.json" {
 		t.Errorf("skipped = %+v", res.Skipped)
 	}
 

@@ -194,6 +194,8 @@ type MockOpenAPIDef struct {
 	Project  string  `yaml:"project"`   // empty = every project
 	Group    string  `yaml:"group"`     // default openapi:<info.title>, openapi:<project>:<info.title> with a project
 	BasePath *string `yaml:"base_path"` // default the path of servers[0].url; "" = none
+	// Operations to take, "POST /v1/customers"; empty = all.
+	Operations []string `yaml:"operations"`
 }
 
 type MockDef struct {
