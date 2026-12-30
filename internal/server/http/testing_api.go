@@ -107,7 +107,12 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		since, err := event.SinceParam(q)
+		now, err := store.Cursor(r.Context())
+		if err != nil {
+			writeError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		since, err := event.SinceParam(q, now)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return

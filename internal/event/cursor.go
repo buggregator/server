@@ -66,6 +66,13 @@ func (c Cursor) String() string {
 	return fmt.Sprintf("%s~%s.%s.%s.%s", at, c.Store, c.Events, c.Traces, c.Logs)
 }
 
+// placedIn reports whether the store now was read from has all of the places of
+// c: one it has not reached yet is of a later state of it (a restored backup).
+func (c Cursor) placedIn(now Cursor) bool {
+	last := now.Events.Seq
+	return c.Store != "" && c.Store == now.Store && c.Events.Seq <= last && c.Traces.Seq <= last && c.Logs.Seq <= last
+}
+
 // Seconds is the time in the unit of Event.Timestamp.
 func (c Cursor) Seconds() float64 { return float64(c.At) / 1_000_000 }
 
@@ -122,9 +129,11 @@ func ParseCursor(name, v string) (Cursor, error) {
 }
 
 // SinceParam reads ?since=, nil when it is absent. Empty, given twice,
-// unreadable or a time later than the server's clock is an error: read as
-// absent, it would let a test pass on the wrong events.
-func SinceParam(q url.Values) (*Cursor, error) {
+// unreadable or later than the server's clock is an error: read as absent, it
+// would let a test pass on the wrong events. now is the cursor of the store: a
+// cursor of its own goes by the place, whatever the clock says, one of another
+// store by its time.
+func SinceParam(q url.Values, now Cursor) (*Cursor, error) {
 	values, ok := q["since"]
 	switch {
 	case !ok:
@@ -138,7 +147,7 @@ func SinceParam(q url.Values) (*Cursor, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.Store == "" && c.At > time.Now().UnixMicro() {
+	if !c.placedIn(now) && c.At > time.Now().UnixMicro() {
 		return nil, fmt.Errorf("since: %q is later than the server's clock; take it from /api/events/cursor", values[0])
 	}
 	return &c, nil

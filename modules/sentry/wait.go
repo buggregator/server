@@ -76,6 +76,15 @@ func checkWait(q url.Values, repeated []string, allowed ...string) error {
 	return nil
 }
 
+// waitParams reads the parameters every wait takes.
+func waitParams(r *http.Request, db *sql.DB) (waitapi.Params, error) {
+	now, err := storage.Now(r.Context(), db)
+	if err != nil {
+		return waitapi.Params{}, err
+	}
+	return waitapi.ParseParams(r.URL.Query(), now)
+}
+
 // handleTracesWait is GET /api/traces/wait: the long poll of GET /api/traces.
 // It answers the newest count traces by their last change, the oldest first.
 func handleTracesWait(db *sql.DB) http.HandlerFunc {
@@ -84,7 +93,7 @@ func handleTracesWait(db *sql.DB) http.HandlerFunc {
 		err := checkWait(q, nil, "environment", "release", "name", "min_duration", "has_errors")
 		var p waitapi.Params
 		if err == nil {
-			p, err = waitapi.ParseParams(q)
+			p, err = waitParams(r, db)
 		}
 		if err != nil {
 			waitapi.Error(w, err.Error(), http.StatusBadRequest)
@@ -123,7 +132,7 @@ func handleLogsWait(db *sql.DB) http.HandlerFunc {
 		err := checkWait(q, []string{"project"}, "level", "channel", "trace_id", "span_id", "search", "order")
 		var p waitapi.Params
 		if err == nil {
-			p, err = waitapi.ParseParams(q)
+			p, err = waitParams(r, db)
 		}
 		var f logFilter
 		if err == nil {
@@ -152,12 +161,10 @@ func handleLogsWait(db *sql.DB) http.HandlerFunc {
 			f.since = p.Since
 			err = waitLooks(ctx, db, func() (bool, error) {
 				f.from, f.to = timeWindow(r) // the window slides
-				reached, last, err := walkLogs(ctx, db, f, time.Time{}, func(id string, line map[string]any) bool {
+				var err error
+				at, end, err = walkLogs(ctx, db, f, time.Time{}, func(id string, line map[string]any) bool {
 					return found.Visit(id, line, line != nil)
 				})
-				if reached.Store != "" { // else it has read nothing
-					at, end = reached, last
-				}
 				if found.Full() {
 					return true, nil // also when the time ran out looking for more
 				}

@@ -61,6 +61,9 @@ func (s *subscribers) publish(ev event.Event) {
 	}
 }
 
+// Cursor implements waitapi.Waiter.
+func (s *EventService) Cursor(ctx context.Context) (event.Cursor, error) { return s.store.Cursor(ctx) }
+
 // WaitEvents implements waitapi.Waiter.
 func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error) {
 	// Subscribe before reading the store, so no event falls in between.

@@ -26,6 +26,8 @@ const (
 
 // Waiter waits for stored events: the HTTP EventService.
 type Waiter interface {
+	// Cursor is the cursor of now.
+	Cursor(ctx context.Context) (event.Cursor, error)
 	// WaitEvents returns count events that fit opts (Type, Project, Since and
 	// Filters) and match, oldest first: the newest stored ones, else it waits
 	// for new ones until ctx ends. Then it returns those found so far with
@@ -42,7 +44,12 @@ type Waiter interface {
 // it is 408. ?order=oldest waits for the first count changes after since and
 // answers {"data": [...], "meta": {...}} always, on timeout too.
 func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
-	p, err := ParseParams(r.URL.Query())
+	now, err := waiter.Cursor(r.Context())
+	if err != nil {
+		Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	p, err := ParseParams(r.URL.Query(), now)
 	if err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -68,11 +75,11 @@ type Params struct {
 	Oldest  bool // ?order=oldest
 }
 
-// ParseParams reads since, timeout, count and order.
-func ParseParams(q url.Values) (Params, error) {
+// ParseParams reads since, timeout, count and order; now is the store's cursor.
+func ParseParams(q url.Values, now event.Cursor) (Params, error) {
 	p := Params{Count: 1, One: q.Get("count") == ""}
 	var err error
-	if p.Since, err = event.SinceParam(q); err != nil {
+	if p.Since, err = event.SinceParam(q, now); err != nil {
 		return p, err
 	}
 	if p.Timeout, err = parseTimeout(q.Get("timeout")); err != nil {

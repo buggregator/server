@@ -215,8 +215,12 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 	// List events.
 	protect("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		opts := parseListOptions(r, listLimits)
-		var err error
-		if opts.Since, err = event.SinceParam(r.URL.Query()); err != nil {
+		now, err := store.Cursor(r.Context())
+		if err != nil {
+			writeError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if opts.Since, err = event.SinceParam(r.URL.Query(), now); err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
