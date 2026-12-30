@@ -306,6 +306,21 @@ func TestSMTPAPI_InvalidSubjectRegex(t *testing.T) {
 	}
 }
 
+// Read as absent, a parameter that cannot be decoded would match any mail.
+func TestSMTPAPI_UnreadableQuery(t *testing.T) {
+	mux, store, _ := setupAPITest(t)
+	storeSMTPEvent(t, store, "other", ParsedEmail{Subject: "Other"}, 1000, "default")
+	for _, path := range []string{"/api/smtp/messages", "/api/smtp/messages/wait"} {
+		for _, query := range []string{"to=%zz", "subject=a;b"} {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest("GET", path+"?timeout=1ms&"+query, nil))
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "cannot be read") {
+				t.Errorf("%s?%s: %d %s, want 400", path, query, w.Code, w.Body)
+			}
+		}
+	}
+}
+
 // Stats read no message: only an index.
 func TestSMTPAPI_StatsPlan(t *testing.T) {
 	_, _, mod := mailStore(t, ":memory:")

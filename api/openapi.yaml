@@ -790,6 +790,7 @@ paths:
       - Events
       operationId: listEvents
       summary: List stored events, newest first (pinned first)
+      description: 'A query that cannot be decoded (`%zz`, a bare `;`) is 400.'
       security:
       - authToken: []
       parameters:
@@ -1081,7 +1082,7 @@ paths:
       description: 'For each facet key (`host`, `env`, `user`, `channel`, `level`, `release`, `trace`, `tag:<name>`) its values
         with the number of events under the same type, project, window and filters as the feed, most frequent first,
         at most 50 per key. A key''s counts ignore the filter on that same key, so picking one host still lists the
-        others.'
+        others. A query that cannot be decoded (`%zz`, a bare `;`) is 400.'
       security:
       - authToken: []
       parameters:
@@ -1121,6 +1122,8 @@ paths:
                     description: Facet keys present in `data`, sorted
                     items:
                       type: string
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -1203,6 +1206,7 @@ paths:
       - Events
       operationId: listEventPreviews
       summary: List events as previews (smaller payloads, searchable text)
+      description: 'A query that cannot be decoded (`%zz`, a bare `;`) is 400.'
       security:
       - authToken: []
       parameters:
@@ -1240,6 +1244,8 @@ paths:
                       $ref: '#/components/schemas/EventPreview'
                   meta:
                     $ref: '#/components/schemas/ListMeta'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -5350,6 +5356,7 @@ paths:
         CRITICAL/ALERT/EMERGENCY → fatal; its own name stays in level_name). Live updates: a new Monolog record
         arrives on the WebSocket as `event.received` (type monolog), a new Sentry or OpenTelemetry log as
         `sentry.stored` with kinds ["log"]; refetch then.
+        A query that cannot be decoded (`%zz`, a bare `;`) is 400.
       security:
       - authToken: []
       parameters:
@@ -6570,7 +6577,7 @@ paths:
       operationId: smtpListMessages
       summary: List SMTP messages matching a filter
       description: All filters are optional and combined with AND. meta.total is the count after filtering, before
-        offset and limit.
+        offset and limit. A query that cannot be decoded (`%zz`, a bare `;`) is 400.
       security:
       - authToken: []
       parameters:
@@ -6707,6 +6714,7 @@ paths:
       description: Takes the same filters as the list endpoint (order, limit and offset are ignored). If a stored message
         already matches, the newest match is returned at once. Otherwise the request is held open until a new matching message
         arrives or the timeout passes; then it answers 408. Use since (e.g. a cursor) to ignore older mail.
+        A query that cannot be decoded (`%zz`, a bare `;`) is 400.
       security:
       - authToken: []
       parameters:
@@ -8992,7 +9000,7 @@ components:
       description: >-
         Full-text search: events whose indexed text contains every word of q, as a substring, case-insensitive
         (words shorter than 3 characters: case-insensitive for ASCII letters only)
-        (Monolog: message, channel, keys and values of context and extra; SMS: sender, recipients, text;
+        (Monolog: message, channel, keys and values of context and extra; SMS: sender, recipients, text; HTML pages: title and visible text;
         mails since 2.24.0: subject, sender, recipients, invitation and the beginning of the text, without a text part the
         HTML as text; first 4 KB). Quotes and other characters are literal (encode a phone's `+` as `%2B`). Types without indexed text never match.
       schema:

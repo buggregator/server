@@ -257,6 +257,22 @@ func TestLogHistogram(t *testing.T) {
 	}
 }
 
+// Read as absent, a parameter that cannot be decoded would widen the answer.
+func TestLogs_UnreadableQuery(t *testing.T) {
+	db, _ := clearTestDB(t)
+	for _, path := range []string{"/api/logs", "/api/logs/facets", "/api/logs/histogram"} {
+		for _, q := range []string{"?service=%zz", "?search=a;b"} {
+			if code, body := apiGet(t, db, path+q); code != http.StatusBadRequest {
+				t.Errorf("%s%s: %d %v, want 400", path, q, code, body)
+			}
+		}
+		// As the web UI writes them (URLSearchParams).
+		if code, body := apiGet(t, db, path+"?level=error%2Cfatal&search=100%25+a%3Bb&project=shop&window=24h"); code != http.StatusOK {
+			t.Errorf("%s: %d %v, want 200", path, code, body)
+		}
+	}
+}
+
 // /api/sentry/logs narrows to one span as /api/logs does.
 func TestSentryLogsSpanFilter(t *testing.T) {
 	db, _ := clearTestDB(t)

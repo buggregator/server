@@ -52,8 +52,14 @@ type ListLimits struct {
 //	from, to      — window bounds: unix seconds or RFC3339 ("2026-09-01T10:00:00Z");
 //	window        — window relative to now: "24h", "15m", "7d";
 //	                "all" or "0" opt out of DefaultWindow.
-func parseListOptions(r *http.Request, lim ListLimits) event.FindOptions {
-	return listOptions(r.URL.Query(), lim)
+//
+// A query that cannot be decoded is an error (see waitapi.Query).
+func parseListOptions(r *http.Request, lim ListLimits) (event.FindOptions, error) {
+	q, err := waitapi.Query(r)
+	if err != nil {
+		return event.FindOptions{}, err
+	}
+	return listOptions(q, lim), nil
 }
 
 func listOptions(q url.Values, lim ListLimits) event.FindOptions {
@@ -259,7 +265,11 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 
 	// List events.
 	protect("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		opts := parseListOptions(r, listLimits)
+		opts, err := parseListOptions(r, listLimits)
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		conditions, err := eventmatch.Parse(r.URL.Query(), previews)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
@@ -303,7 +313,11 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 
 	// List event previews.
 	protect("GET /api/events/preview", func(w http.ResponseWriter, r *http.Request) {
-		opts := parseListOptions(r, listLimits)
+		opts, err := parseListOptions(r, listLimits)
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		events, err := store.FindAll(r.Context(), opts)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)

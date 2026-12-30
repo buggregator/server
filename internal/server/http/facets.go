@@ -89,7 +89,11 @@ func facetsHandler(store event.Store, lim ListLimits) http.HandlerFunc {
 			writeJSON(w, map[string]any{"data": map[string]any{}, "keys": []string{}})
 			return
 		}
-		opts := parseListOptions(r, lim)
+		opts, err := parseListOptions(r, lim)
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		counts, err := fc.FacetCounts(r.Context(), opts, 0)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
@@ -119,7 +123,11 @@ func histogramHandler(store event.Store, lim ListLimits) http.HandlerFunc {
 			writeJSON(w, map[string]any{"bucket": 60, "data": []any{}})
 			return
 		}
-		opts := parseListOptions(r, lim)
+		opts, err := parseListOptions(r, lim)
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		var bucket int64 = 60
 		if v := r.URL.Query().Get("bucket"); v != "" {
 			n, err := strconv.ParseInt(v, 10, 64)
