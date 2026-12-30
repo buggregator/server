@@ -8,46 +8,28 @@
     "source": "github"
   },
   "websiteUrl": "https://buggregator.dev",
-  "version": "2.8.0",
+  "version": "2.24.0",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/buggregator/server:2.8.0",
+      "identifier": "ghcr.io/buggregator/server:2.24.0",
       "transport": {
         "type": "streamable-http",
-        "url": "http://localhost:8001/mcp"
+        "url": "http://localhost:8000/mcp"
       },
       "runtimeArguments": [
         {
           "type": "named",
           "name": "-p",
-          "description": "Publish the MCP port",
-          "value": "8001:8001"
-        },
-        {
-          "type": "named",
-          "name": "-p",
-          "description": "Publish the web UI and HTTP ingestion port (Sentry, Ray, Inspector, HTTP dumps)",
+          "description": "Publish the port of the web UI, MCP and HTTP ingestion (Sentry, Ray, Inspector, HTTP dumps)",
           "value": "8000:8000"
         }
       ],
       "environmentVariables": [
         {
-          "name": "MCP_ENABLED",
-          "description": "Turn on the MCP server",
-          "default": "true",
-          "isRequired": true
-        },
-        {
-          "name": "MCP_TRANSPORT",
-          "description": "MCP transport: http (streamable HTTP)",
-          "default": "http",
-          "isRequired": true
-        },
-        {
-          "name": "MCP_ADDR",
-          "description": "MCP listen address",
-          "default": ":8001"
+          "name": "MCP_READ_ONLY",
+          "description": "Let agents only read",
+          "default": "false"
         }
       ]
     }

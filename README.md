@@ -162,12 +162,13 @@ And around it:
 
 Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, wait for a mail and take its link or code, see everything that happened around one failed request, find the slow calls in an Xdebug trace, see what an LLM agent sent and what it cost, create mock and proxy rules, and send a captured HTTP request again. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
 
+It is on from the start, at the address of the web UI:
+
 ```bash
-MCP_ENABLED=true buggregator
-claude mcp add buggregator -- buggregator mcp
+claude mcp add --transport http buggregator http://localhost:8000/mcp
 ```
 
-55 tools by default; 67 with the Xdebug proxy, 68 with `allow_eval`. On Windows or in Docker, use the HTTP transport. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
+63 tools by default; 75 with the Xdebug proxy, 76 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
 
 ## Configuration
 

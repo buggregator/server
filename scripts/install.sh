@@ -155,9 +155,8 @@ Start it (web UI at http://127.0.0.1:8000):
 Only on this machine (no other hosts on the network):
   HTTP_ADDR=127.0.0.1:8000 SMTP_ADDR=127.0.0.1:1025 MONOLOG_ADDR=127.0.0.1:9913 VAR_DUMPER_ADDR=127.0.0.1:9912 PROXY_ADDR=127.0.0.1:8080 OTLP_GRPC_ADDR=127.0.0.1:4317 OTLP_HTTP_ADDR=127.0.0.1:4318 $cmd
 
-With the MCP server for AI agents, then connect Claude Code:
-  MCP_ENABLED=true $cmd
-  claude mcp add buggregator -- $cmd mcp
+Connect an AI agent (Claude Code) while it runs:
+  claude mcp add --transport http buggregator http://localhost:8000/mcp
 EOF
 }
 
