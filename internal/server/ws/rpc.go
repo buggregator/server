@@ -64,7 +64,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return json.Marshal(map[string]any{
 				"code": http.StatusBadRequest,
-				"data": map[string]any{"message": "the data of a call is a JSON object", "code": http.StatusBadRequest},
+				"data": apierror.Body("the data of a call is a JSON object", http.StatusBadRequest),
 			})
 		}
 	}
