@@ -319,7 +319,7 @@ func (a *App) Run() bool {
 	go a.hub.Run(ctx)
 
 	// Start HTTP server (with CORS and optional metrics middleware).
-	var handler http.Handler = mux
+	handler := httpserver.WithAssets(mux, a.db, a.attachments, authMiddleware)
 	if len(a.cfg.Server.CORSOrigins) > 0 {
 		// "/mock/" is httpdumps.MockPrefix: mock OPTIONS rules answer preflights.
 		handler = httpserver.CORSMiddleware(handler, a.cfg.Server.CORSOrigins, "/mock/")

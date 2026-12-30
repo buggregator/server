@@ -296,6 +296,7 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 	})
 
 	registerTestingAPI(protect, store, previews, es)
+	registerEventViews(protect, db, previews, es)
 
 	// Facet values with counts for feed filters.
 	protect("GET /api/events/facets", facetsHandler(store, listLimits))

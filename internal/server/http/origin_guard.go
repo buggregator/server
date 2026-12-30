@@ -194,6 +194,9 @@ func isIngestion(mux *http.ServeMux, r *http.Request) bool {
 			probe.Method = m
 		}
 	}
+	if isAssetRequest(probe) {
+		return false // no route of the mux, see WithAssets
+	}
 	_, pattern := mux.Handler(probe)
 	return pattern == "/" || strings.Contains(pattern, "/cron/{slug}/{key}")
 }
