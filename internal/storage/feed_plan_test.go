@@ -104,3 +104,77 @@ func TestFindAll_TypesAndProjects(t *testing.T) {
 		restore()
 	}
 }
+
+// A scan reads in windows: over any of their ends the order and the answer are
+// those of the list, and events are stored while it checks one.
+func TestScan_Windows(t *testing.T) {
+	db, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m := storage.NewMigrator(db)
+	if err := m.AddFromFS("core", storage.CoreMigrations, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	store := storage.NewSQLiteStore(db)
+	ctx := context.Background()
+	if err := store.TrackChanges(ctx); err != nil {
+		t.Fatal(err)
+	}
+	add := func(uuid, typ string, at float64, pinned bool) {
+		if err := store.Store(ctx, event.Event{UUID: uuid, Type: typ, Project: "p", Payload: json.RawMessage(`{}`), Timestamp: at, IsPinned: pinned}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 23 { // many at the same time
+		add(fmt.Sprint(i), []string{"a", "b"}[i%2], float64(1000+i/4), i%5 == 0)
+	}
+	t.Cleanup(storage.SetFindFew(0))
+	for _, opts := range []event.FindOptions{
+		{}, {PinnedFirst: true}, {Type: "a"}, {Type: "a", PinnedFirst: true}, {Types: []string{"a", "x"}, PinnedFirst: true},
+		{From: 1002, To: 1004}, {From: 1002, To: 1004, PinnedFirst: true}, {Project: "p", Type: "b", PinnedFirst: true}, {Type: "x", PinnedFirst: true},
+	} {
+		scan := func(window int, during func()) string {
+			defer storage.SetScanWindow(window)()
+			var got []string
+			now, end, err := store.Scan(ctx, opts, time.Time{}, func(ev event.Event) bool {
+				if len(got) == 0 && during != nil {
+					during()
+				}
+				got = append(got, ev.UUID)
+				return true
+			})
+			if err != nil || !end || now.Store == "" {
+				t.Fatal(now, end, err)
+			}
+			return strings.Join(got, " ")
+		}
+		want := scan(1000, nil)
+		listed, err := store.FindAll(ctx, opts)
+		if err != nil || len(listed) != len(strings.Fields(want)) {
+			t.Fatalf("%+v: %d listed, %q scanned, %v", opts, len(listed), want, err)
+		}
+		for i, uuid := range strings.Fields(want) {
+			if opts.PinnedFirst && i > 0 && listed[i].IsPinned && !listed[i-1].IsPinned {
+				t.Fatalf("%+v: %s", opts, uuid)
+			}
+		}
+		for _, window := range []int{1, 2, 3, 7} {
+			if got := scan(window, nil); got != want {
+				t.Errorf("%+v by %d: %q, want %q", opts, window, got, want)
+			}
+		}
+		if want != "" {
+			if got := scan(2, func() { add("new", "a", 1003, false) }); got != want {
+				t.Errorf("%+v: %q with an event stored meanwhile, want %q", opts, got, want)
+			}
+			if err := store.Delete(ctx, "new"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

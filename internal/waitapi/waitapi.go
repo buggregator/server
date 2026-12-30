@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/eventmatch"
@@ -209,6 +210,9 @@ func CheckParams(q url.Values, allowed ...string) error {
 		for _, v := range values {
 			if strings.TrimSpace(v) == "" {
 				return fmt.Errorf("%s: empty, leave it out instead", name)
+			}
+			if !utf8.ValidString(v) {
+				return fmt.Errorf("%s: not UTF-8", name)
 			}
 		}
 	}
