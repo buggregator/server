@@ -67,11 +67,12 @@ var (
 // logFilter is a request's filters over the stream: source (monolog,
 // sentry, otel; comma list), level (comma list, the shared vocabulary),
 // channel, service, trace_id, span_id, search (body contains, any case),
-// project, from/to/window.
+// project (repeated: any of them), from/to/window.
 type logFilter struct {
-	sources, levels                                    []string
-	channel, service, traceID, spanID, search, project string
-	from, to                                           time.Time
+	sources, levels                           []string
+	projects                                  []string // any of them
+	channel, service, traceID, spanID, search string
+	from, to                                  time.Time
 
 	since *event.Cursor // added after it (a Monolog record: or replaced)
 	now   event.Cursor  // of the state read, for since
@@ -106,7 +107,11 @@ func parseLogFilter(r *http.Request) (logFilter, error) {
 	f.traceID = strings.TrimSpace(q.Get("trace_id"))
 	f.spanID = strings.TrimSpace(q.Get("span_id"))
 	f.search = strings.TrimSpace(q.Get("search"))
-	f.project = strings.TrimSpace(q.Get("project"))
+	for _, v := range q["project"] {
+		if v = strings.TrimSpace(v); v != "" {
+			f.projects = append(f.projects, v)
+		}
+	}
 	f.from, f.to = timeWindow(r)
 	return f, nil
 }
@@ -142,18 +147,27 @@ func (f logFilter) relation(skip string) (string, []any) {
 		return branch + " AND " + id + " IN (?" + strings.Repeat(", ?", len(f.ids)-1) + ")"
 	}
 	// Monolog records carry no span, so a span filter skips their branch.
+	inProjects := func(column string) string {
+		if len(f.projects) == 0 {
+			return ""
+		}
+		for _, p := range f.projects {
+			args = append(args, p)
+		}
+		if len(f.projects) == 1 {
+			return " AND " + column + " = ?"
+		}
+		return " AND " + column + " IN (?" + strings.Repeat(", ?", len(f.projects)-1) + ")"
+	}
 	few := f.since != nil || len(f.ids) > 0
 	if wants(sourceMonolog) && f.spanID == "" {
-		b, project := monologBranchSQL, " AND project = ?"
+		b, project := monologBranchSQL, "project"
 		if few {
 			// By uuid: the indexes of the type and the project would read all
 			// their records.
-			b, project = strings.Replace(b, "WHERE type =", "WHERE +type =", 1), " AND +project = ?"
+			b, project = strings.Replace(b, "WHERE type =", "WHERE +type =", 1), "+project"
 		}
-		if f.project != "" {
-			b += project
-			args = append(args, f.project)
-		}
+		b += inProjects(project)
 		if !f.from.IsZero() {
 			b += " AND CAST(timestamp AS REAL) >= ?"
 			args = append(args, unixSeconds(f.from))
@@ -171,15 +185,11 @@ func (f logFilter) relation(skip string) (string, []any) {
 		branches = append(branches, b)
 	}
 	if wants(sourceSentry, sourceOTel) {
-		b := sentryBranchSQL
-		switch {
-		case f.project != "" && (f.traceID != "" || few):
-			b += " AND +project_id = ?" // by the trace or the number: see traceProjectClause
-			args = append(args, f.project)
-		case f.project != "":
-			b += " AND project_id = ?"
-			args = append(args, f.project)
+		project := "project_id"
+		if f.traceID != "" || few {
+			project = "+project_id" // by the trace or the number: see traceProjectClause
 		}
+		b := sentryBranchSQL + inProjects(project)
 		// log_ts is ISO text under idx_sentry_logs_ts; the bounds are
 		// widened to whole seconds here and made exact outside.
 		if !f.from.IsZero() {
@@ -272,7 +282,11 @@ func searchTerms(search string) []string {
 // traceLogCount counts a trace's logs from every source; project narrows
 // it when given.
 func traceLogCount(db *sql.DB, traceID, project string) int {
-	rel, args := logFilter{traceID: traceID, project: project}.relation("")
+	f := logFilter{traceID: traceID}
+	if project != "" {
+		f.projects = []string{project}
+	}
+	rel, args := f.relation("")
 	var n int
 	_ = db.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&n)
 	return n
@@ -382,25 +396,32 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 			"total": total, "limit": limit, "cursor": at.String(), "has_more": !end,
 		}}, http.StatusOK, nil
 	}
-	rows, err := tx.Query(`SELECT `+logColumns+` `+rel+`
-		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
-	if err != nil {
-		return nil, http.StatusInternalServerError, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		line, err := scanLog(rows)
-		if err != nil {
-			return nil, http.StatusInternalServerError, err
-		}
-		data = append(data, line)
-	}
-	if err := rows.Err(); err != nil {
+	if data, err = newestLogs(r.Context(), tx, f, limit, offset); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
 	res := withCursor(listResponse(data, total, currentPage(offset, limit), limit), f.now)
 	res["meta"].(map[string]any)["has_more"] = offset+len(data) < total
 	return res, http.StatusOK, nil
+}
+
+// newestLogs reads a page of the lines of f, the newest first.
+func newestLogs(ctx context.Context, q storage.Querier, f logFilter, limit, offset int) ([]map[string]any, error) {
+	rel, args := f.relation("")
+	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel+`
+		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	data := []map[string]any{}
+	for rows.Next() {
+		line, err := scanLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, line)
+	}
+	return data, rows.Err()
 }
 
 // walkLogs visits the lines added after f.since, in the order the server added

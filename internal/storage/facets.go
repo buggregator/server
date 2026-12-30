@@ -101,6 +101,12 @@ func eventConditions(opts event.FindOptions, alias, skipKey string) ([]string, [
 		conds = append(conds, col("type")+" = ?")
 		args = append(args, opts.Type)
 	}
+	if len(opts.Types) > 0 {
+		conds = append(conds, col("type")+" IN ("+placeholders(len(opts.Types))+")")
+		for _, t := range opts.Types {
+			args = append(args, t)
+		}
+	}
 	if opts.Project != "" {
 		conds = append(conds, col("project")+" = ?")
 		args = append(args, opts.Project)

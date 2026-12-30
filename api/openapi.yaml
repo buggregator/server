@@ -750,14 +750,15 @@ paths:
       description: >-
         Answers at once with the newest stored events that match, otherwise holds the request until enough arrive or
         the timeout passes (408). Covers what the feed shows; Sentry and OpenTelemetry traces, logs and metrics have
-        no feed event and are not seen here. An unknown or empty parameter is 400; an unknown type is not, it times out.
+        no feed event and are not seen here: see `/api/traces/wait` and
+        `/api/logs/wait`. An unknown or empty parameter is 400; an unknown type is not, it times out.
       security:
       - authToken: []
       parameters:
       - name: type
         in: query
         required: true
-        description: 'Event type (`sentry`, `smtp`, `monolog`, `http-dump`, `sms`, ...), or `*` for any.'
+        description: 'Event type (`sentry`, `smtp`, `monolog`, `http-dump`, `sms`, ...), or `*` for any. Repeated: any of them.'
         schema:
           type: string
       - $ref: '#/components/parameters/Project'
@@ -778,6 +779,18 @@ paths:
           type: string
           enum: [newest, oldest]
           default: newest
+      - name: from
+        in: query
+        required: false
+        description: Only events of this time or later, unix seconds or RFC 3339. Anything else is 400.
+        schema:
+          type: string
+      - name: to
+        in: query
+        required: false
+        description: Only events up to this time, same formats as `from`.
+        schema:
+          type: string
       - name: q
         in: query
         required: false
@@ -4503,6 +4516,124 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/traces/wait:
+    get:
+      tags:
+      - Traces
+      operationId: waitForTraces
+      summary: Long-poll until traces match
+      description: >-
+        The filters of `GET /api/traces`, without its page and sort. A trace matches when it got a span, a transaction or
+        a change of its errors after `since`; without `since` a stored one matches at once. The answer is the newest
+        `count` by that change, 408 when the timeout passes. An unknown, empty or repeated parameter and a period that
+        cannot be read are 400.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key. Also narrows the preview spans. Without it every project is read.
+        schema:
+          type: string
+      - name: environment
+        in: query
+        description: Exact transaction environment.
+        schema:
+          type: string
+      - name: release
+        in: query
+        description: Exact transaction release.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only traces with a transaction or span from this source.
+        schema:
+          type: string
+          enum:
+          - sentry
+          - otel
+      - name: service
+        in: query
+        description: Only traces a service took part in — any transaction or span with this `service_name`, not only the
+          root.
+        schema:
+          type: string
+      - name: name
+        in: query
+        description: Only traces whose root transaction name contains this text, any case.
+        schema:
+          type: string
+      - name: min_duration
+        in: query
+        description: Only traces whose root transaction took at least this many milliseconds.
+        schema:
+          type: integer
+          minimum: 0
+      - name: has_errors
+        in: query
+        description: '`1`: only traces with errors — a failed span or transaction, an exception or an error/fatal log
+          with the trace id (`error_count` > 0).'
+        schema:
+          type: string
+          enum:
+          - '1'
+          - '0'
+      - $ref: '#/components/parameters/Since'
+      - name: from
+        in: query
+        description: Lower bound on transaction start time. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper bound on transaction start time, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: 'Period back from now, like `15m`, `24h`, `7d`. `all`: no bound. 400 with `from` or `to`.'
+        schema:
+          type: string
+      - name: timeout
+        in: query
+        required: false
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: count
+        in: query
+        required: false
+        description: Wait for this many. With count the answer is `{"data":[...]}`, without it the row itself.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: The row, or with count the rows, the oldest first
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/SentryTraceListItem'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/SentryTraceListItem'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '408':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/traces/known:
     get:
       tags:
@@ -4675,7 +4806,7 @@ paths:
           type: string
       - name: project
         in: query
-        description: Project key. Without it every project is read.
+        description: 'Project key; repeated: any of them. Without it every project is read.'
         schema:
           type: string
       - $ref: '#/components/parameters/Since'
@@ -4742,6 +4873,134 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+  /api/logs/wait:
+    get:
+      tags:
+      - Logs
+      operationId: waitForLogs
+      summary: Long-poll until log lines match
+      description: >-
+        The filters of `GET /api/logs`, without its page. Without `since` a stored line matches at once. The answer is the
+        newest `count` lines by their time, 408 when the timeout passes. An unknown or empty parameter, one given twice
+        (but `project`), a list or search of no value and a period that cannot be read are 400.
+      security:
+      - authToken: []
+      parameters:
+      - name: source
+        in: query
+        description: Comma list of monolog, sentry, otel. Other values give 400.
+        schema:
+          type: string
+      - name: level
+        in: query
+        description: Comma list of trace, debug, info, warn, error, fatal. Other values give 400.
+        schema:
+          type: string
+      - name: channel
+        in: query
+        description: Exact Monolog channel.
+        schema:
+          type: string
+      - name: service
+        in: query
+        description: Exact service name (Sentry/OpenTelemetry logs).
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only logs of this trace (Monolog extra.trace_id, else context.trace_id).
+        schema:
+          type: string
+      - name: span_id
+        in: query
+        description: Only logs of this span (Sentry/OpenTelemetry logs; Monolog records carry no span).
+        schema:
+          type: string
+      - name: search
+        in: query
+        description: Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; "quoted text" is one phrase.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: 'Project key; repeated: any of them. Without it every project is read.'
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Since'
+      - name: from
+        in: query
+        description: Lower time bound. Unix seconds or ISO, UTC.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Upper time bound, same formats as `from`.
+        schema:
+          type: string
+      - name: window
+        in: query
+        description: 'Period back from now, like `15m`, `24h`, `7d`. `all`: no bound. 400 with `from` or `to`.'
+        schema:
+          type: string
+      - name: order
+        in: query
+        required: false
+        description: >-
+          `oldest` waits for the first `count` lines added after `since`, in the order they were added. The answer is
+          then always `{"data": [...], "meta": {"cursor", "has_more"}}`, that of the 408 too, with what came.
+        schema:
+          type: string
+          enum: [newest, oldest]
+          default: newest
+      - name: timeout
+        in: query
+        required: false
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: count
+        in: query
+        required: false
+        description: Wait for this many. With count the answer is `{"data":[...]}`, without it the row itself.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: The row, or with count the rows, the oldest first
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/LogStreamRecord'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/LogStreamRecord'
+                    meta:
+                      type: object
+                      description: With `order=oldest` only.
+                      properties:
+                        cursor:
+                          type: string
+                          description: Goes on after the last line of `data`, as `since` of the next wait or list. Opaque.
+                        has_more:
+                          type: boolean
+                          description: More matching lines came than `count`.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '408':
+          $ref: '#/components/responses/Error'
+        '500':
           $ref: '#/components/responses/Error'
   /api/logs/facets:
     get:

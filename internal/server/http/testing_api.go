@@ -52,13 +52,17 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		opts := event.FindOptions{Type: q.Get("type"), Project: q.Get("project"), Filters: parseFacetFilters(q)}
-		switch opts.Type {
-		case "":
+		opts := event.FindOptions{Project: q.Get("project"), Filters: parseFacetFilters(q),
+			From: parseTimeParam(q.Get("from")), To: parseTimeParam(q.Get("to"))}
+		switch types := q["type"]; {
+		case len(types) == 0:
 			writeError(w, "type: required, an event type or * for any", http.StatusBadRequest)
 			return
-		case "*":
-			opts.Type = ""
+		case slices.Contains(types, "*"):
+		case len(types) == 1:
+			opts.Type = types[0]
+		default:
+			opts.Types = types
 		}
 		var match func(event.Event) bool
 		if words := q.Get("q"); strings.TrimSpace(words) != "" {
@@ -71,14 +75,19 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 }
 
 // checkWaitParams also refuses a tag that is not name:value, which
-// parseFacetFilters skips.
+// parseFacetFilters skips, and a from or to that is given twice or no time.
 func checkWaitParams(q url.Values) error {
-	allowed := []string{"type", "project", "since", "q", "timeout", "count", "order"}
+	allowed := []string{"type", "project", "since", "q", "timeout", "count", "order", "from", "to"}
 	for _, key := range append([]string{"tag"}, facetParams...) {
 		allowed = append(allowed, key, "not."+key)
 	}
 	if err := waitapi.CheckParams(q, allowed...); err != nil {
 		return err
+	}
+	for _, name := range []string{"from", "to"} {
+		if values := q[name]; len(values) > 1 || (len(values) == 1 && parseTimeParam(values[0]) == 0) {
+			return fmt.Errorf("%s: once, as unix seconds or an RFC 3339 time", name)
+		}
 	}
 	for _, v := range slices.Concat(q["tag"], q["not.tag"]) {
 		name, value, _ := strings.Cut(v, ":")

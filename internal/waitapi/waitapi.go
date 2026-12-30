@@ -44,72 +44,88 @@ type Waiter interface {
 // it is 408. ?order=oldest waits for the first count changes after since and
 // answers {"data": [...], "meta": {...}} always, on timeout too.
 func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
-	q := r.URL.Query()
 	now, err := waiter.Cursor(r.Context())
 	if err != nil {
 		Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if opts.Since, err = event.SinceParam(q, now); err != nil {
-		Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	timeout, err := parseTimeout(q.Get("timeout"))
+	p, err := ParseParams(r.URL.Query(), now)
 	if err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	count := 1
-	if v := q.Get("count"); v != "" {
-		if count, err = strconv.Atoi(v); err != nil || count < 1 || count > MaxCount {
-			Error(w, fmt.Sprintf("count: a number from 1 to %d", MaxCount), http.StatusBadRequest)
-			return
-		}
-	}
-
-	oldest, err := OldestFirst(q)
-	if err != nil {
-		Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	opts.Since = p.Since
+	ctx, cancel := context.WithTimeout(r.Context(), p.Timeout)
 	defer cancel()
-	if oldest {
-		page, err := waiter.WaitChanges(ctx, opts, count, match)
-		if page.Events == nil {
-			page.Events = []event.Event{}
-		}
-		AnswerPage(ctx, w, r, page.Events, page.Cursor, page.HasMore, timedOut("events", len(page.Events), count, timeout), err)
+	if p.Oldest {
+		page, err := waiter.WaitChanges(ctx, opts, p.Count, match)
+		AnswerPage(ctx, w, r, p, "events", page.Events, page.Cursor, page.HasMore, err)
 		return
 	}
-	events, err := waiter.WaitEvents(ctx, opts, count, match)
+	events, err := waiter.WaitEvents(ctx, opts, p.Count, match)
+	Answer(ctx, w, r, p, "events", events, err)
+}
+
+// Params are the parameters every wait takes.
+type Params struct {
+	Since   *event.Cursor
+	Timeout time.Duration
+	Count   int  // 1 when not given
+	One     bool // no ?count=: the answer is the item itself
+	Oldest  bool // ?order=oldest
+}
+
+// ParseParams reads since, timeout, count and order; now is the store's cursor.
+func ParseParams(q url.Values, now event.Cursor) (Params, error) {
+	p := Params{Count: 1, One: q.Get("count") == ""}
+	var err error
+	if p.Since, err = event.SinceParam(q, now); err != nil {
+		return p, err
+	}
+	if p.Timeout, err = parseTimeout(q.Get("timeout")); err != nil {
+		return p, err
+	}
+	if !p.One {
+		if p.Count, err = strconv.Atoi(q.Get("count")); err != nil || p.Count < 1 || p.Count > MaxCount {
+			return p, fmt.Errorf("count: a number from 1 to %d", MaxCount)
+		}
+	}
+	p.Oldest, err = OldestFirst(q)
+	return p, err
+}
+
+// Answer writes the answer of a wait: the item, or with ?count= the items as
+// {"data": [...]}; 408 when ctx ended the wait. what names the items.
+func Answer[T any](ctx context.Context, w http.ResponseWriter, r *http.Request, p Params, what string, items []T, err error) {
 	switch {
 	case r.Context().Err() != nil:
 		// The client has gone: nobody to answer.
 	case ctx.Err() != nil && err != nil:
-		Error(w, timedOut("events", len(events), count, timeout), http.StatusRequestTimeout)
+		Error(w, timedOut(what, len(items), p), http.StatusRequestTimeout)
 	case err != nil:
 		Error(w, err.Error(), http.StatusInternalServerError)
-	case q.Get("count") == "":
-		JSON(w, http.StatusOK, events[0])
+	case p.One:
+		JSON(w, http.StatusOK, items[0])
 	default:
-		JSON(w, http.StatusOK, map[string]any{"data": events})
+		JSON(w, http.StatusOK, map[string]any{"data": items})
 	}
 }
 
-func timedOut(what string, got, count int, timeout time.Duration) string {
-	return fmt.Sprintf("timeout: %d of %d matching %s after %s", got, count, what, timeout)
+func timedOut(what string, got int, p Params) string {
+	return fmt.Sprintf("timeout: %d of %d matching %s after %s", got, p.Count, what, p.Timeout)
 }
 
 // AnswerPage writes the answer of a wait with order=oldest: the items with the
-// cursor to go on from, as a 408 with message when ctx ended the wait.
-func AnswerPage(ctx context.Context, w http.ResponseWriter, r *http.Request, data any, at event.Cursor, hasMore bool, message string, err error) {
-	body := map[string]any{"data": data, "meta": map[string]any{"cursor": at.String(), "has_more": hasMore}}
+// cursor to go on from, in a 408 too, when ctx ended the wait.
+func AnswerPage[T any](ctx context.Context, w http.ResponseWriter, r *http.Request, p Params, what string, items []T, at event.Cursor, hasMore bool, err error) {
+	if items == nil {
+		items = []T{}
+	}
+	body := map[string]any{"data": items, "meta": map[string]any{"cursor": at.String(), "has_more": hasMore}}
 	switch {
 	case r.Context().Err() != nil:
 	case err != nil && ctx.Err() != nil:
-		body["message"], body["code"] = message, http.StatusRequestTimeout
+		body["message"], body["code"] = timedOut(what, len(items), p), http.StatusRequestTimeout
 		JSON(w, http.StatusRequestTimeout, body)
 	case err != nil:
 		Error(w, err.Error(), http.StatusInternalServerError)
@@ -117,6 +133,33 @@ func AnswerPage(ctx context.Context, w http.ResponseWriter, r *http.Request, dat
 		JSON(w, http.StatusOK, body)
 	}
 }
+
+// Collector gathers the first Count items of a walk in the order of changes,
+// each at its last change.
+type Collector[T any] struct {
+	Count int
+	Items []T
+	ids   []string
+}
+
+// Visit takes the next change: of an item that fits, or of one that does not
+// (any more). False: Count items are there and one more is left.
+func (c *Collector[T]) Visit(id string, item T, fits bool) bool {
+	i := slices.Index(c.ids, id)
+	if fits && i < 0 && len(c.ids) == c.Count {
+		return false
+	}
+	if i >= 0 {
+		c.ids, c.Items = slices.Delete(c.ids, i, i+1), slices.Delete(c.Items, i, i+1)
+	}
+	if fits {
+		c.ids, c.Items = append(c.ids, id), append(c.Items, item)
+	}
+	return true
+}
+
+// Full reports whether Count items are there.
+func (c *Collector[T]) Full() bool { return len(c.Items) == c.Count }
 
 // OldestFirst reads ?order=: newest (the default) or oldest. Oldest first goes
 // by the cursor, so a page parameter with it is an error.
@@ -152,6 +195,17 @@ func CheckParams(q url.Values, allowed ...string) error {
 			if strings.TrimSpace(v) == "" {
 				return fmt.Errorf("%s: empty, leave it out instead", name)
 			}
+		}
+	}
+	return nil
+}
+
+// CheckOnce refuses a parameter given twice, but those of repeated: one of its
+// values would be dropped.
+func CheckOnce(q url.Values, repeated ...string) error {
+	for name, values := range q {
+		if len(values) > 1 && !slices.Contains(repeated, name) {
+			return fmt.Errorf("%s: given twice", name)
 		}
 	}
 	return nil

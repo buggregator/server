@@ -13,6 +13,9 @@ type FindOptions struct {
 	Limit   int
 	Offset  int
 
+	// Types selects events of any of these types; empty: no bound.
+	Types []string
+
 	// From and To bound the selection by event time (unix seconds with a
 	// fraction, same as Event.Timestamp). Zero means "no bound".
 	From float64
