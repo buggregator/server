@@ -8,6 +8,10 @@ import (
 )
 
 func fillLogs(a *testingAPI, n int) {
+	a.t.Helper()
+	if testing.Short() {
+		a.t.Skip("measures times; TestScan_Windows and TestScanLogs_HoldsNoQuery hold the rule")
+	}
 	pad := strings.Repeat("request finished in 12 ms path=/api/orders ", 1200) // 50 KB
 	for i := 0; i < n; i++ {
 		a.send("monolog", "shop", fmt.Sprintf(`{"message":"line %d","level_name":"INFO","channel":"app","context":{"pad":"%s"}}`, i, pad))
