@@ -68,10 +68,6 @@ func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, e
 		defaultLimit = tracesByIDsMax
 	}
 	limit, offset := pagination(r, defaultLimit)
-	since, err := event.SinceParam(r.URL.Query())
-	if err != nil {
-		return nil, http.StatusBadRequest, err
-	}
 	// The cursor and the rows are of one state: a trace that changes from here
 	// on is after the cursor.
 	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
@@ -82,6 +78,10 @@ func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, e
 	now, err := storage.Now(r.Context(), tx)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
+	}
+	since, err := event.SinceParam(r.URL.Query(), now)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
 	}
 	if byID && len(ids) == 0 {
 		return withCursor(listResponse([]map[string]any{}, 0, currentPage(offset, limit), limit), now), http.StatusOK, nil

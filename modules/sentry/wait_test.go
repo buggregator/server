@@ -167,7 +167,7 @@ func TestLogsWait_OldestFirst(t *testing.T) {
 // Whatever a wait cannot read is 400: read as absent, it would widen the wait.
 func TestWait_BadParams(t *testing.T) {
 	e := newChangesEnv(t)
-	both := []string{"page=2", "limit=5", "since=", "since=soon", "count=0", "count=101", "timeout=soon", "service=a&service=b",
+	both := []string{"page=2", "limit=5", "since=", "since=soon", "since=2099-01-01T00:00:00.000000Z~other.1.1.1", "count=0", "count=101", "timeout=soon", "service=a&service=b",
 		"window=24hours", "window=0", "to=soon", "from=0", "window=1h&from=1000", "source=x", "nope=1"}
 	for what, more := range map[string][]string{
 		"traces": {"sort=duration", "order=oldest", "ids=a", "has_errors=yes", "min_duration=x", "project=a&project=b"},
