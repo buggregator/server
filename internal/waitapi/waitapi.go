@@ -26,6 +26,8 @@ const (
 
 // Waiter waits for stored events: the HTTP EventService.
 type Waiter interface {
+	// Cursor is the cursor of now.
+	Cursor(ctx context.Context) (event.Cursor, error)
 	// WaitEvents returns count events that fit opts (Type, Project, Since and
 	// Filters) and match, oldest first: the newest stored ones, else it waits
 	// for new ones until ctx ends. Then it returns those found so far with
@@ -43,8 +45,12 @@ type Waiter interface {
 // answers {"data": [...], "meta": {...}} always, on timeout too.
 func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
 	q := r.URL.Query()
-	var err error
-	if opts.Since, err = event.SinceParam(q); err != nil {
+	now, err := waiter.Cursor(r.Context())
+	if err != nil {
+		Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if opts.Since, err = event.SinceParam(q, now); err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

@@ -94,7 +94,10 @@ func (w Walker[T]) Walk(ctx context.Context, now event.Cursor, since *event.Curs
 func (s *SQLiteStore) Walk(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit event.VisitFunc) (event.Cursor, bool, error) {
 	now, err := Now(ctx, s.db)
 	if err != nil {
-		return event.Cursor{}, false, err
+		if opts.Since != nil {
+			now = *opts.Since // nothing was read: go on from there
+		}
+		return now, false, err
 	}
 	w := Walker[*event.Event]{
 		Place: func(c *event.Cursor) *event.Place { return &c.Events },
