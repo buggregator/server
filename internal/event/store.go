@@ -86,7 +86,7 @@ type Store interface {
 	// refuses one or past stopAt (zero: never). It returns the cursor of the
 	// moment it began and whether none was left out: an event stored or changed
 	// after it is not visited. No query is open while visit runs, so events are
-	// stored meanwhile.
+	// stored meanwhile. The page of opts is not read.
 	Scan(ctx context.Context, opts FindOptions, stopAt time.Time, visit func(Event) bool) (now Cursor, end bool, err error)
 	// Cursor is the cursor of now.
 	Cursor(ctx context.Context) (Cursor, error)

@@ -93,12 +93,22 @@ func TestFindAll_TypesAndProjects(t *testing.T) {
 			{event.FindOptions{Project: "q", From: 996}, "34"},
 			{event.FindOptions{Types: []string{"x"}}, ""},
 		} {
-			got := ""
-			if _, end, err := store.Scan(ctx, tt.opts, time.Time{}, func(ev event.Event) bool { got += ev.UUID; return true }); err != nil || !end {
-				t.Fatal(end, err)
+			listed, err := store.FindAll(ctx, tt.opts)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if got != tt.want {
-				t.Errorf("%s, %+v: %q, want %q", name, tt.opts, got, tt.want)
+			got, scanned := "", tt.want
+			for _, ev := range listed {
+				got += ev.UUID
+			}
+			if tt.opts.Limit == 0 { // Scan has no pages
+				scanned = ""
+				if _, end, err := store.Scan(ctx, tt.opts, time.Time{}, func(ev event.Event) bool { scanned += ev.UUID; return true }); err != nil || !end {
+					t.Fatal(end, err)
+				}
+			}
+			if got != tt.want || scanned != tt.want {
+				t.Errorf("%s, %+v: %q listed, %q scanned, want %q", name, tt.opts, got, scanned, tt.want)
 			}
 		}
 		restore()
