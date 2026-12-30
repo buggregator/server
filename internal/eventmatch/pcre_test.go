@@ -45,6 +45,7 @@ func TestPattern_Escapes(t *testing.T) {
 		{`done\Z`, "done\n", true}, {`done\Z`, "done\nx", false}, {`done\z`, "done\n", false},
 		{`^(a|b$)`, "b\n", true}, {`(a$)\n`, "a\n", true}, {`a$|b`, "xb", true}, {`a$|b`, "a\nc", false}, {`(a$)*c`, "c", true},
 		{`[[:alpha:]$]x`, "?x", false}, {`(?=\d)[[:digit:]]x`, "4x", true}, {`\$\.\/`, "$./", true}, {`\cA`, "\x01", true},
+		{`^\R{2}$`, "\r\n", false}, {`\R{2}`, "\r\n\n", true}, {`\R\n`, "\r\n", false}, {`(\R|a)\n`, "\r\n", false}, {`a\R`, "a\r\n", true}, {`a\R|b`, "a\r", true},
 	} {
 		re, err := eventmatch.Pattern(tt.pattern)
 		if err != nil {

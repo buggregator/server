@@ -349,7 +349,7 @@ func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Ev
 // scanPlace is an event in the order of a scan: by the pin, the time and the row.
 type scanPlace struct {
 	uuid   string
-	pinned int
+	pinned int // 0 in the part after the pinned, even when it got pinned meanwhile
 	ts     float64
 	rowid  int64
 }
@@ -383,6 +383,7 @@ func (s *SQLiteStore) Scan(ctx context.Context, opts event.FindOptions, stopAt t
 	opts.Limit, opts.Offset = limit, 0
 
 	var after *scanPlace
+	pinned := map[string]bool{} // listed as pinned: the rest leaves them out
 	chunk := 10
 	for {
 		window, err := s.scanPlaces(ctx, opts, by, after)
@@ -396,6 +397,12 @@ func (s *SQLiteStore) Scan(ctx context.Context, opts event.FindOptions, stopAt t
 			after = &next
 		case limit > 0 && opts.PinnedFirst && after != nil && after.pinned == 1:
 			after, last = &scanPlace{ts: math.MaxFloat64}, false // the pinned are done
+		}
+		window = slices.DeleteFunc(window, func(p scanPlace) bool { return p.pinned == 0 && pinned[p.uuid] })
+		for _, p := range window {
+			if p.pinned == 1 {
+				pinned[p.uuid] = true
+			}
 		}
 		for len(window) > 0 {
 			part := window[:min(chunk, len(window))]
@@ -422,12 +429,14 @@ func (s *SQLiteStore) Scan(ctx context.Context, opts event.FindOptions, stopAt t
 }
 
 // scanPlaces looks up the events of opts after a place (nil: from the first).
+// After one that is not pinned, those pinned now are among them, in the order
+// of the time: a pin set or taken off during a scan hides no event.
 func (s *SQLiteStore) scanPlaces(ctx context.Context, opts event.FindOptions, by findPlan, after *scanPlace) ([]scanPlace, error) {
 	since, upTo, err := cursorQueries(ctx, s.db, &opts)
 	if err != nil {
 		return nil, err
 	}
-	query, args := eventsQuery(scanColumns, opts, since, upTo, by, after)
+	query, args := placesQuery(opts, since, upTo, by, after)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -439,9 +448,31 @@ func (s *SQLiteStore) scanPlaces(ctx context.Context, opts event.FindOptions, by
 		if err := rows.Scan(&p.uuid, &p.pinned, &p.ts, &p.rowid); err != nil {
 			return nil, err
 		}
+		if pastPinned(opts, after) {
+			p.pinned = 0
+		}
 		places = append(places, p)
 	}
 	return places, rows.Err()
+}
+
+// pastPinned reports whether a scan that got to after is done with the pinned.
+func pastPinned(opts event.FindOptions, after *scanPlace) bool {
+	return opts.PinnedFirst && after != nil && after.pinned == 0
+}
+
+// placesQuery is the query of scanPlaces.
+func placesQuery(opts event.FindOptions, since, upTo sinceQuery, by findPlan, after *scanPlace) (string, []any) {
+	query, args := eventsQuery(scanColumns, opts, since, upTo, by, after)
+	if !pastPinned(opts, after) {
+		return query, args
+	}
+	// One statement: a pin set between two would hide the event from both.
+	// Each half goes along the feed index, which has the pin before the time.
+	place := *after
+	place.pinned = 1
+	q, a := eventsQuery(scanColumns, opts, since, upTo, by, &place)
+	return fmt.Sprintf("SELECT * FROM (%s) UNION ALL SELECT * FROM (%s) ORDER BY 3 DESC, 4 DESC LIMIT %d", query, q, opts.Limit), append(args, a...)
 }
 
 // readScanned reads the events of places that did not change since now.

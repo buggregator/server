@@ -25,6 +25,11 @@ func FindAllQuery(opts event.FindOptions) (string, []any) {
 	return findAllQuery(opts, sinceQuery{}, sinceQuery{}, asPlanned)
 }
 
+// PlacesQuery is the query Scan runs for a window after the pinned events.
+func PlacesQuery(opts event.FindOptions) (string, []any) {
+	return placesQuery(opts, sinceQuery{}, sinceQuery{}, asPlanned, &scanPlace{ts: 1700000050, rowid: 7})
+}
+
 // SetScanWindow lets tests end the windows of Scan anywhere.
 func SetScanWindow(n int) (restore func()) {
 	old := scanWindow

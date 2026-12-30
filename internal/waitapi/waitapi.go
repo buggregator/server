@@ -55,7 +55,12 @@ func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.Fin
 		Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	p, err := ParseParams(r.URL.Query(), now)
+	q, err := Query(r)
+	if err != nil {
+		Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	p, err := ParseParams(q, now)
 	if err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
 		return

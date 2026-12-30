@@ -2,8 +2,11 @@ package storage_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,26 +36,38 @@ func TestFindAll_FeedReadsAnIndexInOrder(t *testing.T) {
 		{Project: "p", Type: "smtp", From: 1700000000, To: 1700000100, Offset: 50},
 	} {
 		opts.PinnedFirst, opts.Limit = true, 100
-		query, args := storage.FindAllQuery(opts)
-		rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plan []string
-		for rows.Next() {
-			var id, parent, unused int
-			var step string
-			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
-				t.Fatal(err)
-			}
-			plan = append(plan, step)
-		}
-		rows.Close()
-		if p := strings.Join(plan, "; "); !strings.Contains(p, "events_idx_feed") || strings.Contains(p, "TEMP B-TREE") ||
+		if p := queryPlan(t, db, storage.FindAllQuery, opts); !strings.Contains(p, "events_idx_feed") || strings.Contains(p, "TEMP B-TREE") ||
 			opts.From > 0 && !strings.Contains(p, "<expr>") { // the window is a range of the index
 			t.Errorf("%+v: %s", opts, p)
 		}
+		opts.Offset = 0 // Scan has none
+		// Both halves end at their limit without a sort; only the window is sorted.
+		if p := queryPlan(t, db, storage.PlacesQuery, opts); len(alongFeed.FindAllString(p, -1)) != 2 {
+			t.Errorf("scan past the pinned, %+v: %s", opts, p)
+		}
 	}
+}
+
+var alongFeed = regexp.MustCompile(`SEARCH events USING INDEX events_idx_feed[^;]*; SCAN `)
+
+func queryPlan(t *testing.T, db *sql.DB, build func(event.FindOptions) (string, []any), opts event.FindOptions) string {
+	t.Helper()
+	query, args := build(opts)
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var step string
+		if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, step)
+	}
+	return strings.Join(plan, "; ")
 }
 
 // Few events of the types and projects asked for are sorted, many are read
@@ -148,11 +163,11 @@ func TestScan_Windows(t *testing.T) {
 		{}, {PinnedFirst: true}, {Type: "a"}, {Type: "a", PinnedFirst: true}, {Types: []string{"a", "x"}, PinnedFirst: true},
 		{From: 1002, To: 1004}, {From: 1002, To: 1004, PinnedFirst: true}, {Project: "p", Type: "b", PinnedFirst: true}, {Type: "x", PinnedFirst: true},
 	} {
-		scan := func(window int, during func()) string {
+		scan := func(window, at int, during func()) string {
 			defer storage.SetScanWindow(window)()
 			var got []string
 			now, end, err := store.Scan(ctx, opts, time.Time{}, func(ev event.Event) bool {
-				if len(got) == 0 && during != nil {
+				if len(got) == at && during != nil {
 					during()
 				}
 				got = append(got, ev.UUID)
@@ -163,7 +178,7 @@ func TestScan_Windows(t *testing.T) {
 			}
 			return strings.Join(got, " ")
 		}
-		want := scan(1000, nil)
+		want := scan(1000, 0, nil)
 		listed, err := store.FindAll(ctx, opts)
 		if err != nil || len(listed) != len(strings.Fields(want)) {
 			t.Fatalf("%+v: %d listed, %q scanned, %v", opts, len(listed), want, err)
@@ -174,17 +189,44 @@ func TestScan_Windows(t *testing.T) {
 			}
 		}
 		for _, window := range []int{1, 2, 3, 7} {
-			if got := scan(window, nil); got != want {
+			if got := scan(window, 0, nil); got != want {
 				t.Errorf("%+v by %d: %q, want %q", opts, window, got, want)
 			}
 		}
 		if want != "" {
-			if got := scan(2, func() { add("new", "a", 1003, false) }); got != want {
+			if got := scan(2, 0, func() { add("new", "a", 1003, false) }); got != want {
 				t.Errorf("%+v: %q with an event stored meanwhile, want %q", opts, got, want)
 			}
 			if err := store.Delete(ctx, "new"); err != nil {
 				t.Fatal(err)
 			}
+			// A pin set or taken off meanwhile neither hides an event nor repeats it.
+			for i := range 23 {
+				uuid := fmt.Sprint(i)
+				toggle, back := store.Pin, store.Unpin
+				if i%5 == 0 {
+					toggle, back = back, toggle
+				}
+				for _, at := range []int{0, 3, 6} {
+					got := scan(2, at, func() {
+						if err := toggle(ctx, uuid); err != nil {
+							t.Fatal(err)
+						}
+					})
+					if sorted(got) != sorted(want) {
+						t.Errorf("%+v: %q with the pin of %s changed after %d, want the events of %q", opts, got, uuid, at, want)
+					}
+					if err := back(ctx, uuid); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 		}
 	}
+}
+
+func sorted(uuids string) string {
+	list := strings.Fields(uuids)
+	slices.Sort(list)
+	return strings.Join(list, " ")
 }

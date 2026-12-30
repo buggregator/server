@@ -392,6 +392,14 @@ func TestTestingAPI_BadParameters(t *testing.T) {
 			t.Errorf("%s %v: %d %v, want 400", tt.path, tt.query, code, body)
 		}
 	}
+	// Read as absent, a parameter that cannot be decoded would widen the wait.
+	for _, path := range []string{"/api/events/wait?type=*&project=%zz", "/api/events/wait?type=*&q=a;b", "/api/sms/messages/wait?to=%zz", "/api/assert/no-errors?include=%zz"} {
+		w := httptest.NewRecorder()
+		a.mux.ServeHTTP(w, httptest.NewRequest("GET", path+"&timeout=1ms", nil))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cannot be read") {
+			t.Errorf("%s: %d %s, want 400", path, w.Code, w.Body)
+		}
+	}
 	// A module that is off stores nothing: "no errors" would be a lie.
 	if code, body := newTestingAPI(t, sms.New()).get("/api/assert/no-errors"); code != http.StatusBadRequest {
 		t.Errorf("sentry module off: %d %v, want 400", code, body)

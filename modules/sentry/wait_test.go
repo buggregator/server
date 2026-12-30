@@ -184,7 +184,7 @@ func TestLogsWait_CursorBeforeFirstLook(t *testing.T) {
 func TestWait_BadParams(t *testing.T) {
 	e := newChangesEnv(t)
 	both := []string{"page=2", "limit=5", "since=", "since=soon", "since=2099-01-01T00:00:00.000000Z~other.1.1.1", "count=0", "count=101", "timeout=soon", "service=a&service=b",
-		"window=24hours", "window=0", "to=soon", "from=0", "window=1h&from=1000", "source=x", "nope=1"}
+		"window=24hours", "window=0", "to=soon", "from=0", "window=1h&from=1000", "source=x", "nope=1", "environment=%zz", "level=%zz", "service=a;b"}
 	for what, more := range map[string][]string{
 		"traces": {"sort=duration", "order=oldest", "ids=a", "has_errors=yes", "min_duration=x", "project=a&project=b"},
 		"logs":   {"level=,", "source=,", "search=%22%22", "level=bad", "order=up", "level=error&level=info", "project="},

@@ -49,7 +49,7 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 	})
 
 	protect("GET /api/events/wait", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
+		q := r.URL.Query() // Serve refuses one that cannot be read
 		conditions, err := eventmatch.Parse(q, previews)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
@@ -97,7 +97,11 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 // Every bad parameter is 400: a typo must not read as "no errors".
 func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
+		q, err := waitapi.Query(r)
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if err := waitapi.CheckParams(q, "since", "until", "project", "include", "fail_status"); err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
