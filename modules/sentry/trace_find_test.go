@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/modules/monolog"
@@ -104,6 +105,7 @@ func TestTracesFind(t *testing.T) {
 		"has_root=true":                          "ac",
 		"has_root=false":                         "b",
 		"from=1h":                                "abc",
+		"from=1w&to=0.5h":                        "",
 		"to=2026-01-01":                          "",
 		"to=2026":                                "",
 		"search=declined+card":                   "b",
@@ -129,6 +131,7 @@ func TestTracesFind(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"levle=1", "name=", "name=a&name=b", "source=x", "has_errors=yes", "has_root=", "min_duration_ms=-1", "min_duration_ms=NaN", "min_spans=0", "min_spans=1.5",
+		"has_errors=true&service=%zz", "from=1h&to=2h", "from=0w", "from=5201w",
 		"from=soon", "from=1&from=2", "regex=true", "search=%22%22", "search=(&regex=true", "limit=0", "limit=101", "order=up", "since=", "since=soon", "offset=1", "window=1h",
 		"spans=x", "spans=[]", "spans={}", "spans=[1]", `spans={"opp":"x"}`, `spans={"op":""}`, `spans={"op":[]}`, `spans={"op":true}`, `spans={"is_error":"x"}`,
 		`spans={"source":"x"}`, `spans={"attributes":{}}`, `spans={"attributes":{"a":null}}`, "name=%ff",
@@ -138,6 +141,31 @@ func TestTracesFind(t *testing.T) {
 		}
 		if code, _, raw := e.get("/api/traces/find?" + bad); code != 400 {
 			t.Errorf("%s: %d %s", bad, code, raw)
+		}
+	}
+}
+
+// from and to take the forms of Trap's filter: an ISO 8601 time is the whole
+// span of its last unit.
+func TestChangeTime(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		v    string
+		end  bool
+		want string
+	}{
+		{"1w", false, "2026-12-24T12:00:00Z"},
+		{"2026-12-31T10:00", true, "2026-12-31T10:00:59.999999Z"},
+		{"2026-12-31T10:00Z", false, "2026-12-31T10:00:00Z"},
+		{"2026-12-31T10:00:05", true, "2026-12-31T10:00:05.999999Z"},
+		{"2026-12-31T10:00:05.737Z", true, "2026-12-31T10:00:05.737999Z"},
+		{"2026-12-31T10:00:05.737123Z", true, "2026-12-31T10:00:05.737123Z"},
+		{"2026-12-31T10:00:05+02:00", false, "2026-12-31T08:00:05Z"},
+		{"2026-12-31", true, "2026-12-31T23:59:59.999999Z"},
+	} {
+		at, ok := changeTime(tt.v, now, tt.end)
+		if got := time.UnixMicro(at).UTC().Format(time.RFC3339Nano); !ok || got != tt.want {
+			t.Errorf("%s (end %v): %s %v, want %s", tt.v, tt.end, got, ok, tt.want)
 		}
 	}
 }
@@ -271,7 +299,20 @@ func TestTraceRead(t *testing.T) {
 		!strings.Contains(text, "\n  - db.sql.query: SELECT 1 [+99.90 ms, 500.00 ms] ERROR internal_error service:shop id:q1\n      db.system=mysql\n") {
 		t.Errorf("text: %d %s", code, text)
 	}
-	if _, _, text := e.get("/api/traces/n/text"); !strings.Contains(text, "- n_plus_one: 6 spans, 3000.00 ms in total, first id:n0\n  SELECT * FROM t WHERE id = ?\n") {
+	if _, _, text := e.get("/api/traces/n/text"); !strings.Contains(text, "- n_plus_one: 6 spans, 3000.00 ms in total, in transaction \"POST /checkout\", first id:n0\n  SELECT * FROM t WHERE id = ?\n") {
+		t.Errorf("findings: %s", text)
+	}
+	// Spans that came with their transaction and tell their place in the code.
+	raw := `{"event_id":"tm","transaction":"GET /list","start_timestamp":1000,"timestamp":1009,"contexts":{"trace":{"trace_id":"m","span_id":"1"}},"spans":[`
+	for i := range 6 {
+		raw += fmt.Sprintf(`{"span_id":"m%d","parent_span_id":"1","op":"db.sql.query","description":"SELECT * FROM t WHERE id = %d","start_timestamp":%v,"timestamp":%v,"data":{"code.filepath":"/app/x.php","code.lineno":9}},`, i, i, 1001+i, 1001.5+float64(i))
+	}
+	raw = strings.TrimSuffix(raw, ",") + "]}"
+	var txn2 Transaction
+	e.must(json.Unmarshal([]byte(raw), &txn2))
+	_, err := storeTransaction(e.m.db, &txn2, json.RawMessage(raw), "")
+	e.must(err)
+	if _, _, text := e.get("/api/traces/m/text"); !strings.Contains(text, "- n_plus_one: 6 spans, 3000.00 ms in total, in transaction \"GET /list\", from /app/x.php:9, first id:m0\n") {
 		t.Errorf("findings: %s", text)
 	}
 	if _, _, text := e.get("/api/traces/a/text?max_length=100"); !strings.Contains(text, "[Truncated: 100 of ") {

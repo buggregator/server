@@ -4998,8 +4998,9 @@ paths:
       - name: from
         in: query
         description: >-
-          Last changed at this time or later: unix seconds, ISO 8601 (UTC without an offset; a date alone is the start of
-          its day, in `to` the end), or a duration back from now, as `5m`.
+          Last changed at this time or later: unix seconds, ISO 8601 (UTC without an offset; it stands for the whole span
+          of its last unit, so `to` a date or a minute takes all of it in), or a duration back from now, as `5m` or `1w`.
+          Later than `to` is 400.
         schema:
           type: string
       - name: to
@@ -5128,8 +5129,9 @@ paths:
       - name: from
         in: query
         description: >-
-          Last changed at this time or later: unix seconds, ISO 8601 (UTC without an offset; a date alone is the start of
-          its day, in `to` the end), or a duration back from now, as `5m`.
+          Last changed at this time or later: unix seconds, ISO 8601 (UTC without an offset; it stands for the whole span
+          of its last unit, so `to` a date or a minute takes all of it in), or a duration back from now, as `5m` or `1w`.
+          Later than `to` is 400.
         schema:
           type: string
       - name: to
