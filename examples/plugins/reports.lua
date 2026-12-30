@@ -1,5 +1,5 @@
--- Reports of tests and linters, one card a run.
--- Formats: JUnit XML, TeamCity (tests), Checkstyle XML, SARIF (linters).
+-- Reports of tests, linters and security scanners, one card a run.
+-- Formats: JUnit XML, TeamCity (tests), Checkstyle XML, SARIF (linters, Semgrep, Trivy).
 -- Over HTTP, the last part of the path is a name of yours:
 --   curl --data-binary @junit.xml http://127.0.0.1:8000/reports/shop
 --   vendor/bin/phpstan analyse src --no-progress --error-format=checkstyle | curl --data-binary @- http://127.0.0.1:8000/reports/shop
@@ -35,9 +35,58 @@ local function runName(suite)
   if #suite.suites == 1 and not suite.tests then return runName(suite.suites[1]) end
 end
 
+-- What a Go test printed itself, without the lines about how it ran.
+local function ownLines(details)
+  local own = {}
+  for line in string.gmatch(details or "", "[^\n]+") do
+    if line ~= "Failed" and not find(line, "^%s*[=-][=-][=-] ") and find(line, "%S") then own[#own + 1] = line end
+  end
+  return #own > 0 and table.concat(own, "\n") or nil
+end
+
+-- Go reports a test with subtests beside them, and one failed subtest fails it
+-- too. The top test only holds others: it is not counted, and what it printed
+-- goes to its first failed subtest; it stays when it failed with none.
+-- Of a/b beside a nobody can tell whether a holds b or both are names with a
+-- slash, so a in the middle is left out only when it failed without a word.
+-- tops: the names of tests with subtests. inside: the failed subtests, each { test, its top }.
+local function withoutGoParents(tests, tops, inside)
+  local failedInside = {}
+  for _, entry in ipairs(inside) do
+    local t, top = entry[1], entry[2]
+    failedInside[top] = failedInside[top] or t
+    local name = not find(t.name, "//", #top, true) and t.name -- "//": names that are paths, like "/users/1"
+    while name do
+      name = match(name, "^(.*)/[^/]*$")
+      if not name or #name <= #top then break end
+      failedInside[name] = failedInside[name] or t
+    end
+  end
+  local out = {}
+  if #inside == 0 then
+    for _, t in ipairs(tests) do
+      if t.result ~= "passed" or not tops[t.name] then out[#out + 1] = t end
+    end
+    return out
+  end
+  for _, t in ipairs(tests) do
+    local top, child = tops[t.name], failedInside[t.name]
+    local bad = t.result == "failed" or t.result == "error"
+    if top and bad and child then
+      local own = ownLines(t.details)
+      if own then child.details = (child.details or "") .. "\n\n" .. t.name .. ":\n" .. own end
+    elseif not (top and t.result == "passed" or bad and child and not ownLines(t.details)) then
+      out[#out + 1] = t
+    end
+  end
+  return out
+end
+
 -- run.tests: { name, where, time, result = "passed" | "failed" | "error" | "skipped", details }
 local function junit(root)
   local run = { tests = {} }
+  local tops, inside = nil, {} -- of Go
+  local top, lastClass, lastSlash, lastTop
   local function suite(e)
     local this = { name = e.attributes.name, time = tonumber(e.attributes.time), suites = {} }
     for _, child in ipairs(e.children) do
@@ -62,6 +111,19 @@ local function junit(root)
           end
         end
         run.tests[#run.tests + 1], this.tests = test, true
+        local slash = c.name and find(c.name, "/", 2, true)
+        if slash then
+          -- Subtests of one test mostly stand together: its name is cut out once.
+          if class ~= lastClass or slash ~= lastSlash or find(c.name, lastTop, 1, true) ~= 1 then
+            lastClass, lastSlash, lastTop = class, slash, sub(c.name, 1, slash)
+            top = (find(lastTop, "^Test") or find(lastTop, "^Fuzz")) and sub(test.name, 1, #test.name - #c.name + slash - 1)
+            if top then
+              tops = tops or {}
+              tops[top] = true
+            end
+          end
+          if top and #child.children > 0 and (test.result == "failed" or test.result == "error") then inside[#inside + 1] = { test, top } end
+        end
       end
     end
     if not this.time and not this.tests and #this.suites > 0 then
@@ -70,8 +132,9 @@ local function junit(root)
     end
     return this
   end
-  local top = suite(root)
-  run.name, run.time = runName(top), top.time
+  local all = suite(root)
+  run.name, run.time = runName(all), all.time
+  if tops then run.tests = withoutGoParents(run.tests, tops, inside) end
   return run
 end
 
@@ -195,16 +258,52 @@ local function checkstyle(root)
   return report
 end
 
+-- A rule of a security scanner has a severity of its own or the tag "security".
+local scanners = { "semgrep", "trivy", "grype", "snyk", "gitleaks", "checkov", "codeql", "osv%-scanner", "gosec", "bandit" }
+
+local function isScanner(driver, rules)
+  for _, name in ipairs(scanners) do
+    if find(string.lower(driver.name or ""), name) then return true end
+  end
+  for _, rule in ipairs(rules) do
+    local p = rule.properties or {}
+    if p["security-severity"] then return true end
+    for _, tag in ipairs(type(p.tags) == "table" and p.tags or {}) do
+      if tag == "security" then return true end
+    end
+  end
+  return false
+end
+
 local function sarif(data)
-  local report = { problems = {} }
+  local report = { problems = {}, suppressed = 0 }
   for _, run in ipairs(data.runs) do
-    report.tool = report.tool or run.tool and run.tool.driver and run.tool.driver.name
+    local tool = run.tool or {}
+    local driver, rules, byId = tool.driver or {}, {}, {}
+    for _, part in ipairs({ driver, table.unpack(tool.extensions or {}) }) do
+      for _, rule in ipairs(part.rules or {}) do
+        rules[#rules + 1] = rule
+        if rule.id then byId[rule.id] = rule end
+      end
+    end
+    report.tool = report.tool or driver.name
+    report.scanner = report.scanner or isScanner(driver, rules)
     for _, r in ipairs(run.results or {}) do
       local place = r.locations and r.locations[1] and r.locations[1].physicalLocation or {}
-      report.problems[#report.problems + 1] = {
-        file = place.artifactLocation and place.artifactLocation.uri or "", line = place.region and place.region.startLine or "",
-        level = r.level or "warning", message = r.message and r.message.text or "", rule = r.ruleId or "",
-      }
+      local id = r.ruleId or r.rule and r.rule.id
+      local rule = byId[id or ""] or r.ruleIndex and driver.rules and driver.rules[r.ruleIndex + 1] or {}
+      local hidden = r.suppressions and r.suppressions[1]
+      if hidden and hidden.status ~= "rejected" and hidden.status ~= "underReview" then
+        report.suppressed = report.suppressed + 1
+      elseif r.kind ~= "pass" and r.kind ~= "notApplicable" then
+        report.problems[#report.problems + 1] = {
+          file = place.artifactLocation and place.artifactLocation.uri or "", line = place.region and place.region.startLine or "",
+          level = r.level or rule.defaultConfiguration and rule.defaultConfiguration.level or "warning",
+          message = r.message and r.message.text or "", rule = id or rule.id or "", help = rule.helpUri,
+          about = rule.shortDescription and rule.shortDescription.text,
+          score = tonumber(rule.properties and rule.properties["security-severity"]),
+        }
+      end
     end
   end
   return report
@@ -248,11 +347,78 @@ local function lintCard(report)
   }
 end
 
+---------------------------------------------------------------- security scanners
+
+local fromLevel = { error = 7, warning = 4, note = 1, none = 0 }
+local severities = { { "critical", 9, "red" }, { "high", 7, "red" }, { "medium", 4, "yellow" }, { "low", -1, "blue" } } -- the borders of CVSS
+
+local function securityCard(report)
+  -- What the rule is about and its link, unless they say nothing new.
+  local function about(p)
+    if p.about and not find(p.about, p.rule, 1, true) and not find(p.message, p.about, 1, true) then return p.about end
+  end
+  local found, bySeverity, files, fileCount = report.problems, {}, {}, 0
+  for _, p in ipairs(found) do
+    p.score = p.score or fromLevel[p.level] or 4
+    for _, s in ipairs(severities) do
+      if p.score >= s[2] then
+        p.severity = s[1]
+        break
+      end
+    end
+    bySeverity[p.severity] = (bySeverity[p.severity] or 0) + 1
+    if not files[p.file] then files[p.file], fileCount = true, fileCount + 1 end
+    p.place = p.file .. (p.line ~= "" and ":" .. p.line or "")
+  end
+  table.sort(found, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    if a.rule ~= b.rule then return a.rule < b.rule end
+    return a.place < b.place
+  end)
+
+  local labels, blocks = {}, {}
+  for _, s in ipairs(severities) do
+    if bySeverity[s[1]] then labels[#labels + 1] = { text = bySeverity[s[1]] .. " " .. s[1], color = s[3] } end
+  end
+  if #found == 0 then labels[1] = { text = "clean", color = "green" } end
+  labels[#labels + 1] = "security"
+  if report.suppressed > 0 then labels[#labels + 1] = report.suppressed .. " suppressed" end
+
+  -- The ten worst in full, the others in a table.
+  for i = 1, math.min(#found, 10) do
+    local p = found[i]
+    blocks[i] = {
+      type = "text", title = cut(p.severity .. " · " .. p.rule .. (p.place ~= "" and " · " .. p.place or ""), 300),
+      text = (about(p) and cut(about(p), 500) .. "\n" or "") .. cut(p.message, 3000)
+        .. (p.help and not find(p.message, p.help, 1, true) and "\n" .. cut(p.help, 500) or ""),
+    }
+  end
+  if #found > 10 then
+    local rows = {}
+    for i = 11, math.min(#found, 410) do
+      local p = found[i]
+      rows[#rows + 1] = { p.severity, cut(p.rule, 200), cut(p.place, 300), cut(about(p) or match(p.message, "^[^\n]*"), 200) }
+    end
+    blocks[#blocks + 1] = {
+      type = "table", title = "More: " .. #rows .. " of " .. #found - 10,
+      columns = { "Severity", "Rule", "Place", "Message" }, rows = rows,
+    }
+  end
+  return {
+    title = cut((report.tool or "Scanner") .. ": " .. (#found == 0 and "no problems"
+      or count(#found, "problem", "problems") .. " in " .. count(fileCount, "file", "files")), 250),
+    labels = labels, blocks = blocks,
+  }
+end
+
 -- data: decoded XML or JSON.
 local function report(data)
   if data.name == "testsuites" or data.name == "testsuite" then return testCard(junit(data)) end
   if data.name == "checkstyle" then return lintCard(checkstyle(data)) end
-  if data.runs then return lintCard(sarif(data)) end
+  if data.runs then
+    local found = sarif(data)
+    return found.scanner and securityCard(found) or lintCard(found)
+  end
   error("not a report this plugin knows" .. (data.name and ": <" .. tostring(data.name) .. ">" or ""))
 end
 

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="8" failures="4" errors="0" time="0.003878">
+	<testsuite tests="8" failures="4" time="0.004000" name="example.com/shop" timestamp="2026-12-30T15:17:55Z">
+		<properties>
+			<property name="go.version" value="go1.26.12 linux/amd64"></property>
+		</properties>
+		<testcase classname="example.com/shop" name="TestCart/discount/percent" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestCart/discount/percent&#xA;    cart_test.go:9: total = 910, want 900&#xA;--- FAIL: TestCart/discount/percent (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shop" name="TestCart/discount" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestCart/discount&#xA;--- FAIL: TestCart/discount (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shop" name="TestCart" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestCart&#xA;    cart_test.go:6: prices of the spring sale&#xA;--- FAIL: TestCart (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shop" name="TestOrder" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestOrder&#xA;    cart_test.go:16: the order was not closed&#xA;--- FAIL: TestOrder (0.00s)&#xA;=== RUN   TestOrder/paid&#xA;--- PASS: TestOrder/paid (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shop" name="TestCart/total" time="0.000000"></testcase>
+		<testcase classname="example.com/shop" name="TestCart/discount/fixed" time="0.000000"></testcase>
+		<testcase classname="example.com/shop" name="TestOrder/paid" time="0.000000"></testcase>
+		<testcase classname="example.com/shop" name="TestRefund" time="0.000000"></testcase>
+	</testsuite>
+</testsuites>

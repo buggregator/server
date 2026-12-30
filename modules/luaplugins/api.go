@@ -162,7 +162,7 @@ func storedRequest(ev *event.Event) (*request, error) {
 	body := []byte(p.Request.Body)
 	format := bodyFormat(body)
 	if format == "" {
-		return nil, refuse(http.StatusUnprocessableEntity, "the event's body is not a JSON object or list of at most %d MB, nor XML of at most %d MB", maxBody>>20, maxXML>>20)
+		return nil, refuse(http.StatusUnprocessableEntity, "the event's body is not a JSON object or list, nor XML, of at most %d MB", maxReport>>20)
 	}
 	path, _, _ := strings.Cut(p.Request.URI, "?")
 	req := &request{Method: p.Request.Method, Path: path, Project: ev.Project,

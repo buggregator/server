@@ -224,12 +224,18 @@ const (
 )
 
 // reads reports whether HTTP requests with such a body are offered to the
-// plugin. XML only when it asks for it.
-func (i *info) reads(format string) bool {
+// plugin. XML and JSON over maxBody only when it asks for them.
+func (i *info) reads(format string, size int) bool {
+	if i.Takes != nil && i.Takes.Format == formatAny {
+		return true
+	}
+	if format == formatJSON && size > maxBody {
+		return false
+	}
 	if i.Takes == nil {
 		return i.HasMatch && format == formatJSON
 	}
-	return i.Takes.Format == formatAny || cmp.Or(i.Takes.Format, formatJSON) == format
+	return cmp.Or(i.Takes.Format, formatJSON) == format
 }
 
 // miss names the first thing that does not hold, "" when all do. body gives

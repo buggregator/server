@@ -24,8 +24,8 @@ const Type = "plugin"
 
 // Of a larger body no plugin hears, it stays an HTTP dump.
 const (
-	maxBody = 1 << 20 // JSON
-	maxXML  = 4 << 20 // a report of many tests
+	maxBody   = 1 << 20 // JSON
+	maxReport = 4 << 20 // XML, and JSON for takes.format "any": a report of many tests, SARIF with its rules
 )
 
 const defaultProject = "default"
@@ -117,7 +117,7 @@ func (h *handler) Priority() int { return 9998 }
 
 // Match leaves alone what a client sent to a named type, http-dump included.
 func (h *handler) Match(r *http.Request) bool {
-	return r.Header.Get("X-Buggregator-Detected-Type") == "" && r.ContentLength <= maxXML
+	return r.Header.Get("X-Buggregator-Detected-Type") == "" && r.ContentLength <= maxReport
 }
 
 type payload struct {
@@ -143,7 +143,7 @@ type requestInfo struct {
 // Handle returns nil when no plugin takes the request, with the body put
 // back for the HTTP dump.
 func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxXML+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxReport+1))
 	rest := r.Body
 	r.Body = struct {
 		io.Reader
@@ -167,7 +167,7 @@ func (h *handler) Handle(r *http.Request) (*event.Incoming, error) {
 	entries, _ := h.m.folder.current()
 	decoded := sync.OnceValue(func() any { return req.decoded() })
 	for _, e := range entries {
-		if e.off || e.err != "" || !e.reads(format) || e.Takes.miss(req.Method, req.Path, req.Headers, decoded) != "" {
+		if e.off || e.err != "" || !e.reads(format, len(body)) || e.Takes.miss(req.Method, req.Path, req.Headers, decoded) != "" {
 			continue
 		}
 		res := e.call(&req)
@@ -223,14 +223,17 @@ func decodeBody(b []byte) any {
 	return v
 }
 
-// bodyFormat says how plugins read a body; "" is not at all. XML is known by
-// its first letter only: a broken one is the plugin's, with the reason.
+// bodyFormat says how plugins read a body, of those that may have its size
+// (info.reads); "" is not at all. XML is known by its first letter only: a
+// broken one is the plugin's, with the reason.
 func bodyFormat(b []byte) string {
 	t := bytes.TrimLeft(bytes.TrimPrefix(b, bom), " \t\r\n")
 	switch {
-	case len(b) <= maxXML && len(t) > 0 && t[0] == '<':
+	case len(b) > maxReport:
+		return ""
+	case len(t) > 0 && t[0] == '<':
 		return formatXML
-	case len(b) <= maxBody && isJSONDocument(b):
+	case isJSONDocument(b):
 		return formatJSON
 	}
 	return ""

@@ -1,0 +1,48 @@
+{
+  "object_kind": "pipeline",
+  "object_attributes": {
+    "id": 31,
+    "iid": 3,
+    "ref": "main",
+    "status": "failed",
+    "detailed_status": "failed",
+    "duration": 192,
+    "url": "https://gitlab.example.com/shop/api/-/pipelines/31"
+  },
+  "user": {
+    "name": "Anna",
+    "username": "anna"
+  },
+  "project": {
+    "name": "api",
+    "path_with_namespace": "shop/api",
+    "web_url": "https://gitlab.example.com/shop/api"
+  },
+  "commit": {
+    "message": "Round refunds once"
+  },
+  "builds": [
+    {
+      "id": 380,
+      "stage": "build",
+      "name": "image",
+      "status": "success",
+      "duration": 48.2
+    },
+    {
+      "id": 381,
+      "stage": "test",
+      "name": "phpunit",
+      "status": "failed",
+      "duration": 131.7,
+      "failure_reason": "script_failure"
+    },
+    {
+      "id": 382,
+      "stage": "deploy",
+      "name": "staging",
+      "status": "skipped",
+      "duration": null
+    }
+  ]
+}

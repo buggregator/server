@@ -1,0 +1,18 @@
+{
+  "agent": "claude",
+  "task": "Fix the rounding of refunds",
+  "result": "Refunds are rounded once, at the end. The cause was a second round() in the tax step.",
+  "files": [
+    {
+      "path": "src/Refund.php",
+      "why": "one rounding instead of two"
+    }
+  ],
+  "checks": [
+    {
+      "command": "vendor/bin/phpunit --filter Refund",
+      "ok": true
+    }
+  ],
+  "question": "Old refunds are off by a cent. Correct them too?"
+}
