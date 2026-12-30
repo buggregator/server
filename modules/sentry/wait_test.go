@@ -186,3 +186,50 @@ func TestWait_BadParams(t *testing.T) {
 		}
 	}
 }
+
+func TestLogs_Match(t *testing.T) {
+	e := newChangesEnv(t)
+	since := e.cursor()
+	e.log("info", "order 7 paid", 1000, "")
+	e.log("info", "order x paid", 2000, "")
+	e.event("m1", "monolog", `{"level_name":"INFO","message":"refund","context":{"note":"for order 9","id":77},"extra":[]}`)
+
+	list := func(query string) waitAnswer {
+		w := httptest.NewRecorder()
+		handleLogStream(e.m.db)(w, httptest.NewRequest(http.MethodGet, "/api/logs?"+query, nil))
+		a := waitAnswer{code: w.Code}
+		e.must(json.Unmarshal(w.Body.Bytes(), &a.body))
+		return a
+	}
+	pattern := "match=" + url.QueryEscape(`ORDER \d`)
+	for query, want := range map[string]string{
+		pattern:                     "refundorder 7 paid", // by the time of the lines, both at 1000
+		pattern + "&limit=1":        "refund",
+		pattern + "&limit=1&page=2": "order 7 paid",
+		pattern + "&order=oldest&since=" + url.QueryEscape(since): "order 7 paidrefund",
+		"match=%5E77%24": "refund", // a number of the context
+	} {
+		a := list(query)
+		total := 2.0
+		if query == "match=%5E77%24" {
+			total = 1
+		}
+		if a.code != 200 || a.ids() != want || a.body["meta"].(map[string]any)["total"] != total {
+			t.Errorf("%s: %d %q %v, want %q", query, a.code, a.ids(), a.body["meta"], want)
+		}
+	}
+	if a := e.wait("logs", pattern+"&count=2&order=oldest"); a.code != 200 || a.ids() != "order 7 paidrefund" {
+		t.Errorf("wait, oldest: %d %v", a.code, a.body)
+	}
+	if a := e.wait("logs", pattern+"&count=2"); a.code != 200 || len(a.body["data"].([]any)) != 2 {
+		t.Errorf("wait: %d %v", a.code, a.body)
+	}
+	for _, bad := range []string{"match=", "match=(", "match=a&match=b", "match=a&search=b"} {
+		if a := list(bad); a.code != 400 {
+			t.Errorf("list %s: %d", bad, a.code)
+		}
+		if a := e.wait("logs", bad+"&timeout=1ms"); a.code != 400 {
+			t.Errorf("wait %s: %d", bad, a.code)
+		}
+	}
+}

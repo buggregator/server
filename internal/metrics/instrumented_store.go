@@ -76,6 +76,10 @@ func (s *InstrumentedStore) Walk(ctx context.Context, opts event.FindOptions, st
 	return s.inner.Walk(ctx, opts, stopAt, visit)
 }
 
+func (s *InstrumentedStore) Scan(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit func(event.Event) bool) (event.Cursor, bool, error) {
+	return s.inner.Scan(ctx, opts, stopAt, visit)
+}
+
 func (s *InstrumentedStore) Cursor(ctx context.Context) (event.Cursor, error) {
 	return s.inner.Cursor(ctx)
 }

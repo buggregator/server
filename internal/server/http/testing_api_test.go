@@ -174,10 +174,10 @@ type storeDuringRead struct {
 	store func()
 }
 
-func (s *storeDuringRead) List(ctx context.Context, opts event.FindOptions) (event.Page, error) {
-	page, err := s.baseStore.List(ctx, opts)
+func (s *storeDuringRead) Scan(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit func(event.Event) bool) (event.Cursor, bool, error) {
+	now, end, err := s.baseStore.Scan(ctx, opts, stopAt, visit)
 	s.once.Do(s.store)
-	return page, err
+	return now, end, err
 }
 
 func TestEventsWait_EventStoredDuringRead(t *testing.T) {

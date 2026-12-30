@@ -1,17 +1,20 @@
 package http
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/eventmatch"
 	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
@@ -52,12 +55,12 @@ type ListLimits struct {
 func parseListOptions(r *http.Request, lim ListLimits) event.FindOptions {
 	q := r.URL.Query()
 	opts := event.FindOptions{
-		Type:        q.Get("type"),
-		Project:     q.Get("project"),
 		Limit:       lim.DefaultLimit,
 		PinnedFirst: true,
 	}
 
+	opts.Type, opts.Types = oneOrMore(q["type"])
+	opts.Project, opts.Projects = oneOrMore(q["project"])
 	if v := q.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			opts.Limit = n
@@ -102,6 +105,16 @@ func parseListOptions(r *http.Request, lim ListLimits) event.FindOptions {
 	opts.Search = strings.TrimSpace(strings.ReplaceAll(q.Get("q"), "\x00", ""))
 
 	return opts
+}
+
+// oneOrMore splits the values of a repeated parameter for FindOptions: one
+// value, or the several of which any will do. Empty ones are none.
+func oneOrMore(values []string) (one string, more []string) {
+	values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "" })
+	if len(values) == 1 {
+		return values[0], nil
+	}
+	return "", values
 }
 
 // parseTimeParam reads a window bound: unix seconds (fraction allowed) or
@@ -155,22 +168,50 @@ func listMeta(opts event.FindOptions, returned int) map[string]any {
 	return meta
 }
 
-// listChanges is the page of ?order=oldest: up to opts.Limit events after
-// opts.Since in the order of their changes, and the cursor to go on from.
-func listChanges(ctx context.Context, store event.Store, opts event.FindOptions) (event.Page, error) {
-	var page event.Page
-	at, end, err := store.Walk(ctx, opts, time.Time{}, func(_ string, ev *event.Event) bool {
-		if ev == nil {
+// listEvents is the page of GET /api/events. With conditions, which no index
+// knows, it checks the events one by one for at most eventmatch.ListTime;
+// incomplete tells that some were left unchecked. Oldest first it is the events
+// after opts.Since in the order of their changes, and the cursor goes on after
+// the last one checked.
+func listEvents(ctx context.Context, store event.Store, opts event.FindOptions, conditions *eventmatch.Conditions, oldest bool) (page event.Page, incomplete bool, err error) {
+	if conditions == nil && !oldest {
+		page, err = store.List(ctx, opts)
+		return page, false, err
+	}
+	var match event.MatchFunc
+	var stopAt time.Time
+	limit, skip := opts.Limit, opts.Offset
+	if conditions != nil {
+		conditions.Narrow(&opts)
+		match, stopAt = conditions.Match, time.Now().Add(eventmatch.ListTime)
+	}
+	fits, failed := matcher(match)
+	full := false
+	add := func(ev *event.Event) bool {
+		if !fits(ev) {
+			return *failed == nil
+		}
+		if skip > 0 {
+			skip--
 			return true
 		}
-		if opts.Limit > 0 && len(page.Events) == opts.Limit {
+		if limit > 0 && len(page.Events) == limit {
+			full = true
 			return false
 		}
 		page.Events = append(page.Events, *ev)
 		return true
-	})
-	page.Cursor, page.HasMore = at, !end
-	return page, err
+	}
+	var end bool
+	if oldest {
+		skip = 0
+		page.Cursor, end, err = store.Walk(ctx, opts, stopAt, func(_ string, ev *event.Event) bool { return add(ev) })
+	} else {
+		opts.Limit, opts.Offset = 0, 0
+		page.Cursor, end, err = store.Scan(ctx, opts, stopAt, func(ev event.Event) bool { return add(&ev) })
+	}
+	page.HasMore = !end
+	return page, !end && !full, cmp.Or(*failed, err)
 }
 
 // RegisterAPI registers core API routes on the given mux.
@@ -215,7 +256,11 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 	// List events.
 	protect("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		opts := parseListOptions(r, listLimits)
-		var err error
+		conditions, err := eventmatch.Parse(r.URL.Query(), previews)
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if opts.Since, err = event.SinceParam(r.URL.Query()); err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
@@ -225,21 +270,21 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		var page event.Page
-		if oldest {
-			page, err = listChanges(r.Context(), store, opts)
-		} else {
-			page, err = store.List(r.Context(), opts)
+		page, incomplete, err := listEvents(r.Context(), store, opts, conditions, oldest)
+		var limit *eventmatch.LimitError
+		if errors.As(err, &limit) {
+			writeError(w, limit.Error(), http.StatusBadRequest)
+			return
 		}
 		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		events := page.Events
-		if events == nil {
-			events = []event.Event{}
-		}
+		events := es.Describe(page.Events)
 		meta := listMeta(opts, len(events))
+		if incomplete && !oldest {
+			meta["incomplete"] = true
+		}
 		meta["cursor"] = page.Cursor.String()
 		meta["has_more"] = page.HasMore
 		writeJSON(w, map[string]any{"data": events, "meta": meta})
@@ -278,7 +323,7 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			writeError(w, "event not found", http.StatusNotFound)
 			return
 		}
-		writeJSON(w, ev)
+		writeJSON(w, previews.Described(*ev))
 	})
 
 	// Delete single event.

@@ -48,6 +48,9 @@ func (s *spyStore) List(_ context.Context, _ event.FindOptions) (event.Page, err
 func (s *spyStore) Walk(_ context.Context, _ event.FindOptions, _ time.Time, _ event.VisitFunc) (event.Cursor, bool, error) {
 	return event.Cursor{}, true, nil
 }
+func (s *spyStore) Scan(_ context.Context, _ event.FindOptions, _ time.Time, _ func(event.Event) bool) (event.Cursor, bool, error) {
+	return event.Cursor{}, true, nil
+}
 func (s *spyStore) Cursor(_ context.Context) (event.Cursor, error) { return event.Cursor{}, nil }
 func (s *spyStore) Delete(_ context.Context, _ string) error       { return nil }
 func (s *spyStore) DeleteAll(_ context.Context, _ event.DeleteOptions) ([]string, error) {

@@ -10,12 +10,16 @@ import (
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/eventmatch"
 	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
 // maxViolations caps the violations listed by /api/assert/no-errors;
 // error_count counts them all.
 const maxViolations = 100
+
+// failurePage is how many events the check of them reads at once.
+const failurePage = 100
 
 // failureSources are the values of ?include= and the event type each one
 // checks; what a failure is, the type's module says (event.FailureDetector).
@@ -48,25 +52,42 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 
 	protect("GET /api/events/wait", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if err := checkWaitParams(q); err != nil {
+		conditions, err := eventmatch.Parse(q, previews)
+		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		opts := event.FindOptions{Project: q.Get("project"), Filters: parseFacetFilters(q),
+		if err := checkWaitParams(eventmatch.Without(q)); err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		opts := event.FindOptions{Filters: parseFacetFilters(q),
 			From: parseTimeParam(q.Get("from")), To: parseTimeParam(q.Get("to"))}
+		opts.Project, opts.Projects = oneOrMore(q["project"])
 		switch types := q["type"]; {
 		case len(types) == 0:
 			writeError(w, "type: required, an event type or * for any", http.StatusBadRequest)
 			return
 		case slices.Contains(types, "*"):
-		case len(types) == 1:
-			opts.Type = types[0]
 		default:
-			opts.Types = types
+			opts.Type, opts.Types = oneOrMore(types)
 		}
-		var match func(event.Event) bool
+		var match event.MatchFunc
+		if conditions != nil {
+			conditions.Narrow(&opts)
+			match = conditions.Match
+		}
 		if words := q.Get("q"); strings.TrimSpace(words) != "" {
-			match = func(ev event.Event) bool { return event.PayloadContains(ev.Payload, words) }
+			more := match
+			match = func(ev event.Event) (bool, error) {
+				if !event.PayloadContains(ev.Payload, words) {
+					return false, nil
+				}
+				if more == nil {
+					return true, nil
+				}
+				return more(ev)
+			}
 		}
 		waitapi.Serve(w, r, es, opts, match)
 	})
@@ -158,8 +179,8 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			seen[source] = true
 
 			check := func(project string, only func(event.Event) bool) error {
-				opts := event.FindOptions{Type: eventType, Project: project, Since: since, UpTo: until, Limit: waitPage}
-				for ; ; opts.Offset += waitPage {
+				opts := event.FindOptions{Type: eventType, Project: project, Since: since, UpTo: until, Limit: failurePage}
+				for ; ; opts.Offset += failurePage {
 					page, err := store.FindAll(r.Context(), opts)
 					if err != nil {
 						return err
@@ -177,7 +198,7 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 							})
 						}
 					}
-					if len(page) < waitPage {
+					if len(page) < failurePage {
 						return nil
 					}
 				}

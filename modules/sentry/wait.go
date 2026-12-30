@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/eventmatch"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/internal/waitapi"
@@ -120,7 +121,7 @@ func handleTracesWait(db *sql.DB) http.HandlerFunc {
 func handleLogsWait(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		err := checkWait(q, []string{"project"}, "level", "channel", "trace_id", "span_id", "search", "order")
+		err := checkWait(q, []string{"project"}, "level", "channel", "trace_id", "span_id", "search", "match", "order")
 		var p waitapi.Params
 		if err == nil {
 			p, err = waitapi.ParseParams(q)
@@ -129,14 +130,18 @@ func handleLogsWait(db *sql.DB) http.HandlerFunc {
 		if err == nil {
 			f, err = parseLogFilter(r)
 		}
+		if err == nil {
+			f.match, err = eventmatch.ParseText(q)
+			if q.Has("search") {
+				f.match = nil // the filter has it
+			}
+		}
 		switch {
 		case err != nil:
 		case q.Has("source") && len(f.sources) == 0:
 			err = errors.New("source: no value in it")
 		case q.Has("level") && len(f.levels) == 0:
 			err = errors.New("level: no value in it")
-		case q.Has("search") && len(searchTerms(f.search)) == 0:
-			err = errors.New("search: no value in it")
 		}
 		if err != nil {
 			waitapi.Error(w, err.Error(), http.StatusBadRequest)

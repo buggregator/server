@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/eventmatch"
 )
 
 const (
@@ -30,18 +31,20 @@ type Waiter interface {
 	// Filters) and match, oldest first: the newest stored ones, else it waits
 	// for new ones until ctx ends. Then it returns those found so far with
 	// ctx's error. A nil match accepts every event.
-	WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error)
+	WaitEvents(ctx context.Context, opts event.FindOptions, count int, match event.MatchFunc) ([]event.Event, error)
 	// WaitChanges waits for the first count events changed after opts.Since
 	// that fit, in the order of their changes. The cursor of the page goes on
 	// after the last event checked; with ctx's error too.
-	WaitChanges(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) (event.Page, error)
+	WaitChanges(ctx context.Context, opts event.FindOptions, count int, match event.MatchFunc) (event.Page, error)
+	// Describe adds the summary and the fields to events for the answer.
+	Describe(events []event.Event) []event.Described
 }
 
 // Serve answers a long-poll request. opts.Since comes from ?since=. Without
 // ?count= the answer is the event itself, with it {"data": [...]}. On timeout
 // it is 408. ?order=oldest waits for the first count changes after since and
 // answers {"data": [...], "meta": {...}} always, on timeout too.
-func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
+func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match event.MatchFunc) {
 	p, err := ParseParams(r.URL.Query())
 	if err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
@@ -52,11 +55,11 @@ func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.Fin
 	defer cancel()
 	if p.Oldest {
 		page, err := waiter.WaitChanges(ctx, opts, p.Count, match)
-		AnswerPage(ctx, w, r, p, "events", page.Events, page.Cursor, page.HasMore, err)
+		AnswerPage(ctx, w, r, p, "events", waiter.Describe(page.Events), page.Cursor, page.HasMore, err)
 		return
 	}
 	events, err := waiter.WaitEvents(ctx, opts, p.Count, match)
-	Answer(ctx, w, r, p, "events", events, err)
+	Answer(ctx, w, r, p, "events", waiter.Describe(events), err)
 }
 
 // Params are the parameters every wait takes.
@@ -93,6 +96,7 @@ func Answer[T any](ctx context.Context, w http.ResponseWriter, r *http.Request, 
 	switch {
 	case r.Context().Err() != nil:
 		// The client has gone: nobody to answer.
+	case badRequest(w, err):
 	case ctx.Err() != nil && err != nil:
 		Error(w, timedOut(what, len(items), p), http.StatusRequestTimeout)
 	case err != nil:
@@ -102,6 +106,16 @@ func Answer[T any](ctx context.Context, w http.ResponseWriter, r *http.Request, 
 	default:
 		JSON(w, http.StatusOK, map[string]any{"data": items})
 	}
+}
+
+// badRequest answers the error of a pattern that took too long.
+func badRequest(w http.ResponseWriter, err error) bool {
+	var limit *eventmatch.LimitError
+	if !errors.As(err, &limit) {
+		return false
+	}
+	Error(w, limit.Error(), http.StatusBadRequest)
+	return true
 }
 
 func timedOut(what string, got int, p Params) string {
@@ -117,6 +131,7 @@ func AnswerPage[T any](ctx context.Context, w http.ResponseWriter, r *http.Reque
 	body := map[string]any{"data": items, "meta": map[string]any{"cursor": at.String(), "has_more": hasMore}}
 	switch {
 	case r.Context().Err() != nil:
+	case badRequest(w, err):
 	case err != nil && ctx.Err() != nil:
 		body["message"], body["code"] = timedOut(what, len(items), p), http.StatusRequestTimeout
 		JSON(w, http.StatusRequestTimeout, body)

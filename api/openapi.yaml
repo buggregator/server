@@ -636,6 +636,9 @@ paths:
       - $ref: '#/components/parameters/FacetTag'
       - $ref: '#/components/parameters/FacetTrace'
       - $ref: '#/components/parameters/Search'
+      - $ref: '#/components/parameters/Where'
+      - $ref: '#/components/parameters/TextSearch'
+      - $ref: '#/components/parameters/Match'
       responses:
         '200':
           description: Events and the limits that were applied
@@ -653,6 +656,8 @@ paths:
                       $ref: '#/components/schemas/Event'
                   meta:
                     $ref: '#/components/schemas/ListMeta'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -820,6 +825,9 @@ paths:
       - $ref: '#/components/parameters/FacetRelease'
       - $ref: '#/components/parameters/FacetTag'
       - $ref: '#/components/parameters/FacetTrace'
+      - $ref: '#/components/parameters/Where'
+      - $ref: '#/components/parameters/TextSearch'
+      - $ref: '#/components/parameters/Match'
       responses:
         '200':
           description: The event, or with count the events, oldest first
@@ -4804,6 +4812,11 @@ paths:
         description: Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; "quoted text" is one phrase.
         schema:
           type: string
+      - name: match
+        in: query
+        description: A regular expression without delimiters over the texts `search` reads, in any case. With `search`, or when it does not compile or takes too long, 400.
+        schema:
+          type: string
       - name: project
         in: query
         description: 'Project key; repeated: any of them. Without it every project is read.'
@@ -4920,6 +4933,11 @@ paths:
       - name: search
         in: query
         description: Words that must all occur in the message or in a value of its context/extra/attributes (not in keys), case-insensitive for Latin letters; "quoted text" is one phrase.
+        schema:
+          type: string
+      - name: match
+        in: query
+        description: A regular expression without delimiters over the texts `search` reads, in any case. With `search`, or when it does not compile or takes too long, 400.
         schema:
           type: string
       - name: project
@@ -8253,13 +8271,13 @@ components:
       name: type
       in: query
       description: Only events of this type (`sentry`, `smtp`, `monolog`, `var-dump`, `ray`, `inspector`, `profiler`, `http-dump`,
-        `sms`, `broadcast`, `html`, ...)
+        `sms`, `broadcast`, `html`, ...); repeated, of any of them
       schema:
         type: string
     Project:
       name: project
       in: query
-      description: Only events of this project key
+      description: 'Only events of this project key; repeated: of any of them'
       schema:
         type: string
     Limit:
@@ -8283,6 +8301,37 @@ components:
       schema:
         type: integer
         minimum: 1
+    Where:
+      name: where
+      in: query
+      description: >-
+        `where[field]=value`: a field of the event (`fields`) matches the value as a whole, in any case, with `*` for any
+        characters: `where[to]=*@example.com`. Any value of a list field will do; repeated for one field, also as
+        `where[field][]`, any of the values, several fields all of them. An event without the field does not match. A
+        field no event type has, or an empty value, is 400.
+      style: deepObject
+      explode: true
+      schema:
+        type: object
+        additionalProperties:
+          type: string
+    TextSearch:
+      name: search
+      in: query
+      description: >-
+        Words that all occur in the summary or the text of the event, as a reader sees it: in any order, as parts of
+        words too, in any case of the Latin letters; "quoted text" is one phrase. Unlike `q` it reads no index. A list
+        checks events for up to 5 s, see `meta.incomplete`. No word in it, or `match` beside it, is 400.
+      schema:
+        type: string
+    Match:
+      name: match
+      in: query
+      description: >-
+        A regular expression without delimiters over what `search` reads, in any case. Lookarounds and backreferences
+        work; possessive quantifiers, recursion and `\K` do not. One that does not compile or takes too long is 400.
+      schema:
+        type: string
     Since:
       name: since
       in: query
@@ -9691,6 +9740,18 @@ components:
           description: Project key; omitted for the default project in some events
         is_pinned:
           type: boolean
+        summary:
+          type: string
+          description: One line about the event
+        fields:
+          type: object
+          description: >-
+            The fields `where` takes, by type: `monolog` level, channel, trace_id; `sentry` level, exception, environment,
+            release, transaction, server_name, status, trace_id; `smtp` subject, from, to, cc, bcc, trace_id;
+            `http-dump` method, path, host, trace_id; `var-dump` label, value_type, language, file; `ray` payload_type,
+            exception, label, color; `profiler` name, format, trace_id; `csp` report_type, directive, blocked,
+            disposition, page, source_file; `html` title, kind; `sms` from, to. Another type has none.
+          additionalProperties: {}
     NoErrorsResult:
       type: object
       required:
@@ -9861,7 +9922,13 @@ components:
           description: The moment this list was read; as `since` it gives what comes later. Opaque.
         has_more:
           type: boolean
-          description: The limit left more out.
+          description: The limit left more out, or `incomplete`.
+        incomplete:
+          type: boolean
+          description: >-
+            Only when true, newest first: the check of `where`, `search` or `match` stopped after 5 s, so older events
+            that match may be missing. Narrow it by `type`, `since` or a period. With `order=oldest` `cursor` goes on from
+            there.
     Project:
       type: object
       required:

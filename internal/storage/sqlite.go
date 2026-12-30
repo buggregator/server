@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	_ "modernc.org/sqlite"
@@ -267,8 +268,13 @@ type sinceQuery struct {
 
 // findAllQuery builds the query of FindAll. With PinnedFirst its order is the
 // one of the events_idx_feed* indexes (migration 000058).
-func findAllQuery(opts event.FindOptions, since, upTo sinceQuery) (string, []any) {
+func findAllQuery(opts event.FindOptions, since, upTo sinceQuery, by findPlan) (string, []any) {
 	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
+	if by == byTime && opts.PinnedFirst {
+		query += ` INDEXED BY events_idx_feed`
+	} else if by == byTime {
+		query += ` INDEXED BY events_idx_time`
+	}
 	conditions, args := eventConditions(opts, "", "")
 	if since.uuids != "" {
 		if since.few {
@@ -290,11 +296,14 @@ func findAllQuery(opts event.FindOptions, since, upTo sinceQuery) (string, []any
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
 
-	if opts.PinnedFirst {
-		query += " ORDER BY is_pinned DESC, CAST(timestamp AS REAL) DESC"
-	} else {
-		query += " ORDER BY timestamp DESC"
+	order := "CAST(timestamp AS REAL) DESC"
+	if by == bySort {
+		order = "+" + order // keeps the indexes of the time out
 	}
+	if opts.PinnedFirst {
+		order = "is_pinned DESC, " + order
+	}
+	query += " ORDER BY " + order
 
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", opts.Limit)
@@ -312,6 +321,42 @@ func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]ev
 }
 
 func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Event, error) {
+	rows, err := findRows(ctx, q, opts)
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
+}
+
+// Scan implements event.Store.
+func (s *SQLiteStore) Scan(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit func(event.Event) bool) (event.Cursor, bool, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return event.Cursor{}, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // nothing to commit
+	now, err := Now(ctx, tx)
+	if err != nil {
+		return now, false, err
+	}
+	rows, err := findRows(ctx, tx, opts)
+	if err != nil {
+		return now, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ev, err := scanEventRows(rows)
+		if err != nil {
+			return now, false, err
+		}
+		if !visit(*ev) || (!stopAt.IsZero() && time.Now().After(stopAt)) {
+			return now, false, nil
+		}
+	}
+	return now, rows.Err() == nil, rows.Err()
+}
+
+func findRows(ctx context.Context, q Querier, opts event.FindOptions) (*sql.Rows, error) {
 	var since sinceQuery
 	if opts.Since != nil {
 		now, err := Now(ctx, q)
@@ -338,12 +383,50 @@ func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Ev
 			opts.To = opts.UpTo.Seconds()
 		}
 	}
-	query, args := findAllQuery(opts, since, upTo)
-	rows, err := q.QueryContext(ctx, query, args...)
+	by, err := planOf(ctx, q, opts)
 	if err != nil {
 		return nil, err
 	}
-	return scanEvents(rows)
+	query, args := findAllQuery(opts, since, upTo, by)
+	return q.QueryContext(ctx, query, args...)
+}
+
+// findPlan is how FindAll reads the events in the order of their time.
+type findPlan int
+
+const (
+	asPlanned findPlan = iota // SQLite chooses
+	byTime                    // along the index of the time, past those that do not match
+	bySort                    // finds what matches and sorts it
+)
+
+// findFew is up to how many events of the types and projects asked for are
+// found by them and sorted. More are read along the index of the time: they are
+// met soon enough, and sorting would read all of them.
+var findFew = 5000
+
+// planOf chooses the plan SQLite has no figures for: how many events the types
+// and projects have.
+func planOf(ctx context.Context, q Querier, opts event.FindOptions) (findPlan, error) {
+	if len(opts.Types)+len(opts.Projects) == 0 && (opts.PinnedFirst || opts.Type+opts.Project == "") {
+		return asPlanned, nil // an index has the order and the condition
+	}
+	if opts.Since != nil || len(opts.Filters) > 0 || opts.Search != "" {
+		if opts.PinnedFirst {
+			return asPlanned, nil
+		}
+		return bySort, nil
+	}
+	conds, args := eventConditions(event.FindOptions{Type: opts.Type, Types: opts.Types, Project: opts.Project, Projects: opts.Projects}, "", "")
+	var n int
+	if err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE %s LIMIT %d)`,
+		strings.Join(conds, " AND "), findFew+1), args...).Scan(&n); err != nil {
+		return asPlanned, err
+	}
+	if n > findFew {
+		return byTime, nil
+	}
+	return bySort, nil
 }
 
 func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {

@@ -13,7 +13,14 @@ func SetFacetBackfillPause(d time.Duration) (restore func()) {
 	return func() { facetBackfillPause = old }
 }
 
+// SetFindFew lets tests choose the plan of FindAll by types and projects.
+func SetFindFew(n int) (restore func()) {
+	old := findFew
+	findFew = n
+	return func() { findFew = old }
+}
+
 // FindAllQuery is the query FindAll runs.
 func FindAllQuery(opts event.FindOptions) (string, []any) {
-	return findAllQuery(opts, sinceQuery{}, sinceQuery{})
+	return findAllQuery(opts, sinceQuery{}, sinceQuery{}, asPlanned)
 }

@@ -32,8 +32,8 @@ func (m *Module) handleWait(w http.ResponseWriter, r *http.Request) {
 		waitapi.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	waitapi.Serve(w, r, m.waiter, event.FindOptions{Type: "sms", Project: q.Get("project")}, func(ev event.Event) bool {
-		return matchMessage(ev.Payload, q)
+	waitapi.Serve(w, r, m.waiter, event.FindOptions{Type: "sms", Project: q.Get("project")}, func(ev event.Event) (bool, error) {
+		return matchMessage(ev.Payload, q), nil
 	})
 }
 

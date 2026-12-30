@@ -3,6 +3,7 @@ package sentry
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/buggregator/server/v2/internal/event"
 	"net/http"
 	"net/url"
 	"strings"
@@ -277,7 +278,7 @@ func TestSearchTerms(t *testing.T) {
 		`disk "full`:       {"disk", "full"},
 		`a "" b`:           {"a", "b"},
 	} {
-		got := searchTerms(in)
+		got := event.SearchTerms(in)
 		if len(got) != len(want) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 			continue

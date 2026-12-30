@@ -13,8 +13,9 @@ type FindOptions struct {
 	Limit   int
 	Offset  int
 
-	// Types selects events of any of these types; empty: no bound.
-	Types []string
+	// Types and Projects select events of any of these; empty: no bound.
+	Types    []string
+	Projects []string
 
 	// From and To bound the selection by event time (unix seconds with a
 	// fraction, same as Event.Timestamp). Zero means "no bound".
@@ -63,6 +64,10 @@ type Page struct {
 // options or is gone. It returns false to refuse it: the walk stops before it.
 type VisitFunc func(uuid string, ev *Event) bool
 
+// MatchFunc is a condition on an event that the store does not know. An error
+// ends the request.
+type MatchFunc func(Event) (bool, error)
+
 // Store persists and retrieves events.
 type Store interface {
 	Store(ctx context.Context, ev Event) error
@@ -77,6 +82,11 @@ type Store interface {
 	// go on from: after the last event visited, also on an error, or of now at
 	// the end. The page, order and UpTo of opts are not read.
 	Walk(ctx context.Context, opts FindOptions, stopAt time.Time, visit VisitFunc) (at Cursor, end bool, err error)
+	// Scan calls visit for the events of opts in the order of List, until it
+	// refuses one or past stopAt (zero: never). It returns the cursor of the
+	// moment it read and whether none was left out. visit must not use the
+	// store: an in-memory one has a single connection.
+	Scan(ctx context.Context, opts FindOptions, stopAt time.Time, visit func(Event) bool) (now Cursor, end bool, err error)
 	// Cursor is the cursor of now.
 	Cursor(ctx context.Context) (Cursor, error)
 	// Delete removes one event; ErrNotFound when there is none.
