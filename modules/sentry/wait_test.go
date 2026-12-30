@@ -36,8 +36,11 @@ func (a waitAnswer) ids() string {
 
 func (e *changesEnv) wait(what, query string) waitAnswer {
 	h := handleTracesWait(e.m.db)
-	if what == "logs" {
+	switch what {
+	case "logs":
 		h = handleLogsWait(e.m.db)
+	case "find":
+		h = handleTracesFindWait(e.m.db)
 	}
 	w := httptest.NewRecorder()
 	h(w, httptest.NewRequest(http.MethodGet, "/api/"+what+"/wait?"+query, nil))
