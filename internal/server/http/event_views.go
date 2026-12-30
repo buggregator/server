@@ -239,12 +239,13 @@ func isAssetRequest(r *http.Request) bool {
 func downloadAsset(db *sql.DB, files *storage.AttachmentStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		eventUUID, id := r.PathValue("uuid"), r.PathValue("asset")
-		if kept, ok := replacedUUIDs.get(eventUUID); ok {
-			eventUUID = kept
+		kept, ok := replacedUUIDs.get(eventUUID)
+		if !ok {
+			kept = eventUUID
 		}
 		for _, table := range assetTables {
 			var name, path string
-			err := db.QueryRowContext(r.Context(), "SELECT name, path FROM "+table+" WHERE uuid = ? AND event_uuid = ?", id, eventUUID).Scan(&name, &path)
+			err := db.QueryRowContext(r.Context(), "SELECT name, path FROM "+table+" WHERE uuid = ? AND event_uuid IN (?, ?)", id, eventUUID, kept).Scan(&name, &path)
 			if err == sql.ErrNoRows {
 				continue
 			}

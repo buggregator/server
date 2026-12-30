@@ -233,3 +233,28 @@ func TestLogs_Match(t *testing.T) {
 		}
 	}
 }
+
+// The in-memory database has one connection: an event stored while a pattern is
+// checked would wait for a query that is open, here for ever.
+func TestScanLogs_HoldsNoQuery(t *testing.T) {
+	e := newChangesEnv(t)
+	for i := range 3 {
+		e.event(fmt.Sprint(i), "monolog", monologLine("INFO", "line", ""))
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/logs?match=line", nil)
+	f, err := parseLogFilter(r)
+	e.must(err)
+	f.match, err = matchParam(r.URL.Query())
+	e.must(err)
+	ids, err := logIDs(r.Context(), e.m.db, f)
+	e.must(err)
+	n := 0
+	end, err := scanLogs(r.Context(), e.m.db, f, ids, time.Time{}, func(map[string]any) bool {
+		e.event(fmt.Sprint("new", n), "monolog", monologLine("INFO", "line", ""))
+		n++
+		return true
+	})
+	if err != nil || !end || n != 3 {
+		t.Error(n, end, err)
+	}
+}
