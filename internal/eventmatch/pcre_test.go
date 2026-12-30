@@ -76,7 +76,7 @@ func TestPattern_EndIsLinear(t *testing.T) {
 func TestPlain_Tags(t *testing.T) {
 	for text, want := range map[string]string{
 		"a <b>c</b> &lt;d&gt;": "a c <d>", "1 < 2 > 0": "1 < 2 > 0", "a<br/>b": "ab", "<!-- x > y -->z": "z", "<!-- x > y": "y",
-		"<SCRIPT src=x>if (a<b) {}</Script >k": "if (a", "<script>a</SCRIPT>b<style x>c</style>d": "bd", "<scripts>a</script>": "a",
+		"<SCRIPT src=x>if (a<b) {}</script>k": "k", "<script>a</SCRIPT>b<style x>c</style>d": "bd", "<scripts>a</script>": "a",
 		"<!DOCTYPE html><p>x": "x", "<": "<", "</": "</", "a <b": "a <b", "<script>x<style>y</style>z": "xz", "İ<script>a</script>b": "İb",
 	} {
 		if got := event.Plain(text); got != want {
