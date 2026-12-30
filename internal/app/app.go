@@ -133,7 +133,8 @@ func (a *App) Run() bool {
 		// settings and the audit log of changes.
 		users := auth.NewUserStore(a.db)
 		tokens.SetSessions(users)
-		authMiddleware = auth.AuditMiddleware(users, auth.Middleware(tokens, true))
+		audited := auth.AuditMiddleware(users, auth.Middleware(tokens, true))
+		authMiddleware = func(next http.Handler) http.Handler { return audited(httpserver.ReadableQuery(next)) }
 		go auth.PruneLoop(users, ctx.Done())
 		a.hub.SetTokenValidator(func(token string) (time.Time, bool) {
 			exp, err := tokens.ExpiresAt(token)
@@ -166,7 +167,7 @@ func (a *App) Run() bool {
 			slog.Warn("auth: no allowed_emails/allowed_domains set: every account the provider signs in gets access")
 		}
 	} else {
-		authMiddleware = func(next http.Handler) http.Handler { return next }
+		authMiddleware = httpserver.ReadableQuery
 	}
 
 	// New-version check: GitHub releases/latest, result in /api/settings.

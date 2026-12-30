@@ -18,6 +18,13 @@ info:
     no header is needed.
 
 
+    **Query.** A route behind the auth above answers 400 to a query that cannot
+
+    be decoded (`%zz`, a bare `;`), also when its own text does not say so. Only
+
+    `GET /api/event/{uuid}`, which takes no query, does not look at it.
+
+
     **Ingestion.** SDKs send events to the same port. The paths below tagged
 
     `Ingestion` are matched by the event handlers, not by this API; any other
@@ -1137,7 +1144,7 @@ paths:
       description: >-
         Counts the events matching the same type, project, window, filters and search as the feed per time bucket.
         Empty buckets are left out. A selection wider than 1440 buckets gets wider buckets: the reply's `bucket` is
-        the width used.
+        the width used. A query that cannot be decoded (`%zz`, a bare `;`) is 400.
       security:
       - authToken: []
       parameters:
@@ -5625,6 +5632,7 @@ paths:
         For each facet (source, level, channel, service) its values with the number of logs under the same filters
         as `/api/logs`. A facet's counts ignore that facet's own filter, so picking one level still lists the others.
         `source` and `level` list every value of their vocabulary, zero included.
+        A query that cannot be decoded (`%zz`, a bare `;`) is 400.
       security:
       - authToken: []
       parameters:
@@ -5722,7 +5730,7 @@ paths:
       description: >-
         Counts the logs matching the same filters as `/api/logs` per time bucket. `error` counts error and fatal.
         Empty buckets are left out. A selection wider than 1440 buckets gets wider buckets: the reply's `bucket` is
-        the width used.
+        the width used. A query that cannot be decoded (`%zz`, a bare `;`) is 400.
       security:
       - authToken: []
       parameters:
