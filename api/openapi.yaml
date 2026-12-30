@@ -626,6 +626,7 @@ paths:
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/Window'
       - $ref: '#/components/parameters/Since'
+      - $ref: '#/components/parameters/Order'
       - $ref: '#/components/parameters/FacetHost'
       - $ref: '#/components/parameters/FacetEnv'
       - $ref: '#/components/parameters/FacetUser'
@@ -766,6 +767,17 @@ paths:
         description: 'Only events stored or changed after this cursor, or at this time or later: RFC 3339, unix seconds or milliseconds. Anything else is 400.'
         schema:
           type: string
+      - name: order
+        in: query
+        required: false
+        description: >-
+          `oldest` waits for the first `count` events changed after `since`, in the order of their changes. The answer
+          is then always `{"data": [...], "meta": {"cursor", "has_more"}}`, that of the 408 too, with what came:
+          pass `meta.cursor` as `since` of the next wait or list to miss nothing.
+        schema:
+          type: string
+          enum: [newest, oldest]
+          default: newest
       - name: q
         in: query
         required: false
@@ -4667,6 +4679,7 @@ paths:
         schema:
           type: string
       - $ref: '#/components/parameters/Since'
+      - $ref: '#/components/parameters/Order'
       - name: from
         in: query
         description: Lower time bound. Unix seconds or ISO, UTC.
@@ -4720,6 +4733,12 @@ paths:
                         type: integer
                       limit:
                         type: integer
+                      cursor:
+                        type: string
+                        description: The moment this list was read; as `since` it gives what comes later. Opaque.
+                      has_more:
+                        type: boolean
+                        description: The page or the limit left more out.
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -8015,6 +8034,17 @@ components:
         given twice or later than the server's clock is 400.
       schema:
         type: string
+    Order:
+      name: order
+      in: query
+      description: >-
+        `oldest` lists what changed after `since` in the order of the changes, the oldest first, up to `limit`. While
+        `meta.has_more` is true, `meta.cursor` goes on right after the last item: pass it as `since` to read the rest,
+        nothing lost or read twice. With `offset` or `page` it is 400.
+      schema:
+        type: string
+        enum: [newest, oldest]
+        default: newest
     From:
       name: from
       in: query
@@ -9570,6 +9600,9 @@ components:
         cursor:
           type: string
           description: The moment this list was read; as `since` it gives what comes later. Opaque.
+        has_more:
+          type: boolean
+          description: The limit left more out.
     Project:
       type: object
       required:
@@ -9877,6 +9910,9 @@ components:
         cursor:
           type: string
           description: On traces and logs. The moment this list was read; as `since` it gives what comes later. Opaque.
+        has_more:
+          type: boolean
+          description: On logs. The page or the limit left more out.
     SentryExceptionList:
       type: object
       required:
@@ -10305,6 +10341,11 @@ components:
           type:
           - string
           - 'null'
+        time:
+          type:
+          - number
+          - 'null'
+          description: The same moment as `timestamp`, unix seconds with a fraction. Null for a line without a time.
         timestamp:
           type: string
           description: ISO, UTC, with milliseconds.
