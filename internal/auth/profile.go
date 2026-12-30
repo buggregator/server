@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // Limits of the per-user settings (PUT /api/me/settings).
@@ -352,7 +354,5 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"message": msg, "code": status})
+	apierror.Write(w, msg, status)
 }

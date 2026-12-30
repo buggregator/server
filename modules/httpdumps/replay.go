@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/modules/proxy"
 )
@@ -202,13 +203,13 @@ func (m *Module) registerReplayAPI(mux *http.ServeMux, protect func(http.Handler
 		// JSON only: a cross-site form or text/plain POST (no preflight) must
 		// not make the server send requests.
 		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-			mockJSON(w, http.StatusUnsupportedMediaType, map[string]any{"message": "Content-Type must be application/json", "code": 415})
+			mockJSON(w, http.StatusUnsupportedMediaType, apierror.Body("Content-Type must be application/json", 415))
 			return
 		}
 		var in ReplayInput
 		// An empty body repeats the request as it was.
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReplayBody)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-			mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+			mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 			return
 		}
 		res, err := m.replay(r.Context(), r.PathValue("uuid"), in)
@@ -226,7 +227,7 @@ func dumpFail(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	switch {
 	case errors.As(err, &rerr):
-		mockJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": err.Error(), "code": 422, "errors": rerr})
+		mockJSON(w, http.StatusUnprocessableEntity, apierror.With(err.Error(), 422, "errors", rerr))
 		return
 	case errors.Is(err, errDumpNotFound):
 		code = http.StatusNotFound
@@ -235,5 +236,5 @@ func dumpFail(w http.ResponseWriter, err error) {
 	case errors.Is(err, errExportInput):
 		code = http.StatusBadRequest
 	}
-	mockJSON(w, code, map[string]any{"message": err.Error(), "code": code})
+	mockJSON(w, code, apierror.Body(err.Error(), code))
 }

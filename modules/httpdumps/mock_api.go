@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // registerMockAPI adds the rule CRUD and the mock request list. protect wraps
@@ -53,7 +55,7 @@ func registerMockAPI(mux *http.ServeMux, rules *mockStore, db *sql.DB, protect f
 			IDs []string `json:"ids"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+			mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 			return
 		}
 		if err := rules.reorder(in.IDs); err != nil {
@@ -70,7 +72,7 @@ func registerMockAPI(mux *http.ServeMux, rules *mockStore, db *sql.DB, protect f
 	route("POST /api/mocks/preview", func(w http.ResponseWriter, r *http.Request) {
 		var in mockPreviewInput
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 3*MaxMockBody)).Decode(&in); err != nil {
-			mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+			mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 			return
 		}
 		out, err := previewMock(in)
@@ -176,7 +178,7 @@ func readOpenAPIImport(w http.ResponseWriter, r *http.Request) (OpenAPIImport, b
 	// JSON only: a cross-site form or text/plain POST (no preflight) must
 	// not make the server download URLs.
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		mockJSON(w, http.StatusUnsupportedMediaType, map[string]any{"message": "Content-Type must be application/json", "code": 415})
+		mockJSON(w, http.StatusUnsupportedMediaType, apierror.Body("Content-Type must be application/json", 415))
 		return in, false
 	}
 	body := r.Body
@@ -187,10 +189,10 @@ func readOpenAPIImport(w http.ResponseWriter, r *http.Request) (OpenAPIImport, b
 		// Read on for a while: a client still sending would see a closed
 		// connection instead of the answer.
 		_, _ = io.Copy(io.Discard, io.LimitReader(body, 2*maxOpenAPIBody))
-		mockJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"message": fmt.Sprintf("the request is larger than %d MB; a spec may be at most %d MB, or give its url", maxOpenAPIBody>>20, MaxOpenAPISpec>>20), "code": 413})
+		mockJSON(w, http.StatusRequestEntityTooLarge, apierror.Body(fmt.Sprintf("the request is larger than %d MB; a spec may be at most %d MB, or give its url", maxOpenAPIBody>>20, MaxOpenAPISpec>>20), 413))
 		return in, false
 	case err != nil:
-		mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+		mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 		return in, false
 	}
 	return in, true
@@ -212,7 +214,7 @@ func readRule(w http.ResponseWriter, r *http.Request) (ruleInput, bool) {
 		Conditions *[]MockCondition `json:"conditions"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*MaxMockBody)).Decode(&in); err != nil {
-		mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+		mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 		return ruleInput{}, false
 	}
 	out := ruleInput{MockRule: in.MockRule, hasTemplate: in.Template != nil, hasSeed: in.Seed != nil, hasConditions: in.Conditions != nil}
@@ -346,12 +348,12 @@ func mockError(w http.ResponseWriter, err error) {
 	var verr ValidationError
 	switch {
 	case errors.As(err, &verr):
-		mockJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": err.Error(), "code": 422, "errors": verr})
+		mockJSON(w, http.StatusUnprocessableEntity, apierror.With(err.Error(), 422, "errors", verr))
 	case errors.Is(err, errMockNotFound):
-		mockJSON(w, http.StatusNotFound, map[string]any{"message": err.Error(), "code": 404})
+		mockJSON(w, http.StatusNotFound, apierror.Body(err.Error(), 404))
 	case errors.Is(err, errMockReadOnly):
-		mockJSON(w, http.StatusConflict, map[string]any{"message": err.Error(), "code": 409})
+		mockJSON(w, http.StatusConflict, apierror.Body(err.Error(), 409))
 	default:
-		mockJSON(w, http.StatusInternalServerError, map[string]any{"message": err.Error(), "code": 500})
+		mockJSON(w, http.StatusInternalServerError, apierror.Body(err.Error(), 500))
 	}
 }

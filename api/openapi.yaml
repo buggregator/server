@@ -9065,11 +9065,11 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Auth is on and the X-Auth-Token header is missing or invalid. Plain text body (`http.Error`).
+      description: Auth is on and the X-Auth-Token header is missing or invalid.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
+            $ref: '#/components/schemas/Error'
     StatusTrue:
       description: Done
       content:
@@ -10395,11 +10395,19 @@ components:
       required:
       - message
       - code
+      - kind
       properties:
         message:
           type: string
+          description: For a person to read; branch on `kind`.
         code:
           type: integer
+        kind:
+          type: string
+          description: >-
+            `invalid_argument`: a parameter or a body it does not take. `limit_exceeded`: a regular expression that took
+            too long. `not_found`. `timeout`: a wait that ran out. `internal`: anything else. The list may grow; read a
+            kind you do not know as `internal`.
     Event:
       type: object
       required:
@@ -10631,6 +10639,7 @@ components:
       required:
       - auth
       - version
+      - api
       - events
       properties:
         auth:
@@ -10642,6 +10651,17 @@ components:
               type: string
         version:
           type: string
+        api:
+          type: object
+          required:
+          - version
+          properties:
+            version:
+              type: string
+              const: '1'
+              description: >-
+                Version of the contract of this API, the one of Buggregator Trap. A server without it is older: a client
+                checks it before it reads.
         events:
           type: array
           description: Enabled event types

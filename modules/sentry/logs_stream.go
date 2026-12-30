@@ -285,7 +285,7 @@ func handleLogStream(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		res, code, err := logStream(db, r, 100)
 		if err != nil {
-			apiError(w, err.Error(), code)
+			waitapi.Fail(w, err, code)
 			return
 		}
 		apiJSON(w, res)

@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/eventmatch"
 	"github.com/buggregator/server/v2/internal/waitapi"
@@ -239,6 +239,7 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 				"login_url": authSettings.LoginURL,
 			},
 			"version": version,
+			"api":     map[string]any{"version": apiVersion},
 			"events":  enabledEvents,
 			"update":  update,
 			"ports":   ports,
@@ -279,13 +280,8 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 			return
 		}
 		page, incomplete, err := listEvents(r.Context(), store, opts, conditions, oldest)
-		var limit *eventmatch.LimitError
-		if errors.As(err, &limit) {
-			writeError(w, limit.Error(), http.StatusBadRequest)
-			return
-		}
 		if err != nil {
-			writeError(w, err.Error(), http.StatusInternalServerError)
+			waitapi.Fail(w, err, http.StatusInternalServerError)
 			return
 		}
 		events := es.Describe(page.Events)
@@ -371,8 +367,10 @@ func writeJSON(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// apiVersion is the version of the contract of the HTTP API, the one of
+// Buggregator Trap: a client checks it before it reads.
+const apiVersion = "1"
+
 func writeError(w http.ResponseWriter, msg string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]any{"message": msg, "code": code})
+	apierror.Write(w, msg, code)
 }

@@ -11,6 +11,8 @@ import (
 	pathpkg "path"
 	"runtime/debug"
 	"strings"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // rpcRefused are paths the RPC bridge never forwards. Any page can open the
@@ -50,7 +52,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 		if path == p || strings.HasPrefix(path, p+"/") {
 			return json.Marshal(map[string]any{
 				"code": http.StatusForbidden,
-				"data": map[string]any{"message": "not available over the WebSocket", "code": http.StatusForbidden},
+				"data": apierror.Body("not available over the WebSocket", http.StatusForbidden),
 			})
 		}
 	}
@@ -62,7 +64,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return json.Marshal(map[string]any{
 				"code": http.StatusBadRequest,
-				"data": map[string]any{"message": "the data of a call is a JSON object", "code": http.StatusBadRequest},
+				"data": apierror.Body("the data of a call is a JSON object", http.StatusBadRequest),
 			})
 		}
 	}
@@ -103,7 +105,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 	if !serveRecovered(h.mux, rec, req) {
 		return json.Marshal(map[string]any{
 			"code": http.StatusInternalServerError,
-			"data": map[string]any{"message": "internal server error", "code": http.StatusInternalServerError},
+			"data": apierror.Body("internal server error", http.StatusInternalServerError),
 		})
 	}
 

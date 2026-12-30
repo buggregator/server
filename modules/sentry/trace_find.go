@@ -612,7 +612,7 @@ func handleTracesFind(db *sql.DB) http.HandlerFunc {
 			more = !end
 		}
 		if err != nil {
-			waitapi.Error(w, err.Error(), logErrorCode(err))
+			waitapi.Fail(w, err, http.StatusInternalServerError)
 			return
 		}
 		waitapi.JSON(w, http.StatusOK, map[string]any{"data": rows, "meta": map[string]any{"cursor": at.String(), "has_more": more}})

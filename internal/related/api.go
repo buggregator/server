@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // nearbyWindow is how close in time an item is still a clue, in seconds. The
@@ -103,7 +105,5 @@ func handle(db *sql.DB) http.HandlerFunc {
 }
 
 func writeError(w http.ResponseWriter, msg string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]any{"message": msg, "code": code})
+	apierror.Write(w, msg, code)
 }

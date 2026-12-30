@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // Kind is one kind of data in one project.
@@ -44,8 +46,7 @@ func Register(mux *http.ServeMux, db *sql.DB, enabled func(module string) bool, 
 		w.Header().Set("Content-Type", "application/json")
 		list, err := List(r.Context(), db, enabled, strings.TrimSpace(r.URL.Query().Get("project")))
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"message": err.Error(), "code": http.StatusInternalServerError})
+			apierror.Write(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": list})

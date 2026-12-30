@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/eventmatch"
 )
@@ -104,11 +106,10 @@ func Answer[T any](ctx context.Context, w http.ResponseWriter, r *http.Request, 
 	switch {
 	case r.Context().Err() != nil:
 		// The client has gone: nobody to answer.
-	case badRequest(w, err):
-	case ctx.Err() != nil && err != nil:
+	case ctx.Err() != nil && err != nil && !tooLong(err):
 		Error(w, timedOut(what, len(items), p), http.StatusRequestTimeout)
 	case err != nil:
-		Error(w, err.Error(), http.StatusInternalServerError)
+		Fail(w, err, http.StatusInternalServerError)
 	case p.One:
 		JSON(w, http.StatusOK, items[0])
 	default:
@@ -116,14 +117,20 @@ func Answer[T any](ctx context.Context, w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-// badRequest answers the error of a pattern that took too long.
-func badRequest(w http.ResponseWriter, err error) bool {
+// tooLong tells the error of a pattern that took too long.
+func tooLong(err error) bool {
 	var limit *eventmatch.LimitError
-	if !errors.As(err, &limit) {
-		return false
+	return errors.As(err, &limit)
+}
+
+// Fail answers err with code; a pattern that took too long is a bad request of
+// a kind of its own.
+func Fail(w http.ResponseWriter, err error, code int) {
+	if tooLong(err) {
+		apierror.WriteKind(w, err.Error(), http.StatusBadRequest, apierror.LimitExceeded)
+		return
 	}
-	Error(w, limit.Error(), http.StatusBadRequest)
-	return true
+	Error(w, err.Error(), code)
 }
 
 func timedOut(what string, got int, p Params) string {
@@ -139,12 +146,11 @@ func AnswerPage[T any](ctx context.Context, w http.ResponseWriter, r *http.Reque
 	body := map[string]any{"data": items, "meta": map[string]any{"cursor": at.String(), "has_more": hasMore}}
 	switch {
 	case r.Context().Err() != nil:
-	case badRequest(w, err):
-	case err != nil && ctx.Err() != nil:
-		body["message"], body["code"] = timedOut(what, len(items), p), http.StatusRequestTimeout
+	case err != nil && ctx.Err() != nil && !tooLong(err):
+		maps.Copy(body, apierror.Body(timedOut(what, len(items), p), http.StatusRequestTimeout))
 		JSON(w, http.StatusRequestTimeout, body)
 	case err != nil:
-		Error(w, err.Error(), http.StatusInternalServerError)
+		Fail(w, err, http.StatusInternalServerError)
 	default:
 		JSON(w, http.StatusOK, body)
 	}
@@ -267,5 +273,5 @@ func JSON(w http.ResponseWriter, code int, v any) {
 
 // Error writes the API's error shape.
 func Error(w http.ResponseWriter, msg string, code int) {
-	JSON(w, code, map[string]any{"message": msg, "code": code})
+	apierror.Write(w, msg, code)
 }

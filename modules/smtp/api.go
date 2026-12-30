@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/mcptool"
 )
@@ -602,7 +603,5 @@ func smtpJSON(w http.ResponseWriter, v any) {
 }
 
 func smtpError(w http.ResponseWriter, msg string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]any{"message": msg, "code": code}) //nolint:errcheck
+	apierror.Write(w, msg, code)
 }

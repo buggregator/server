@@ -69,13 +69,8 @@ func registerDeleteAPI(protect func(string, http.HandlerFunc), store event.Store
 		} else {
 			removed, kept, err = es.clear(r.Context(), opts)
 		}
-		var limit *eventmatch.LimitError
-		if errors.As(err, &limit) {
-			writeError(w, limit.Error(), http.StatusBadRequest)
-			return
-		}
 		if err != nil {
-			writeError(w, err.Error(), http.StatusInternalServerError)
+			waitapi.Fail(w, err, http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, map[string]any{"status": true, "removed": removed, "kept_pinned": kept})
