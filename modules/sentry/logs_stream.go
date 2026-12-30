@@ -340,9 +340,6 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
-	if f.since, err = event.SinceParam(r.URL.Query()); err != nil {
-		return nil, http.StatusBadRequest, err
-	}
 	if f.match, err = matchParam(r.URL.Query()); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
@@ -359,6 +356,9 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	defer tx.Rollback() //nolint:errcheck // nothing to commit
 	if f.now, err = storage.Now(r.Context(), tx); err != nil {
 		return nil, http.StatusInternalServerError, err
+	}
+	if f.since, err = event.SinceParam(r.URL.Query(), f.now); err != nil {
+		return nil, http.StatusBadRequest, err
 	}
 	var stopAt time.Time
 	incomplete := false
@@ -516,11 +516,14 @@ func scanLogs(ctx context.Context, q storage.Querier, f logFilter, limit, offset
 // them; a Monolog record updated in place comes at its last change. See
 // storage.Walker.
 func walkLogs(ctx context.Context, db *sql.DB, f logFilter, stopAt time.Time, visit func(id string, line map[string]any) bool) (event.Cursor, bool, error) {
+	since := f.since
 	now, err := storage.Now(ctx, db)
 	if err != nil {
-		return event.Cursor{}, false, err
+		if since != nil {
+			now = *since // nothing was read: go on from there
+		}
+		return now, false, err
 	}
-	since := f.since
 	f.since = nil // the walk goes by it
 	limit := " LIMIT " + strconv.Itoa(storage.WalkWindow)
 	w := storage.Walker[map[string]any]{
