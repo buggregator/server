@@ -58,7 +58,13 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 	// Parse RPC payload — extract token and build request body.
 	var payload map[string]any
 	if len(data) > 0 {
-		_ = json.Unmarshal(data, &payload)
+		// Read as {}, unreadable data would delete everything on DELETE /api/events.
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return json.Marshal(map[string]any{
+				"code": http.StatusBadRequest,
+				"data": map[string]any{"message": "the data of a call is a JSON object", "code": http.StatusBadRequest},
+			})
+		}
 	}
 	if payload == nil {
 		payload = make(map[string]any)
