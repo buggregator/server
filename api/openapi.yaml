@@ -422,13 +422,14 @@ paths:
       description: >-
         A line with the type, uuid, time, project and state, the summary, then the dumped value, the log record with its
         context, the exception with its stack trace, the mail with its headers and body, the request or the profile.
-        An event that replaced another by its replace key is also found by its own uuid.
+        An event that replaced another by its replace key is also found by its own uuid until the server restarts (the
+        last 4096 of them).
       security:
       - authToken: []
       parameters:
       - name: max_length
         in: query
-        description: Characters after which the text is cut, with a notice. Anything but a whole number from 100 is 400.
+        description: Characters after which the text is cut, with a notice. Anything but one whole number from 100, of at most 18 digits, is 400.
         schema:
           type: integer
           minimum: 100
@@ -456,6 +457,9 @@ paths:
       - Events
       operationId: getEventPayload
       summary: One event as an object for code, with its files
+      description: >-
+        An event that replaced another by its replace key is also found by its own uuid until the server restarts (the
+        last 4096 of them).
       security:
       - authToken: []
       responses:
