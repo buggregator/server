@@ -585,15 +585,27 @@ paths:
       - Events
       operationId: deleteEvent
       summary: Delete one event
+      description: An event that is not there is no error, `deleted` tells.
       security:
       - authToken: []
       responses:
         '200':
-          $ref: '#/components/responses/StatusTrue'
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, deleted]
+                properties:
+                  status:
+                    type: boolean
+                    const: true
+                  deleted:
+                    type: integer
+                    enum: [0, 1]
+                    description: 0 when there was no such event
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
   /api/event/{uuid}/pin:
@@ -613,12 +625,21 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, uuid, is_pinned]
                 properties:
                   status:
                     type: string
                     const: pinned
+                  uuid:
+                    type: string
+                    description: The uuid the event is stored under
+                  is_pinned:
+                    type: boolean
+                    const: true
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
     delete:
@@ -635,12 +656,21 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, uuid, is_pinned]
                 properties:
                   status:
                     type: string
                     const: unpinned
+                  uuid:
+                    type: string
+                    description: The uuid the event is stored under
+                  is_pinned:
+                    type: boolean
+                    const: false
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
   /api/explain:
@@ -812,34 +842,63 @@ paths:
       tags:
       - Events
       operationId: clearEvents
-      summary: Delete events (all, or by type, project or UUIDs)
-      description: 'With no body, or an empty JSON object, deletes every event: use it to start each test from a clean state.
+      summary: Delete events (all, by type, project or UUIDs, or by the filters of the list)
+      description: |-
+        With no body and no query, or an empty JSON object, deletes every event: use it to start each test from a clean state.
 
-        With `uuids`, only those events are deleted (`keep_pinned` and `until` still apply); `type` and `project` are then ignored.
-        Without `uuids`, `type`, `project`, `keep_pinned` and `until` combine.
+        The query takes the filters of `GET /api/events`, `since` among them:
+        `DELETE /api/events?where[level]=error&since=<cursor>`. The fields of the body narrow them. All events are
+        checked before the first one is deleted. Without `window` or `from` and `to` there is no bound of time.
 
-        A body that is not valid JSON is refused with 400 and deletes nothing.
+        With `uuids`, only those events are deleted (`keep_pinned` and `until` still apply); `type` and `project` of the
+        body are then ignored, and filters in the query are 400.
+
+        A delete is strict: an unknown parameter or field, an empty value, a page or an order (`limit`, `offset`,
+        `page`, `order`), `q`, `window`, `from`, `to` or `since` given twice or unreadable, a `window` other than `all`
+        beside `from` or `to`, an empty `uuids`, or a body that is not a JSON object is 400 and deletes nothing.
 
         Open pages get `events.cleared` over the WebSocket. With `until` its data is `until` with the `type`
         and `keep_pinned` of the request, and for a request with `uuids` the `uuids` really deleted: not a pinned or a
-        newer event that stayed, `[]` when none went. Without `until` there is no data.'
+        newer event that stayed, `[]` when none went. Filters in the query name the `uuids` deleted as well, up to
+        10 000 of them. Otherwise there is no data.
       security:
       - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/EventType'
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/Window'
+      - $ref: '#/components/parameters/Since'
+      - $ref: '#/components/parameters/FacetHost'
+      - $ref: '#/components/parameters/FacetEnv'
+      - $ref: '#/components/parameters/FacetUser'
+      - $ref: '#/components/parameters/FacetChannel'
+      - $ref: '#/components/parameters/FacetLevel'
+      - $ref: '#/components/parameters/FacetRelease'
+      - $ref: '#/components/parameters/FacetTag'
+      - $ref: '#/components/parameters/FacetTrace'
+      - $ref: '#/components/parameters/Search'
+      - $ref: '#/components/parameters/Where'
+      - $ref: '#/components/parameters/TextSearch'
+      - $ref: '#/components/parameters/Match'
       requestBody:
         required: false
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 type:
-                  type: string
-                  description: Only events of this type (`sentry`, `smtp`, `monolog`, ...)
+                  type: [string, 'null']
+                  description: Only events of this type (`sentry`, `smtp`, `monolog`, ...); empty or null is any
                 project:
-                  type: string
-                  description: Only events of this project
+                  type: [string, 'null']
+                  description: Only events of this project; empty or null is any
                 uuids:
                   type: array
+                  minItems: 1
                   items:
                     type: string
                   description: Only these events
@@ -853,10 +912,25 @@ paths:
                     `timestamp`); newer ones stay. Since 2.24.0. Not a number, zero, negative or later than the
                     server's clock is 400: take the moment from `GET /api/events/cursor`.
       responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, removed, kept_pinned]
+                properties:
+                  status:
+                    type: boolean
+                    const: true
+                  removed:
+                    type: integer
+                    description: How many events were deleted
+                  kept_pinned:
+                    type: integer
+                    description: How many matching pinned events `keep_pinned` kept
         '400':
           $ref: '#/components/responses/Error'
-        '200':
-          $ref: '#/components/responses/StatusTrue'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':

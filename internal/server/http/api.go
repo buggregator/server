@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,7 +53,10 @@ type ListLimits struct {
 //	window        — window relative to now: "24h", "15m", "7d";
 //	                "all" or "0" opt out of DefaultWindow.
 func parseListOptions(r *http.Request, lim ListLimits) event.FindOptions {
-	q := r.URL.Query()
+	return listOptions(r.URL.Query(), lim)
+}
+
+func listOptions(q url.Values, lim ListLimits) event.FindOptions {
 	opts := event.FindOptions{
 		Limit:       lim.DefaultLimit,
 		PinnedFirst: true,
@@ -332,88 +335,7 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 		writeJSON(w, previews.Described(*ev))
 	})
 
-	// Delete single event.
-	protect("DELETE /api/event/{uuid}", func(w http.ResponseWriter, r *http.Request) {
-		err := es.Delete(r.Context(), r.PathValue("uuid"))
-		if errors.Is(err, event.ErrNotFound) {
-			writeError(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		if err != nil {
-			writeError(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]any{"status": true})
-	})
-
-	// Clear events.
-	protect("DELETE /api/events", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Type       string   `json:"type"`
-			Project    string   `json:"project"`
-			UUIDs      []string `json:"uuids"`
-			KeepPinned bool     `json:"keep_pinned"`
-			// Raw: a null (a NaN in JavaScript) must not read as "no bound".
-			Until json.RawMessage `json:"until"`
-		}
-		// No body deletes everything; a body that does not parse must not.
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		var until event.Until
-		if body.Until != nil {
-			var err error
-			if until, err = event.ParseUntil(string(body.Until)); err != nil {
-				writeError(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-
-		opts := event.DeleteOptions{
-			Type:       body.Type,
-			Project:    body.Project,
-			UUIDs:      body.UUIDs,
-			KeepPinned: body.KeepPinned,
-			Until:      until,
-		}
-		// A page that is closed meanwhile must not leave the clear half done.
-		deleted, err := store.DeleteAll(context.WithoutCancel(r.Context()), opts)
-		if err != nil {
-			if len(deleted) > 0 { // a part is gone: the open pages drop those cards
-				part := opts
-				part.UUIDs = deleted
-				if part.Until == 0 { // only a notice with a bound names its events
-					part.Until = event.Until(time.Now().UnixMicro())
-				}
-				es.BroadcastCleared(part, deleted)
-			}
-			writeError(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		es.BroadcastCleared(opts, deleted)
-		writeJSON(w, map[string]any{"status": true})
-	})
-
-	// Pin event.
-	protect("POST /api/event/{uuid}/pin", func(w http.ResponseWriter, r *http.Request) {
-		uuid := r.PathValue("uuid")
-		if err := store.Pin(r.Context(), uuid); err != nil {
-			writeError(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]any{"status": "pinned"})
-	})
-
-	// Unpin event.
-	protect("DELETE /api/event/{uuid}/pin", func(w http.ResponseWriter, r *http.Request) {
-		uuid := r.PathValue("uuid")
-		if err := store.Unpin(r.Context(), uuid); err != nil {
-			writeError(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]any{"status": "unpinned"})
-	})
+	registerDeleteAPI(protect, store, previews, es)
 
 	// List projects.
 	protect("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {

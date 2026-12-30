@@ -37,6 +37,12 @@ func clearedPushes(t *testing.T, body string) (got, payloads []string) {
 // database prepared with setup.
 func clearedPushesOf(t *testing.T, body string, code int, setup ...string) (got, payloads []string) {
 	t.Helper()
+	return clearedPushesAt(t, "/api/events", body, code, setup...)
+}
+
+// clearedPushesAt is clearedPushesOf for a clear with a query.
+func clearedPushesAt(t *testing.T, target, body string, code int, setup ...string) (got, payloads []string) {
+	t.Helper()
 	db, err := storage.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +89,7 @@ func clearedPushesOf(t *testing.T, body string, code int, setup ...string) (got,
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/events", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodDelete, target, strings.NewReader(body))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 	if w.Code != code {
@@ -188,5 +194,20 @@ func TestAPI_DeleteAll_FailsHalfway_NamesWhatIsGone(t *testing.T) {
 	}
 	if notice.Until == 0 || len(notice.UUIDs) == 0 || len(notice.UUIDs) >= 63 || !strings.HasPrefix(notice.UUIDs[0], "old-") {
 		t.Errorf("notice %s, want a bound and the uuids of the batches done", payloads[0])
+	}
+}
+
+// The filters of the query are not in the notice, so it names what went; when
+// nothing did there is none.
+func TestAPI_DeleteEvents_Filters_NameWhatWent(t *testing.T) {
+	changes := `CREATE TABLE change_seq (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, store TEXT NOT NULL);
+		INSERT INTO change_seq (id, seq, store) VALUES (1, 0, 'test');
+		CREATE TABLE event_changes (seq INTEGER PRIMARY KEY, uuid TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)`
+	got, payloads := clearedPushesAt(t, "/api/events?project=shop&to=1767323001", `{"keep_pinned":true}`, http.StatusOK, changes)
+	if len(got) != 1 || got[0] != "events.project.shop" || !strings.Contains(payloads[0], `"uuids":["a"]`) || !strings.Contains(payloads[0], `"until":`) {
+		t.Errorf("pushes %v %v", got, payloads)
+	}
+	if got, _ := clearedPushesAt(t, "/api/events?type=ray", "", http.StatusOK, changes); len(got) != 0 {
+		t.Errorf("nothing went, pushes on %v", got)
 	}
 }

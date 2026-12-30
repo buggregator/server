@@ -53,6 +53,9 @@ func (s *spyStore) Scan(_ context.Context, _ event.FindOptions, _ time.Time, _ f
 }
 func (s *spyStore) Cursor(_ context.Context) (event.Cursor, error) { return event.Cursor{}, nil }
 func (s *spyStore) Delete(_ context.Context, _ string) error       { return nil }
+func (s *spyStore) CountPinned(_ context.Context, _ event.DeleteOptions) (int, error) {
+	return 0, nil
+}
 func (s *spyStore) DeleteAll(_ context.Context, _ event.DeleteOptions) ([]string, error) {
 	return nil, nil
 }

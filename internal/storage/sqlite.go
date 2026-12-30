@@ -574,8 +574,12 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) (
 		keep += " AND +" + untilCondition
 		keepArgs = append(keepArgs, opts.Until.String())
 	}
-	own := len(uuids) > 0
-	if !own {
+	if opts.Checked != nil {
+		keep += " AND NOT EXISTS (SELECT 1 FROM event_changes c WHERE c.uuid = events.uuid AND c.seq > ?)"
+		keepArgs = append(keepArgs, opts.Checked.Events.Seq)
+	}
+	own := len(uuids) > 0 && !opts.Bulk
+	if len(uuids) == 0 {
 		var newest float64
 		var err error
 		if uuids, newest, err = s.eventsToDelete(ctx, opts); err != nil {
@@ -619,6 +623,56 @@ const untilCondition = "CAST(timestamp AS REAL) <= CAST(? AS REAL)"
 // eventsToDelete lists the events opts (without UUIDs) selects now, oldest
 // first, and the time of the newest of them.
 func (s *SQLiteStore) eventsToDelete(ctx context.Context, opts event.DeleteOptions) (uuids []string, newest float64, err error) {
+	where, args := deleteConditions(opts)
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid, CAST(timestamp AS REAL) FROM events`+where+` ORDER BY CAST(timestamp AS REAL)`, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u, &newest); err != nil {
+			return nil, 0, err
+		}
+		uuids = append(uuids, u)
+	}
+	return uuids, newest, rows.Err()
+}
+
+// CountPinned implements event.Store.
+func (s *SQLiteStore) CountPinned(ctx context.Context, opts event.DeleteOptions) (int, error) {
+	opts.KeepPinned = false
+	if len(opts.UUIDs) > 0 {
+		opts.Type, opts.Project = "", ""
+	}
+	where, args := deleteConditions(opts)
+	if where == "" {
+		where = " WHERE is_pinned = 1"
+	} else {
+		where += " AND is_pinned = 1"
+	}
+	if len(opts.UUIDs) == 0 {
+		var n int
+		err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events`+where, args...).Scan(&n)
+		return n, err
+	}
+	total := 0
+	for uuids := range slices.Chunk(opts.UUIDs, 1000) {
+		of := slices.Clone(args)
+		for _, u := range uuids {
+			of = append(of, u)
+		}
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events`+where+` AND uuid IN (`+placeholders(len(uuids))+`)`, of...).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// deleteConditions is the WHERE of opts, but for its UUIDs.
+func deleteConditions(opts event.DeleteOptions) (string, []any) {
 	var args []any
 	var conditions []string
 	if opts.Type != "" {
@@ -636,23 +690,10 @@ func (s *SQLiteStore) eventsToDelete(ctx context.Context, opts event.DeleteOptio
 		conditions = append(conditions, untilCondition)
 		args = append(args, opts.Until.String())
 	}
-	query := `SELECT uuid, CAST(timestamp AS REAL) FROM events`
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
+	if len(conditions) == 0 {
+		return "", nil
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY CAST(timestamp AS REAL)`, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u, &newest); err != nil {
-			return nil, 0, err
-		}
-		uuids = append(uuids, u)
-	}
-	return uuids, newest, rows.Err()
+	return " WHERE " + strings.Join(conditions, " AND "), args
 }
 
 func (s *SQLiteStore) UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error {

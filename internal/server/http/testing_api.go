@@ -2,9 +2,7 @@ package http
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,7 +55,7 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := checkWaitParams(eventmatch.Without(q)); err != nil {
+		if err := checkFilterParams(eventmatch.Without(q), "timeout", "count", "order"); err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -93,35 +91,6 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 	})
 
 	protect("GET /api/assert/no-errors", noErrorsHandler(store, previews))
-}
-
-// checkWaitParams also refuses a tag that is not name:value, which
-// parseFacetFilters skips, and a from or to that is given twice or no time.
-func checkWaitParams(q url.Values) error {
-	allowed := []string{"type", "project", "since", "q", "timeout", "count", "order", "from", "to"}
-	for _, key := range append([]string{"tag"}, facetParams...) {
-		allowed = append(allowed, key, "not."+key)
-	}
-	if err := waitapi.CheckParams(q, allowed...); err != nil {
-		return err
-	}
-	for _, name := range []string{"q", "timeout", "count"} {
-		if len(q[name]) > 1 {
-			return fmt.Errorf("%s: given twice", name)
-		}
-	}
-	for _, name := range []string{"from", "to"} {
-		if values := q[name]; len(values) > 1 || (len(values) == 1 && parseTimeParam(values[0]) == 0) {
-			return fmt.Errorf("%s: once, as unix seconds or an RFC 3339 time", name)
-		}
-	}
-	for _, v := range slices.Concat(q["tag"], q["not.tag"]) {
-		name, value, _ := strings.Cut(v, ":")
-		if strings.TrimSpace(name) == "" || strings.TrimSpace(value) == "" {
-			return fmt.Errorf("tag: %q is not name:value", v)
-		}
-	}
-	return nil
 }
 
 // noErrorsHandler answers whether the app stayed clean in a time window.

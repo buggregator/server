@@ -248,12 +248,16 @@ func (s *EventService) Find(ctx context.Context, uuid string) (*event.Event, err
 	return nil, nil
 }
 
-// Delete removes one event and tells the open pages. An unknown uuid is
-// event.ErrNotFound and is not broadcast.
+// Delete removes one event, named as for Find, and tells the open pages. An
+// unknown uuid is event.ErrNotFound and is not broadcast.
 func (s *EventService) Delete(ctx context.Context, uuid string) error {
-	// Read first only for the project to announce it in: the store decides
-	// whether there was an event, so of two deletes at once one is told so.
-	ev, _ := s.store.FindByUUID(ctx, uuid)
+	// Read first only for its own uuid and the project to announce it in: the
+	// store decides whether there was an event, so of two deletes at once one is
+	// told so.
+	ev, _ := s.Find(ctx, uuid)
+	if ev != nil {
+		uuid = ev.UUID
+	}
 	if err := s.store.Delete(ctx, uuid); err != nil {
 		return err
 	}

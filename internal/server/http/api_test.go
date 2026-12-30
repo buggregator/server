@@ -260,8 +260,8 @@ func TestAPI_Events_CRUD(t *testing.T) {
 		t.Run("delete missing event "+uuid, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/event/"+uuid, nil))
-			if w.Code != 404 || !strings.Contains(w.Body.String(), "event not found") {
-				t.Errorf("status = %d, body = %s; want 404 event not found", w.Code, w.Body)
+			if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"deleted":0,"status":true}` {
+				t.Errorf("status = %d, body = %s; want 200 with deleted 0", w.Code, w.Body)
 			}
 		})
 	}
@@ -302,7 +302,8 @@ func TestAPI_DeleteAll_BadBody(t *testing.T) {
 		store.Store(ctx, event.Event{UUID: u, Type: "sentry", Payload: json.RawMessage(`{}`), Timestamp: 1.0, Project: "default"})
 	}
 
-	for _, body := range []string{`{"type":"sentry"`, `type=sentry`, `{"uuids":"b1"}`} {
+	for _, body := range []string{`{"type":"sentry"`, `type=sentry`, `{"uuids":"b1"}`, `{"uuids":[]}`, `{"uuids":null}`, `{"uuids":[null]}`,
+		`{"keep_pinned":null}`, `{"keep_pinned":"yes"}`, `{"type":5}`, `{"level":"error"}`, `null`, `[]`, `{} {}`} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/events", strings.NewReader(body)))
 		if w.Code != http.StatusBadRequest {

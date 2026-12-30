@@ -50,6 +50,11 @@ type DeleteOptions struct {
 	// Until leaves events newer than it in place; zero means "no bound".
 	// It applies to UUIDs too.
 	Until Until
+	// Checked leaves events changed after it in place: the caller chose UUIDs
+	// by what they were then. nil means "no bound".
+	Checked *Cursor
+	// Bulk: UUIDs are what a clear found, not events deleted each on its own.
+	Bulk bool
 }
 
 // Page is a list of events with the cursor of the moment it was read.
@@ -95,6 +100,8 @@ type Store interface {
 	// DeleteAll returns the uuids of the events it removed, also with an
 	// error: it works in batches, and those done stay done.
 	DeleteAll(ctx context.Context, opts DeleteOptions) ([]string, error)
+	// CountPinned counts the pinned events of opts: those KeepPinned keeps.
+	CountPinned(ctx context.Context, opts DeleteOptions) (int, error)
 	// UpdatePayload replaces the payload of a stored event; ErrNotFound when
 	// there is none.
 	UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error
