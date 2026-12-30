@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
@@ -43,6 +44,9 @@ func (s *spyStore) FindAll(_ context.Context, _ event.FindOptions) ([]event.Even
 }
 func (s *spyStore) List(_ context.Context, _ event.FindOptions) (event.Page, error) {
 	return event.Page{}, nil
+}
+func (s *spyStore) Walk(_ context.Context, _ event.FindOptions, _ time.Time, _ event.VisitFunc) (event.Cursor, bool, error) {
+	return event.Cursor{}, true, nil
 }
 func (s *spyStore) Cursor(_ context.Context) (event.Cursor, error) { return event.Cursor{}, nil }
 func (s *spyStore) Delete(_ context.Context, _ string) error       { return nil }

@@ -2,8 +2,10 @@ package http
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/waitapi"
@@ -60,63 +62,98 @@ func (s *subscribers) publish(ev event.Event) {
 	}
 }
 
+// Cursor implements waitapi.Waiter.
+func (s *EventService) Cursor(ctx context.Context) (event.Cursor, error) { return s.store.Cursor(ctx) }
+
 // WaitEvents implements waitapi.Waiter.
 func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error) {
 	// Subscribe before reading the store, so no event falls in between.
 	sub := s.waits.add(opts.Type, opts.Project)
 	defer s.waits.remove(sub)
 
-	allFilters := opts.Filters
-	var filters []event.FacetFilter // those the store did not apply
-
 	found := map[string]event.Event{}
-	// read goes through the events of opts, newest first, and leaves the moment
-	// it began at as the next since. The first time count matches are enough;
-	// later all changes count, as one of them may undo a match.
-	first := true
-	read := func() error {
-		var began event.Cursor
-		for opts.Offset = 0; ; opts.Offset += waitPage {
-			page, err := s.store.List(ctx, opts)
-			if err != nil {
-				return err
-			}
-			if opts.Offset == 0 {
-				began = page.Cursor
-			}
-			for _, ev := range page.Events {
-				if (match == nil || match(ev)) && event.MatchFacets(filters, s.registry.Previews().Facets(ev.Type, ev.Payload)) {
-					found[ev.UUID] = ev
-				} else {
-					delete(found, ev.UUID) // it matched before it changed
-				}
-				if first && len(found) >= count {
-					return nil
-				}
-			}
-			if len(page.Events) < waitPage {
-				break
-			}
-		}
-		// From here on every change is read, also of an event that no longer
-		// passes the filters; Go checks them.
-		first, opts.Since, filters, opts.Filters = false, &began, allFilters, nil
-		return nil
-	}
-
 	opts.PinnedFirst = false
 	opts.Limit = waitPage
-	for {
-		if err := read(); err != nil {
+	var now event.Cursor
+	for opts.Offset = 0; ; opts.Offset += waitPage {
+		page, err := s.store.List(ctx, opts)
+		if err != nil {
 			return oldestFirst(found), err
 		}
+		if opts.Offset == 0 {
+			now = page.Cursor
+		}
+		for _, ev := range page.Events {
+			if match == nil || match(ev) {
+				found[ev.UUID] = ev
+			}
+			if len(found) >= count {
+				return oldestFirst(found), nil
+			}
+		}
+		if len(page.Events) < waitPage {
+			break
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return oldestFirst(found), ctx.Err()
+		case <-sub.signal:
+		}
+		// Every change is read, also of an event that matched before it.
+		opts.Since = &now
+		next, _, err := s.store.Walk(ctx, opts, time.Time{}, func(uuid string, ev *event.Event) bool {
+			delete(found, uuid)
+			if ev != nil && (match == nil || match(*ev)) {
+				found[uuid] = *ev
+			}
+			return true
+		})
+		if err != nil {
+			return oldestFirst(found), err
+		}
+		now = next
 		if len(found) >= count {
 			events := oldestFirst(found)
 			return events[len(events)-count:], nil
 		}
+	}
+}
+
+// WaitChanges implements waitapi.Waiter.
+func (s *EventService) WaitChanges(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) (event.Page, error) {
+	sub := s.waits.add(opts.Type, opts.Project)
+	defer s.waits.remove(sub)
+
+	var page event.Page
+	for {
+		at, end, err := s.store.Walk(ctx, opts, time.Time{}, func(uuid string, ev *event.Event) bool {
+			fits := ev != nil && (match == nil || match(*ev))
+			i := slices.IndexFunc(page.Events, func(e event.Event) bool { return e.UUID == uuid })
+			if fits && i < 0 && len(page.Events) == count {
+				return false // one more is left
+			}
+			if i >= 0 {
+				page.Events = slices.Delete(page.Events, i, i+1)
+			}
+			if fits {
+				page.Events = append(page.Events, *ev)
+			}
+			return true
+		})
+		page.Cursor, page.HasMore = at, !end
+		if len(page.Events) == count {
+			return page, nil // also when the time ran out looking for more
+		}
+		if err != nil {
+			return page, err
+		}
+		opts.Since = &at
 		select {
 		case <-ctx.Done():
-			return oldestFirst(found), ctx.Err()
+			return page, ctx.Err()
 		case <-sub.signal:
 		}
 	}

@@ -14,4 +14,6 @@ func SetFacetBackfillPause(d time.Duration) (restore func()) {
 }
 
 // FindAllQuery is the query FindAll runs.
-func FindAllQuery(opts event.FindOptions) (string, []any) { return findAllQuery(opts, sinceQuery{}, sinceQuery{}) }
+func FindAllQuery(opts event.FindOptions) (string, []any) {
+	return findAllQuery(opts, sinceQuery{}, sinceQuery{})
+}

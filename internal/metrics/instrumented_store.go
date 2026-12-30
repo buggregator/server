@@ -72,6 +72,10 @@ func (s *InstrumentedStore) List(ctx context.Context, opts event.FindOptions) (e
 	return page, err
 }
 
+func (s *InstrumentedStore) Walk(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit event.VisitFunc) (event.Cursor, bool, error) {
+	return s.inner.Walk(ctx, opts, stopAt, visit)
+}
+
 func (s *InstrumentedStore) Cursor(ctx context.Context) (event.Cursor, error) {
 	return s.inner.Cursor(ctx)
 }

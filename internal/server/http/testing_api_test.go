@@ -248,6 +248,65 @@ func TestEventsWait_ChangedEvent(t *testing.T) {
 	}
 }
 
+func TestEventsOldestFirst(t *testing.T) {
+	a := newFullTestingAPI(t)
+	ids := func(body map[string]any) string {
+		out := ""
+		for _, ev := range body["data"].([]any) {
+			out += ev.(map[string]any)["payload"].(map[string]any)["message"].(string)
+		}
+		return out
+	}
+	send := func(m string) { a.send("sms", "p", `{"message":"`+m+`"}`) }
+	send("a")
+	start := a.cursor()
+	for _, m := range []string{"b", "c", "d"} {
+		send(m)
+		a.send("ray", "p", `{}`)
+	}
+	read := func(path, since string, query ...string) (string, string, any) {
+		t.Helper()
+		code, body := a.get(path, append(query, "type", "sms", "order", "oldest", "since", since)...)
+		meta, _ := body["meta"].(map[string]any)
+		if code != 200 || meta == nil {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+		return ids(body), meta["cursor"].(string), meta["has_more"]
+	}
+	for path, limit := range map[string]string{"/api/events": "limit", "/api/events/wait": "count"} {
+		got, next, more := read(path, start, limit, "2")
+		if got != "bc" || more != true {
+			t.Errorf("%s: %q, has_more %v", path, got, more)
+		}
+		if got, _, more = read(path, next, limit, "1"); got != "d" || more != false {
+			t.Errorf("%s, the rest: %q, has_more %v", path, got, more)
+		}
+	}
+	_, body := a.get("/api/events", "limit", "1")
+	if body["meta"].(map[string]any)["has_more"] != true {
+		t.Errorf("newest first: %v", body["meta"])
+	}
+
+	// The wait gets what comes meanwhile; on timeout the answer has what came.
+	_, end, _ := read("/api/events", start)
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		send("e")
+	}()
+	if got, _, _ := read("/api/events/wait", end); got != "e" {
+		t.Errorf("a new event: %q", got)
+	}
+	code, body := a.get("/api/events/wait", "type", "sms", "order", "oldest", "since", end, "count", "2", "timeout", "50ms")
+	if code != 408 || ids(body) != "e" || body["message"] != "timeout: 1 of 2 matching events after 50ms" || body["meta"] == nil {
+		t.Errorf("timeout: %d %v", code, body)
+	}
+	for _, bad := range [][]string{{"order", "oldest", "page", "1"}, {"order", "oldest", "offset", "0"}, {"order", "up"}, {"order", "oldest", "order", "oldest"}} {
+		if code, _ := a.get("/api/events", bad...); code != 400 {
+			t.Errorf("%v: %d", bad, code)
+		}
+	}
+}
+
 func TestEventsWait_Timeout(t *testing.T) {
 	a := newFullTestingAPI(t)
 	a.send("sms", "p", `{"message":"one"}`)
@@ -293,6 +352,9 @@ func TestTestingAPI_BadParameters(t *testing.T) {
 		{"/api/sms/messages/wait", []string{"phone", "1"}},
 		{"/api/assert/no-errors", []string{"projet", "shop"}},
 		{"/api/assert/no-errors", []string{"since", "yesterday"}},
+		{"/api/assert/no-errors", []string{"since", "2099-01-01T00:00:00.000000Z~deadbeef.1.1.1"}},
+		{"/api/events", []string{"since", "2099-01-01T00:00:00.000000Z~deadbeef.1.1.1"}},
+		{"/api/events/wait", []string{"type", "*", "since", "2099-01-01T00:00:00.000000Z~deadbeef.1.1.1"}},
 		{"/api/assert/no-errors", []string{"until", "yesterday"}},
 		{"/api/assert/no-errors", []string{"include", "sentry,sentri"}},
 		{"/api/assert/no-errors", []string{"fail_status", "200"}},

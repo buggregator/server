@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
 // AuthSettings holds auth info exposed via /api/settings.
@@ -154,6 +155,24 @@ func listMeta(opts event.FindOptions, returned int) map[string]any {
 	return meta
 }
 
+// listChanges is the page of ?order=oldest: up to opts.Limit events after
+// opts.Since in the order of their changes, and the cursor to go on from.
+func listChanges(ctx context.Context, store event.Store, opts event.FindOptions) (event.Page, error) {
+	var page event.Page
+	at, end, err := store.Walk(ctx, opts, time.Time{}, func(_ string, ev *event.Event) bool {
+		if ev == nil {
+			return true
+		}
+		if opts.Limit > 0 && len(page.Events) == opts.Limit {
+			return false
+		}
+		page.Events = append(page.Events, *ev)
+		return true
+	})
+	page.Cursor, page.HasMore = at, !end
+	return page, err
+}
+
 // RegisterAPI registers core API routes on the given mux.
 // authMiddleware wraps protected routes; pass a no-op when auth is disabled.
 // updateStatus gives the new-version check result for /api/settings; nil when
@@ -196,12 +215,26 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 	// List events.
 	protect("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		opts := parseListOptions(r, listLimits)
-		var err error
-		if opts.Since, err = event.SinceParam(r.URL.Query()); err != nil {
+		now, err := store.Cursor(r.Context())
+		if err != nil {
+			writeError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if opts.Since, err = event.SinceParam(r.URL.Query(), now); err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		page, err := store.List(r.Context(), opts)
+		oldest, err := waitapi.OldestFirst(r.URL.Query())
+		if err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var page event.Page
+		if oldest {
+			page, err = listChanges(r.Context(), store, opts)
+		} else {
+			page, err = store.List(r.Context(), opts)
+		}
 		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -212,6 +245,7 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 		}
 		meta := listMeta(opts, len(events))
 		meta["cursor"] = page.Cursor.String()
+		meta["has_more"] = page.HasMore
 		writeJSON(w, map[string]any{"data": events, "meta": meta})
 	})
 
