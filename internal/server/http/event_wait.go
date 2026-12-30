@@ -1,6 +1,7 @@
 package http
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"sync"
@@ -11,9 +12,6 @@ import (
 )
 
 var _ waitapi.Waiter = (*EventService)(nil)
-
-// waitPage is how many stored events WaitEvents reads at once.
-const waitPage = 100
 
 // subscribers wakes the open waits when an event is stored or changed.
 type subscribers struct {
@@ -65,34 +63,22 @@ func (s *subscribers) publish(ev event.Event) {
 func (s *EventService) Cursor(ctx context.Context) (event.Cursor, error) { return s.store.Cursor(ctx) }
 
 // WaitEvents implements waitapi.Waiter.
-func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error) {
+func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, count int, match event.MatchFunc) ([]event.Event, error) {
 	// Subscribe before reading the store, so no event falls in between.
 	sub := s.waits.add(opts.Type, opts.Project)
 	defer s.waits.remove(sub)
 
+	fits, failed := matcher(match)
 	found := map[string]event.Event{}
 	opts.PinnedFirst = false
-	opts.Limit = waitPage
-	var now event.Cursor
-	for opts.Offset = 0; ; opts.Offset += waitPage {
-		page, err := s.store.List(ctx, opts)
-		if err != nil {
-			return oldestFirst(found), err
+	now, _, err := s.store.Scan(ctx, opts, time.Time{}, func(ev event.Event) bool {
+		if fits(&ev) {
+			found[ev.UUID] = ev
 		}
-		if opts.Offset == 0 {
-			now = page.Cursor
-		}
-		for _, ev := range page.Events {
-			if match == nil || match(ev) {
-				found[ev.UUID] = ev
-			}
-			if len(found) >= count {
-				return oldestFirst(found), nil
-			}
-		}
-		if len(page.Events) < waitPage {
-			break
-		}
+		return len(found) < count && *failed == nil
+	})
+	if err = cmp.Or(*failed, err); err != nil || len(found) >= count {
+		return oldestFirst(found), err
 	}
 
 	for {
@@ -105,12 +91,12 @@ func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, c
 		opts.Since = &now
 		next, _, err := s.store.Walk(ctx, opts, time.Time{}, func(uuid string, ev *event.Event) bool {
 			delete(found, uuid)
-			if ev != nil && (match == nil || match(*ev)) {
+			if fits(ev) {
 				found[uuid] = *ev
 			}
-			return true
+			return *failed == nil
 		})
-		if err != nil {
+		if err = cmp.Or(*failed, err); err != nil {
 			return oldestFirst(found), err
 		}
 		now = next
@@ -122,18 +108,20 @@ func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, c
 }
 
 // WaitChanges implements waitapi.Waiter.
-func (s *EventService) WaitChanges(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) (event.Page, error) {
+func (s *EventService) WaitChanges(ctx context.Context, opts event.FindOptions, count int, match event.MatchFunc) (event.Page, error) {
 	sub := s.waits.add(opts.Type, opts.Project)
 	defer s.waits.remove(sub)
 
+	fits, failed := matcher(match)
 	found := waitapi.Collector[event.Event]{Count: count}
 	for {
 		at, end, err := s.store.Walk(ctx, opts, time.Time{}, func(uuid string, ev *event.Event) bool {
-			if ev == nil || (match != nil && !match(*ev)) {
-				return found.Visit(uuid, event.Event{}, false)
+			if !fits(ev) {
+				return *failed == nil && found.Visit(uuid, event.Event{}, false)
 			}
 			return found.Visit(uuid, *ev, true)
 		})
+		err = cmp.Or(*failed, err)
 		page := event.Page{Events: found.Items, Cursor: at, HasMore: !end}
 		if found.Full() {
 			return page, nil // also when the time ran out looking for more
@@ -148,6 +136,34 @@ func (s *EventService) WaitChanges(ctx context.Context, opts event.FindOptions, 
 		case <-sub.signal:
 		}
 	}
+}
+
+// matcher makes a condition one the store can call: nil, a deleted event, does
+// not fit, and the first error of match stays in failed.
+func matcher(match event.MatchFunc) (fits func(*event.Event) bool, failed *error) {
+	failed = new(error)
+	return func(ev *event.Event) bool {
+		if ev == nil || *failed != nil {
+			return false
+		}
+		if match == nil {
+			return true
+		}
+		ok, err := match(*ev)
+		if err != nil {
+			*failed = err
+		}
+		return ok && err == nil
+	}, failed
+}
+
+// Describe implements waitapi.Waiter.
+func (s *EventService) Describe(events []event.Event) []event.Described {
+	out := make([]event.Described, len(events))
+	for i, ev := range events {
+		out[i] = s.registry.Previews().Described(ev)
+	}
+	return out
 }
 
 func oldestFirst(found map[string]event.Event) []event.Event {

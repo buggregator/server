@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/eventmatch"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/internal/waitapi"
 )
@@ -73,6 +74,8 @@ type logFilter struct {
 	projects                                  []string // any of them
 	channel, service, traceID, spanID, search string
 	from, to                                  time.Time
+
+	match *eventmatch.Text // a pattern over what search reads, checked in Go
 
 	since *event.Cursor // added after it (a Monolog record: or replaced)
 	now   event.Cursor  // of the state read, for since
@@ -244,7 +247,7 @@ func (f logFilter) relation(skip string) (string, []any) {
 	// value of the attributes (Monolog context/extra, Sentry/OTel
 	// attributes). Values are read unescaped through json_tree; keys and
 	// the "type" of a Sentry {value, type} pair are not searched.
-	for _, term := range searchTerms(f.search) {
+	for _, term := range event.SearchTerms(f.search) {
 		conds = append(conds, `(instr(lower(COALESCE(body, '')), lower(?)) > 0 OR EXISTS (
 			SELECT 1 FROM json_tree(CASE WHEN json_valid(attributes) THEN attributes END) a
 			WHERE a.type IN ('text', 'integer', 'real')
@@ -261,22 +264,6 @@ func (f logFilter) relation(skip string) (string, []any) {
 		args = append(args, unixSeconds(f.to))
 	}
 	return "FROM (" + strings.Join(branches, " UNION ALL ") + ") WHERE " + strings.Join(conds, " AND "), args
-}
-
-// searchTerms splits a search into words; text in double quotes stays one
-// phrase. An unclosed quote runs to the end.
-func searchTerms(search string) []string {
-	var terms []string
-	for i, part := range strings.Split(search, `"`) {
-		if i%2 == 1 {
-			if p := strings.TrimSpace(part); p != "" {
-				terms = append(terms, p)
-			}
-			continue
-		}
-		terms = append(terms, strings.Fields(part)...)
-	}
-	return terms
 }
 
 // traceLogCount counts a trace's logs from every source; project narrows
@@ -353,6 +340,9 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
+	if f.match, err = matchParam(r.URL.Query()); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	oldest, err := waitapi.OldestFirst(r.URL.Query())
 	if err != nil {
 		return nil, http.StatusBadRequest, err
@@ -370,16 +360,30 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if f.since, err = event.SinceParam(r.URL.Query(), f.now); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
-	rel, args := f.relation("")
-
-	var total int
-	if err := tx.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err != nil {
-		return nil, http.StatusInternalServerError, err
+	total, data := 0, []map[string]any{}
+	incomplete := false
+	if f.match == nil {
+		rel, args := f.relation("")
+		if err = tx.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err == nil && !oldest {
+			data, err = newestLogs(r.Context(), tx, f, limit, offset)
+		}
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
 	}
-	data := []map[string]any{}
+	var ids []string
+	if f.match != nil {
+		if ids, err = logIDs(r.Context(), tx, f); err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+	}
+	_ = tx.Rollback() // see scanLogs
+	stopAt := time.Now().Add(eventmatch.ListTime)
 	if oldest {
-		_ = tx.Rollback()
-		at, end, err := walkLogs(r.Context(), db, f, time.Time{}, func(_ string, line map[string]any) bool {
+		if f.match == nil {
+			stopAt = time.Time{}
+		}
+		at, end, err := walkLogs(r.Context(), db, f, stopAt, func(_ string, line map[string]any) bool {
 			if line == nil {
 				return true
 			}
@@ -390,38 +394,204 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 			return true
 		})
 		if err != nil {
-			return nil, http.StatusInternalServerError, err
+			return nil, logErrorCode(err), err
 		}
-		return map[string]any{"data": data, "meta": map[string]any{
-			"total": total, "limit": limit, "cursor": at.String(), "has_more": !end,
-		}}, http.StatusOK, nil
+		meta := map[string]any{"limit": limit, "cursor": at.String(), "has_more": !end}
+		if f.match != nil {
+			// The lines come first; the count has what they left of the time.
+			if least := time.Now().Add(time.Second); stopAt.Before(least) {
+				stopAt = least
+			}
+			end, err := scanLogs(r.Context(), db, f, ids, stopAt, func(map[string]any) bool { total++; return true })
+			if err != nil {
+				return nil, logErrorCode(err), err
+			}
+			if !end {
+				meta["incomplete"] = true
+			}
+		}
+		meta["total"] = total
+		return map[string]any{"data": data, "meta": meta}, http.StatusOK, nil
 	}
-	if data, err = newestLogs(r.Context(), tx, f, limit, offset); err != nil {
-		return nil, http.StatusInternalServerError, err
+	if f.match != nil {
+		// The count takes every line anyway: the page is cut out of them.
+		end, err := scanLogs(r.Context(), db, f, ids, stopAt, func(line map[string]any) bool {
+			if total++; total > offset && len(data) < limit {
+				data = append(data, line)
+			}
+			return true
+		})
+		if err != nil {
+			return nil, logErrorCode(err), err
+		}
+		incomplete = !end
 	}
 	res := withCursor(listResponse(data, total, currentPage(offset, limit), limit), f.now)
-	res["meta"].(map[string]any)["has_more"] = offset+len(data) < total
+	meta := res["meta"].(map[string]any)
+	meta["has_more"] = incomplete || offset+len(data) < total
+	if incomplete {
+		meta["incomplete"] = true
+	}
 	return res, http.StatusOK, nil
+}
+
+// matchParam reads ?match=, which ?search= excludes.
+func matchParam(q url.Values) (*eventmatch.Text, error) {
+	if !q.Has("match") {
+		return nil, nil
+	}
+	if strings.TrimSpace(q.Get("search")) == "" {
+		q.Del("search") // the lists read an empty one as absent
+	}
+	return eventmatch.ParseText(q)
+}
+
+// logErrorCode: a pattern that takes too long is a bad request.
+func logErrorCode(err error) int {
+	var limit *eventmatch.LimitError
+	if errors.As(err, &limit) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+// matchesLine reports whether the pattern of f matches the message of a line
+// or a string or number among the values of its attributes, as search reads
+// them.
+func (f logFilter) matchesLine(line map[string]any) (bool, error) {
+	if f.match == nil {
+		return true, nil
+	}
+	body, _ := line["body"].(string)
+	texts := []func() string{func() string { return body }}
+	var add func(v any)
+	add = func(v any) {
+		switch v := v.(type) {
+		case string:
+			texts = append(texts, func() string { return v })
+		case float64:
+			texts = append(texts, func() string { return event.ScalarString(v) })
+		case []any:
+			for _, item := range v {
+				add(item)
+			}
+		case map[string]any:
+			_, typed := v["value"]
+			for k, item := range v {
+				if k != "type" || !typed { // a Sentry {value, type} pair
+					add(item)
+				}
+			}
+		}
+	}
+	add(line["attributes"])
+	return f.match.Matches(texts...)
 }
 
 // newestLogs reads a page of the lines of f, the newest first.
 func newestLogs(ctx context.Context, q storage.Querier, f logFilter, limit, offset int) ([]map[string]any, error) {
+	data := []map[string]any{}
+	if f.match != nil {
+		ids, err := logIDs(ctx, q, f)
+		if err != nil {
+			return nil, err
+		}
+		_, err = scanLogs(ctx, q, f, ids, time.Time{}, func(line map[string]any) bool {
+			data = append(data, line)
+			return len(data) < offset+limit
+		})
+		return data[min(offset, len(data)):], err
+	}
 	rel, args := f.relation("")
-	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel+`
-		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel+` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := scanLines(rows)
+	return append(data, lines...), err
+}
+
+// logIDs lists the lines of f by id, the newest first, without the pattern.
+func logIDs(ctx context.Context, q storage.Querier, f logFilter) ([]string, error) {
+	rel, args := f.relation("")
+	rows, err := q.QueryContext(ctx, `SELECT id `+rel+` ORDER BY ts DESC, id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	data := []map[string]any{}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// logChunk is how many lines are read at once to check the pattern on them.
+const logChunk = 50
+
+// scanLogs visits those lines of ids that match the pattern of f, until visit
+// refuses one or past stopAt; end tells that none was left out. It holds no
+// query while it checks: the in-memory database has one connection, and the
+// events that come meanwhile are waiting for it.
+func scanLogs(ctx context.Context, q storage.Querier, f logFilter, ids []string, stopAt time.Time, visit func(line map[string]any) bool) (end bool, err error) {
+	for part := range slices.Chunk(ids, logChunk) {
+		lines, err := logsByID(ctx, q, f, part)
+		if err != nil {
+			return false, err
+		}
+		for _, id := range part {
+			if line := lines[id]; line != nil {
+				ok, err := f.matchesLine(line)
+				if err != nil {
+					return false, err
+				}
+				if ok && !visit(line) {
+					return false, nil
+				}
+			}
+			if !stopAt.IsZero() && time.Now().After(stopAt) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// logsByID reads those lines of ids that pass f, by id; not its pattern.
+func logsByID(ctx context.Context, q storage.Querier, f logFilter, ids []string) (map[string]map[string]any, error) {
+	f.ids = nil
+	for _, id := range ids {
+		f.ids = append(f.ids, id)
+	}
+	f.since = nil // the ids are of it
+	rel, args := f.relation("")
+	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel, args...)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := scanLines(rows)
+	found := make(map[string]map[string]any, len(lines))
+	for _, line := range lines {
+		found[line["id"].(string)] = line
+	}
+	return found, err
+}
+
+func scanLines(rows *sql.Rows) ([]map[string]any, error) {
+	defer rows.Close()
+	var lines []map[string]any
 	for rows.Next() {
 		line, err := scanLog(rows)
 		if err != nil {
 			return nil, err
 		}
-		data = append(data, line)
+		lines = append(lines, line)
 	}
-	return data, rows.Err()
+	return lines, rows.Err()
 }
 
 // walkLogs visits the lines added after f.since, in the order the server added
@@ -470,26 +640,24 @@ func walkLogs(ctx context.Context, db *sql.DB, f logFilter, stopAt time.Time, vi
 			return all[:min(len(all), storage.WalkWindow)], err
 		},
 		Read: func(ctx context.Context, changes []storage.Change) (map[string]map[string]any, error) {
-			f := f
-			f.ids = nil
-			for _, c := range changes {
-				f.ids = append(f.ids, c.ID)
+			ids := make([]string, len(changes))
+			for i, c := range changes {
+				ids[i] = c.ID
 			}
-			rel, args := f.relation("")
-			rows, err := db.QueryContext(ctx, `SELECT `+logColumns+` `+rel, args...)
+			lines, err := logsByID(ctx, db, f, ids)
 			if err != nil {
 				return nil, err
 			}
-			defer rows.Close()
-			lines := map[string]map[string]any{}
-			for rows.Next() {
-				line, err := scanLog(rows)
+			for id, line := range lines {
+				ok, err := f.matchesLine(line)
 				if err != nil {
 					return nil, err
 				}
-				lines[line["id"].(string)] = line
+				if !ok {
+					delete(lines, id)
+				}
 			}
-			return lines, rows.Err()
+			return lines, nil
 		},
 	}
 	return w.Walk(ctx, now, since, stopAt, visit)
@@ -506,7 +674,7 @@ func handleTraceRelated(db *sql.DB) http.HandlerFunc {
 		q.Set("trace_id", traceID)
 		q.Del("page")
 		q.Set("limit", "200")
-		for _, k := range []string{"source", "level", "channel", "service", "search", "from", "to", "window"} {
+		for _, k := range []string{"source", "level", "channel", "service", "search", "match", "from", "to", "window"} {
 			q.Del(k)
 		}
 		lr := r.Clone(r.Context())

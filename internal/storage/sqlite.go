@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	_ "modernc.org/sqlite"
@@ -267,8 +269,19 @@ type sinceQuery struct {
 
 // findAllQuery builds the query of FindAll. With PinnedFirst its order is the
 // one of the events_idx_feed* indexes (migration 000058).
-func findAllQuery(opts event.FindOptions, since, upTo sinceQuery) (string, []any) {
-	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
+func findAllQuery(opts event.FindOptions, since, upTo sinceQuery, by findPlan) (string, []any) {
+	return eventsQuery(`uuid, type, payload, timestamp, project, is_pinned, replace_key`, opts, since, upTo, by, nil)
+}
+
+// eventsQuery is findAllQuery for any columns; with after, for the events that
+// come after that one in the order, of its pin only.
+func eventsQuery(columns string, opts event.FindOptions, since, upTo sinceQuery, by findPlan, after *scanPlace) (string, []any) {
+	query := `SELECT ` + columns + ` FROM events`
+	if by == byTime && opts.PinnedFirst {
+		query += ` INDEXED BY events_idx_feed`
+	} else if by == byTime {
+		query += ` INDEXED BY events_idx_time`
+	}
 	conditions, args := eventConditions(opts, "", "")
 	if since.uuids != "" {
 		if since.few {
@@ -281,7 +294,15 @@ func findAllQuery(opts event.FindOptions, since, upTo sinceQuery) (string, []any
 		conditions = append(conditions, "uuid NOT IN ("+upTo.uuids+")")
 		args = append(args, upTo.args...)
 	}
-	if opts.PinnedFirst {
+	if after != nil {
+		const ts = "CAST(timestamp AS REAL)"
+		conditions = append(conditions, ts+" <= ?", "("+ts+" < ? OR rowid < ?)")
+		args = append(args, after.ts, after.ts, after.rowid)
+		if opts.PinnedFirst {
+			conditions = append(conditions, "is_pinned = ?")
+			args = append(args, after.pinned)
+		}
+	} else if opts.PinnedFirst {
 		// Always true: it lets the index seek the time window among the pinned
 		// and among the rest, instead of reading every entry.
 		conditions = append(conditions, "is_pinned IN (0, 1)")
@@ -290,11 +311,17 @@ func findAllQuery(opts event.FindOptions, since, upTo sinceQuery) (string, []any
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
 
-	if opts.PinnedFirst {
-		query += " ORDER BY is_pinned DESC, CAST(timestamp AS REAL) DESC"
-	} else {
-		query += " ORDER BY timestamp DESC"
+	order := "CAST(timestamp AS REAL) DESC"
+	if by == bySort {
+		order = "+" + order // keeps the indexes of the time out
 	}
+	if after != nil || columns == scanColumns {
+		order += ", rowid DESC" // as an index has them
+	}
+	if opts.PinnedFirst {
+		order = "is_pinned DESC, " + order
+	}
+	query += " ORDER BY " + order
 
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", opts.Limit)
@@ -312,25 +339,164 @@ func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]ev
 }
 
 func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Event, error) {
-	var since sinceQuery
+	rows, err := findRows(ctx, q, opts)
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
+}
+
+// scanPlace is an event in the order of a scan: by the pin, the time and the row.
+type scanPlace struct {
+	uuid   string
+	pinned int
+	ts     float64
+	rowid  int64
+}
+
+const scanColumns = `uuid, is_pinned, CAST(timestamp AS REAL), rowid`
+
+// scanWindow is how many events a scan along an index looks up at once.
+var scanWindow = 500
+
+// Scan implements event.Store. It reads in short queries and holds none while
+// visit checks an event: the in-memory database has one connection, and the
+// events that come meanwhile are waiting for it.
+func (s *SQLiteStore) Scan(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit func(event.Event) bool) (event.Cursor, bool, error) {
+	now, err := Now(ctx, s.db)
+	if err != nil {
+		return now, false, err
+	}
+	if opts.UpTo == nil {
+		opts.UpTo = &now // what changes from here on is after the cursor
+	}
+	by, err := planOf(ctx, s.db, opts)
+	if err != nil {
+		return now, false, err
+	}
+	// Along an index each window is found where the last one ended. What has to
+	// be found first and sorted is listed at once, without its payloads.
+	limit := scanWindow
+	if by == bySort || opts.Since != nil || len(opts.Filters) > 0 || opts.Search != "" {
+		limit = 0
+	}
+	opts.Limit, opts.Offset = limit, 0
+
+	var after *scanPlace
+	chunk := 10
+	for {
+		window, err := s.scanPlaces(ctx, opts, by, after)
+		if err != nil {
+			return now, false, err
+		}
+		last := limit == 0 || len(window) < limit
+		switch {
+		case !last:
+			next := window[len(window)-1]
+			after = &next
+		case limit > 0 && opts.PinnedFirst && after != nil && after.pinned == 1:
+			after, last = &scanPlace{ts: math.MaxFloat64}, false // the pinned are done
+		}
+		for len(window) > 0 {
+			part := window[:min(chunk, len(window))]
+			window = window[len(part):]
+			chunk = min(chunk*2, walkChunk)
+			events, err := s.readScanned(ctx, part, now)
+			if err != nil {
+				return now, false, err
+			}
+			for _, p := range part {
+				ev, ok := events[p.uuid]
+				if !ok {
+					continue // deleted or changed meanwhile
+				}
+				if !visit(*ev) || (!stopAt.IsZero() && time.Now().After(stopAt)) {
+					return now, false, nil
+				}
+			}
+		}
+		if last {
+			return now, true, nil
+		}
+	}
+}
+
+// scanPlaces looks up the events of opts after a place (nil: from the first).
+func (s *SQLiteStore) scanPlaces(ctx context.Context, opts event.FindOptions, by findPlan, after *scanPlace) ([]scanPlace, error) {
+	since, upTo, err := cursorQueries(ctx, s.db, &opts)
+	if err != nil {
+		return nil, err
+	}
+	query, args := eventsQuery(scanColumns, opts, since, upTo, by, after)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var places []scanPlace
+	for rows.Next() {
+		var p scanPlace
+		if err := rows.Scan(&p.uuid, &p.pinned, &p.ts, &p.rowid); err != nil {
+			return nil, err
+		}
+		places = append(places, p)
+	}
+	return places, rows.Err()
+}
+
+// readScanned reads the events of places that did not change since now.
+func (s *SQLiteStore) readScanned(ctx context.Context, places []scanPlace, now event.Cursor) (map[string]*event.Event, error) {
+	args := make([]any, 0, len(places)+1)
+	for _, p := range places {
+		args = append(args, p.uuid)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events
+		WHERE uuid IN (`+placeholders(len(places))+`)
+			AND NOT EXISTS (SELECT 1 FROM event_changes c WHERE c.uuid = events.uuid AND c.seq > ?)`, append(args, now.Events.Seq)...)
+	if err != nil {
+		return nil, err
+	}
+	events, err := scanEvents(rows)
+	found := make(map[string]*event.Event, len(events))
+	for i := range events {
+		found[events[i].UUID] = &events[i]
+	}
+	return found, err
+}
+
+func findRows(ctx context.Context, q Querier, opts event.FindOptions) (*sql.Rows, error) {
+	since, upTo, err := cursorQueries(ctx, q, &opts)
+	if err != nil {
+		return nil, err
+	}
+	by, err := planOf(ctx, q, opts)
+	if err != nil {
+		return nil, err
+	}
+	query, args := findAllQuery(opts, since, upTo, by)
+	return q.QueryContext(ctx, query, args...)
+}
+
+// cursorQueries are Since and UpTo of opts as queries; an UpTo that goes by its
+// time becomes the To.
+func cursorQueries(ctx context.Context, q Querier, opts *event.FindOptions) (since, upTo sinceQuery, err error) {
 	if opts.Since != nil {
 		now, err := Now(ctx, q)
 		if err != nil {
-			return nil, err
+			return since, upTo, err
 		}
 		since.uuids, since.args = EventsSince(*opts.Since, now, opts.Since.Events)
 		var n int
 		if err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM (%s) LIMIT %d)`, since.uuids, sinceFew+1),
 			since.args...).Scan(&n); err != nil {
-			return nil, err
+			return since, upTo, err
 		}
 		since.few = n <= sinceFew
 	}
-	var upTo sinceQuery
 	if opts.UpTo != nil {
 		now, err := Now(ctx, q)
 		if err != nil {
-			return nil, err
+			return since, upTo, err
 		}
 		if ByPlace(*opts.UpTo, now, opts.UpTo.Events) {
 			upTo.uuids, upTo.args = EventsSince(*opts.UpTo, now, opts.UpTo.Events)
@@ -338,12 +504,45 @@ func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Ev
 			opts.To = opts.UpTo.Seconds()
 		}
 	}
-	query, args := findAllQuery(opts, since, upTo)
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
+	return since, upTo, nil
+}
+
+// findPlan is how FindAll reads the events in the order of their time.
+type findPlan int
+
+const (
+	asPlanned findPlan = iota // SQLite chooses
+	byTime                    // along the index of the time, past those that do not match
+	bySort                    // finds what matches and sorts it
+)
+
+// findFew is up to how many events of the types and projects asked for are
+// found by them and sorted. More are read along the index of the time: they are
+// met soon enough, and sorting would read all of them.
+var findFew = 5000
+
+// planOf chooses the plan SQLite has no figures for: how many events the types
+// and projects have.
+func planOf(ctx context.Context, q Querier, opts event.FindOptions) (findPlan, error) {
+	if len(opts.Types)+len(opts.Projects) == 0 && (opts.PinnedFirst || opts.Type+opts.Project == "") {
+		return asPlanned, nil // an index has the order and the condition
 	}
-	return scanEvents(rows)
+	if opts.Since != nil || len(opts.Filters) > 0 || opts.Search != "" {
+		if opts.PinnedFirst {
+			return asPlanned, nil
+		}
+		return bySort, nil
+	}
+	conds, args := eventConditions(event.FindOptions{Type: opts.Type, Types: opts.Types, Project: opts.Project, Projects: opts.Projects}, "", "")
+	var n int
+	if err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE %s LIMIT %d)`,
+		strings.Join(conds, " AND "), findFew+1), args...).Scan(&n); err != nil {
+		return asPlanned, err
+	}
+	if n > findFew {
+		return byTime, nil
+	}
+	return bySort, nil
 }
 
 func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {

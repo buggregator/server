@@ -63,7 +63,7 @@ func TestWaitChanges_CursorOnTimeout(t *testing.T) {
 	}()
 	for range waits {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-		page, err := es.WaitChanges(ctx, event.FindOptions{Since: &c}, 1, func(event.Event) bool { return false })
+		page, err := es.WaitChanges(ctx, event.FindOptions{Since: &c}, 1, func(event.Event) (bool, error) { return false, nil })
 		cancel()
 		if page.Cursor.Store == "" {
 			bad++

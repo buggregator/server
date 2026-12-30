@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/eventmatch"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/internal/waitapi"
@@ -76,13 +77,14 @@ func checkWait(q url.Values, repeated []string, allowed ...string) error {
 	return nil
 }
 
-// waitParams reads the parameters every wait takes.
-func waitParams(r *http.Request, db *sql.DB) (waitapi.Params, error) {
+// waitParams reads the parameters every wait takes; code is the status of err.
+func waitParams(r *http.Request, db *sql.DB) (p waitapi.Params, code int, err error) {
 	now, err := storage.Now(r.Context(), db)
 	if err != nil {
-		return waitapi.Params{}, err
+		return p, http.StatusInternalServerError, err
 	}
-	return waitapi.ParseParams(r.URL.Query(), now)
+	p, err = waitapi.ParseParams(r.URL.Query(), now)
+	return p, http.StatusBadRequest, err
 }
 
 // handleTracesWait is GET /api/traces/wait: the long poll of GET /api/traces.
@@ -92,11 +94,12 @@ func handleTracesWait(db *sql.DB) http.HandlerFunc {
 		q := r.URL.Query()
 		err := checkWait(q, nil, "environment", "release", "name", "min_duration", "has_errors")
 		var p waitapi.Params
+		code := http.StatusBadRequest
 		if err == nil {
-			p, err = waitParams(r, db)
+			p, code, err = waitParams(r, db)
 		}
 		if err != nil {
-			waitapi.Error(w, err.Error(), http.StatusBadRequest)
+			waitapi.Error(w, err.Error(), code)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), p.Timeout)
@@ -129,14 +132,21 @@ func handleTracesWait(db *sql.DB) http.HandlerFunc {
 func handleLogsWait(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		err := checkWait(q, []string{"project"}, "level", "channel", "trace_id", "span_id", "search", "order")
+		err := checkWait(q, []string{"project"}, "level", "channel", "trace_id", "span_id", "search", "match", "order")
 		var p waitapi.Params
+		code := http.StatusBadRequest
 		if err == nil {
-			p, err = waitParams(r, db)
+			p, code, err = waitParams(r, db)
 		}
 		var f logFilter
 		if err == nil {
 			f, err = parseLogFilter(r)
+		}
+		if err == nil {
+			f.match, err = eventmatch.ParseText(q)
+			if q.Has("search") {
+				f.match = nil // the filter has it
+			}
 		}
 		switch {
 		case err != nil:
@@ -144,11 +154,9 @@ func handleLogsWait(db *sql.DB) http.HandlerFunc {
 			err = errors.New("source: no value in it")
 		case q.Has("level") && len(f.levels) == 0:
 			err = errors.New("level: no value in it")
-		case q.Has("search") && len(searchTerms(f.search)) == 0:
-			err = errors.New("search: no value in it")
 		}
 		if err != nil {
-			waitapi.Error(w, err.Error(), http.StatusBadRequest)
+			waitapi.Error(w, err.Error(), code)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), p.Timeout)
