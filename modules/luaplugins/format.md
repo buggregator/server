@@ -21,7 +21,7 @@ Helpers: string, table, math, utf8, json.encode(value) (indented, keys sorted), 
 Card: title; labels: a list of text or { text, color }, color gray, blue, green, yellow or red; blocks, each with an optional title:
 { type = "text", text = … }, { type = "labels", labels = … }, { type = "keyvalue", items = { { key, value }, … } }, { type = "table", columns = { … }, rows = { { … }, … } }, { type = "code", code = …, language = "json" }.
 Caps: 500 ms, 128 MB of memory, title 300 characters, 20 labels of 100 characters, 50 blocks, 500 rows or items a block, 20 columns, 512 KB of text.
-Only JSON objects and lists of at most 1 MB, and for a plugin with takes.format XML of at most 4 MB, that no built-in module took reach a plugin. Plugins are asked in name order, the first that takes a request makes the card.
+Only JSON objects and lists of at most 1 MB (4 MB for a plugin with takes.format = "any"), and for a plugin with takes.format "xml" or "any" XML of at most 4 MB, that no built-in module took reach a plugin. Plugins are asked in name order, the first that takes a request makes the card.
 To answer the sender of a request add to the card reply = { status = 201, headers = { ["X-Id"] = "7" }, body = json.encode({ ok = true }) } (all optional; status 200, Content-Type application/json; body is text).
 
 A plugin with a TCP port of its own has listen. The server opens the port, cuts the stream into messages and sends the reply:

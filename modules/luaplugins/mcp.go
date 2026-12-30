@@ -61,7 +61,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	})
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "plugin_examples",
-		Description: "Ready Lua plugins inside this server: reports of tests (PHPUnit and others) and linters, webhooks of known services, protocols over TCP. about says how to send to each; added: a plugin of that name is there already. " +
+		Description: "Ready Lua plugins inside this server: reports of tests (PHPUnit and others), linters, security scanners, coverage, k6, background jobs and AI agents, webhooks of known services, protocols over TCP. about says how to send to each; added: a plugin of that name is there already. " +
 			"To add one: plugin_save with example.",
 	}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
 		list := m.examples()

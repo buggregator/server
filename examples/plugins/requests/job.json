@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "seconds": 42,
+  "items": {
+    "orders sent": 1211,
+    "orders skipped": 3
+  },
+  "output": "SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded"
+}

@@ -132,7 +132,7 @@ func TestNotTaken(t *testing.T) {
 	} {
 		if name == "too large" {
 			r := httptest.NewRequest("POST", "/", strings.NewReader(body))
-			if r.ContentLength = maxXML + 1; m.HTTPHandler().Match(r) {
+			if r.ContentLength = maxReport + 1; m.HTTPHandler().Match(r) {
 				t.Error("a too large body is matched")
 			}
 			r.ContentLength = -1 // chunked: the size shows only while reading

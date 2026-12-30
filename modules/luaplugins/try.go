@@ -191,7 +191,10 @@ func (out *tryResult) run(ctx context.Context, w *process, in tryInput, ev *even
 	if err != nil {
 		return err
 	}
-	if !res.Info.reads(req.format()) {
+	if !res.Info.reads(req.format(), len(req.Body)) {
+		if len(req.Body) > maxBody {
+			return refuse(http.StatusUnprocessableEntity, "the event's JSON is over %d MB: only a plugin with takes.format = \"any\" gets it", maxBody>>20)
+		}
 		out.Why = "format"
 		return nil
 	}
