@@ -138,6 +138,13 @@ func (s *InstrumentedStore) DeleteAll(ctx context.Context, opts event.DeleteOpti
 	return uuids, err
 }
 
+func (s *InstrumentedStore) CountPinned(ctx context.Context, opts event.DeleteOptions) (int, error) {
+	start := time.Now()
+	n, err := s.inner.CountPinned(ctx, opts)
+	s.collector.StorageQueryDuration.WithLabelValues("count_pinned").Observe(time.Since(start).Seconds())
+	return n, err
+}
+
 func (s *InstrumentedStore) UpdatePayload(ctx context.Context, uuid string, payload json.RawMessage) error {
 	start := time.Now()
 	err := s.inner.UpdatePayload(ctx, uuid, payload)
