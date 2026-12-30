@@ -58,7 +58,7 @@ func Parse(q url.Values, views *event.PreviewRegistry) (*Conditions, error) {
 			if strings.TrimSpace(v) == "" {
 				return nil, fmt.Errorf("%s: empty, leave it out instead", name)
 			}
-			re, err := wildcard(v)
+			re, err := Wildcard(v)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
@@ -86,8 +86,8 @@ func Without(q url.Values) url.Values {
 	return rest
 }
 
-// wildcard matches a whole value in any case, with * for any characters.
-func wildcard(value string) (*regexp.Regexp, error) {
+// Wildcard matches a whole value in any case, with * for any characters.
+func Wildcard(value string) (*regexp.Regexp, error) {
 	parts := strings.Split(value, "*")
 	for i := range parts {
 		parts[i] = regexp.QuoteMeta(parts[i])

@@ -4898,6 +4898,360 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
+  /api/traces/find:
+    get:
+      tags:
+      - Traces
+      operationId: findTraces
+      summary: Find traces, with a root transaction or without, by the whole trace and its spans
+      description: >-
+        The traces changed after `since`, the least recently changed first: pass `meta.cursor` as `since` to read on while
+        `meta.has_more`. A request looks for up to 5 s, so `has_more` may come with fewer rows than `limit`, even none.
+        An unknown, empty, unreadable or repeated parameter is 400.
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/Since'
+      - name: order
+        in: query
+        description: '`newest`: the most recently changed first; `has_more` then tells that older ones were left out, and `cursor` is that of the answer.'
+        schema:
+          type: string
+          enum: [oldest, newest]
+          default: oldest
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: trace_id
+        in: query
+        description: Only this trace, in any case. Repeated, any of them.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Only the part of each trace sent to this project, which the row sums up. Repeated, any of them.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only traces with a part from this source.
+        schema:
+          type: string
+          enum: [sentry, otel]
+      - name: has_errors
+        in: query
+        description: '`true`: only traces with a failed span, a Sentry error, or a log line of the level error or fatal, a Monolog one too.'
+        schema:
+          type: boolean
+          default: false
+      - name: n_plus_one
+        in: query
+        description: '`true`: only traces with a repeated query.'
+        schema:
+          type: boolean
+          default: false
+      - name: service
+        in: query
+        description: Only traces with a part of this service, `*` for any characters, any case. Repeated, any of them. `*` alone takes traces without a service too.
+        schema:
+          type: string
+      - name: name
+        in: query
+        description: The whole `transaction_name`, `*` for any characters, any case.
+        schema:
+          type: string
+      - name: min_duration_ms
+        in: query
+        description: The whole trace lasts this many milliseconds or longer.
+        schema:
+          type: number
+          minimum: 0
+      - name: spans
+        in: query
+        description: >-
+          JSON, an object or a list of them: each is met by a span of the trace, transactions included. Its fields, all
+          of which one span must match: `op`, `description`, `service_name`, `source`, `peer_type` (`db`, `http`,
+          `cache`, `queue`, `unknown`), `is_error`, `attributes` (an object). A text is the whole value in any case with
+          `*` for any characters, a number an equal one, a list any of its values.
+        schema:
+          type: string
+        example: '[{"op": "http.server"}, {"op": "db*", "attributes": {"db.system": "mysql"}}]'
+      - name: min_spans
+        in: query
+        description: The trace has this many spans and transactions or more.
+        schema:
+          type: integer
+          minimum: 1
+      - name: has_root
+        in: query
+        description: '`true`: the root transaction has come; `false`: not yet.'
+        schema:
+          type: boolean
+      - name: from
+        in: query
+        description: >-
+          Last changed at this time or later: unix seconds, ISO 8601 (UTC without an offset; a date alone is the start of
+          its day, in `to` the end), or a duration back from now, as `5m`.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Last changed at this time or earlier, in the forms of `from`.
+        schema:
+          type: string
+      - name: search
+        in: query
+        description: >-
+          Words that all occur in the names of the spans (a Sentry one is `op: description`), their status messages,
+          attributes (`key=value`) and events; "quoted text" is one phrase.
+        schema:
+          type: string
+      - name: regex
+        in: query
+        description: '`true`: `search` is a regular expression, as `match` of the events.'
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: The traces
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceFindList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/traces/find/wait:
+    get:
+      tags:
+      - Traces
+      operationId: waitForFoundTraces
+      summary: Long-poll for the first traces that change after since and match
+      description: >-
+        Without `since` only traces that change from now on count. A trace counts when a change makes it match, so the
+        filter is what to wait for: `has_root=true`, `min_spans`, `spans`. The 408 has `data` and `meta` too, with what
+        came.
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/Since'
+      - name: count
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 1
+      - name: timeout
+        in: query
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: trace_id
+        in: query
+        description: Only this trace, in any case. Repeated, any of them.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Only the part of each trace sent to this project, which the row sums up. Repeated, any of them.
+        schema:
+          type: string
+      - name: source
+        in: query
+        description: Only traces with a part from this source.
+        schema:
+          type: string
+          enum: [sentry, otel]
+      - name: has_errors
+        in: query
+        description: '`true`: only traces with a failed span, a Sentry error, or a log line of the level error or fatal, a Monolog one too.'
+        schema:
+          type: boolean
+          default: false
+      - name: n_plus_one
+        in: query
+        description: '`true`: only traces with a repeated query.'
+        schema:
+          type: boolean
+          default: false
+      - name: service
+        in: query
+        description: Only traces with a part of this service, `*` for any characters, any case. Repeated, any of them. `*` alone takes traces without a service too.
+        schema:
+          type: string
+      - name: name
+        in: query
+        description: The whole `transaction_name`, `*` for any characters, any case.
+        schema:
+          type: string
+      - name: min_duration_ms
+        in: query
+        description: The whole trace lasts this many milliseconds or longer.
+        schema:
+          type: number
+          minimum: 0
+      - name: spans
+        in: query
+        description: >-
+          JSON, an object or a list of them: each is met by a span of the trace, transactions included. Its fields, all
+          of which one span must match: `op`, `description`, `service_name`, `source`, `peer_type` (`db`, `http`,
+          `cache`, `queue`, `unknown`), `is_error`, `attributes` (an object). A text is the whole value in any case with
+          `*` for any characters, a number an equal one, a list any of its values.
+        schema:
+          type: string
+        example: '[{"op": "http.server"}, {"op": "db*", "attributes": {"db.system": "mysql"}}]'
+      - name: min_spans
+        in: query
+        description: The trace has this many spans and transactions or more.
+        schema:
+          type: integer
+          minimum: 1
+      - name: has_root
+        in: query
+        description: '`true`: the root transaction has come; `false`: not yet.'
+        schema:
+          type: boolean
+      - name: from
+        in: query
+        description: >-
+          Last changed at this time or later: unix seconds, ISO 8601 (UTC without an offset; a date alone is the start of
+          its day, in `to` the end), or a duration back from now, as `5m`.
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: Last changed at this time or earlier, in the forms of `from`.
+        schema:
+          type: string
+      - name: search
+        in: query
+        description: >-
+          Words that all occur in the names of the spans (a Sentry one is `op: description`), their status messages,
+          attributes (`key=value`) and events; "quoted text" is one phrase.
+        schema:
+          type: string
+      - name: regex
+        in: query
+        description: '`true`: `search` is a regular expression, as `match` of the events.'
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: The first `count` traces
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceFindList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '408':
+          description: The timeout passed; `data` and `meta` with what came
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceFindList'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/traces/{traceId}/text:
+    get:
+      tags:
+      - Traces
+      operationId: getTraceText
+      summary: One trace as text to read
+      description: A trace with or without a root transaction. An unknown or empty parameter, or one given twice, is 400.
+      security:
+      - authToken: []
+      parameters:
+      - name: traceId
+        in: path
+        required: true
+        description: In any case.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Only the part of the trace sent to this project.
+        schema:
+          type: string
+      - name: max_length
+        in: query
+        description: Characters after which the text is cut, with a notice.
+        schema:
+          type: integer
+          minimum: 100
+          default: 50000
+      responses:
+        '200':
+          description: What the trace is, its repeated queries and errors, and the tree of its spans
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/traces/{traceId}/spans:
+    get:
+      tags:
+      - Traces
+      operationId: getTraceSpans
+      summary: One trace as an object for code, its spans a flat list
+      description: A trace with or without a root transaction. An unknown or empty parameter, or one given twice, is 400.
+      security:
+      - authToken: []
+      parameters:
+      - name: traceId
+        in: path
+        required: true
+        description: In any case.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Only the part of the trace sent to this project.
+        schema:
+          type: string
+      - name: max_spans
+        in: query
+        description: Keeps the earliest spans; `spans_omitted` tells how many there were.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 2000
+          default: 300
+      responses:
+        '200':
+          description: The trace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceSpans'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/traces/{traceId}:
     get:
       tags:
@@ -8725,6 +9079,108 @@ components:
                 type: string
                 description: The event id (empty for envelopes without one)
   schemas:
+    TraceFindList:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              trace_id:
+                type: string
+              transaction_id:
+                type: [string, 'null']
+                description: "The root transaction; null while none has come"
+              transaction_name:
+                type: [string, 'null']
+                description: "Of the root; while there is none, of the earliest span without a parent"
+              op:
+                type: [string, 'null']
+              status:
+                type: string
+                description: "error when error_count is above 0, else root_status"
+              root_status:
+                type: string
+                description: "As sent, empty for none"
+              timestamp:
+                type: [number, 'null']
+                description: "When the root started, unix seconds"
+              updated_timestamp:
+                type: number
+                description: "The last change of the trace, unix seconds"
+              duration_ms:
+                type: [number, 'null']
+                description: "From the earliest start to the latest end"
+              services:
+                type: array
+                items:
+                  type: string
+                description: "In the order they started"
+              sources:
+                type: array
+                items:
+                  type: string
+              projects:
+                type: array
+                items:
+                  type: string
+              span_count:
+                type: integer
+                description: "Spans and transactions"
+              error_count:
+                type: integer
+                description: "failed_spans + exceptions + error_logs"
+              failed_spans:
+                type: integer
+              exceptions:
+                type: integer
+              error_logs:
+                type: integer
+                description: "Of every source, Monolog too"
+              n_plus_one_count:
+                type: integer
+        meta:
+          type: object
+          required: [cursor, has_more]
+          properties:
+            cursor:
+              type: string
+            has_more:
+              type: boolean
+    TraceSpans:
+      type: object
+      properties:
+        trace_id:
+          type: string
+        duration_ms:
+          type: [number, 'null']
+        transaction:
+          type: [object, 'null']
+          description: "The root transaction; null while none has come"
+        summary:
+          type: object
+          description: "status and the counts of the row of the list"
+        spans:
+          type: array
+          items:
+            type: object
+          description: "The earliest start first; offsets and durations in milliseconds, null when unknown. Other transactions have is_transaction and transaction_id"
+        spans_omitted:
+          type: object
+          description: "Only when there were more: reason, count, limit"
+        n_plus_one:
+          type: array
+          items:
+            type: object
+        related_errors:
+          type: array
+          items:
+            type: object
+          description: "The newest first"
+        related_log_count:
+          type: integer
     PluginList:
       type: object
       required: [enabled, dir, api, plugins]
