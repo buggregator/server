@@ -50,6 +50,9 @@ type DeleteOptions struct {
 	// Until leaves events newer than it in place; zero means "no bound".
 	// It applies to UUIDs too.
 	Until Until
+	// Checked leaves events changed after it in place: the caller chose UUIDs
+	// by what they were then. nil means "no bound".
+	Checked *Cursor
 	// Bulk: UUIDs are what a clear found, not events deleted each on its own.
 	Bulk bool
 }

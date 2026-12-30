@@ -262,7 +262,7 @@ func (s *EventService) clearMatching(ctx context.Context, filter clearFilter, op
 	fits, failed := matcher(filter.match)
 	var uuids []string
 	newest := 0.0
-	_, _, err = s.store.Scan(ctx, find, time.Time{}, func(ev event.Event) bool {
+	checked, _, err := s.store.Scan(ctx, find, time.Time{}, func(ev event.Event) bool {
 		switch {
 		// The index of the facets may lack old events for a while after an
 		// update: to it, not.level=error fits an error then.
@@ -286,8 +286,9 @@ func (s *EventService) clearMatching(ctx context.Context, filter clearFilter, op
 	}
 	deleted, err := s.store.DeleteAll(context.WithoutCancel(ctx), event.DeleteOptions{
 		UUIDs: uuids, Bulk: true, KeepPinned: opts.KeepPinned,
-		// An event replaced by key meanwhile is a new one: it was not checked.
-		Until: event.Until(math.Round(newest * 1e6)),
+		// An event replaced by key or changed in place meanwhile is another one:
+		// it was not checked.
+		Until: event.Until(math.Round(newest * 1e6)), Checked: &checked,
 	})
 	s.broadcastRemoved(event.DeleteOptions{Project: find.Project, KeepPinned: opts.KeepPinned}, deleted)
 	return len(deleted), kept, err

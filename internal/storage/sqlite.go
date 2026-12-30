@@ -574,6 +574,10 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) (
 		keep += " AND +" + untilCondition
 		keepArgs = append(keepArgs, opts.Until.String())
 	}
+	if opts.Checked != nil {
+		keep += " AND NOT EXISTS (SELECT 1 FROM event_changes c WHERE c.uuid = events.uuid AND c.seq > ?)"
+		keepArgs = append(keepArgs, opts.Checked.Events.Seq)
+	}
 	own := len(uuids) > 0 && !opts.Bulk
 	if len(uuids) == 0 {
 		var newest float64
