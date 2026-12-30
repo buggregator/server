@@ -51,6 +51,12 @@ func handleTracesList(db *sql.DB) http.HandlerFunc {
 
 // tracesList is GET /api/sentry/traces, shared with the MCP tool.
 func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
+	return listTraces(db, r, 0)
+}
+
+// listTraces is tracesList; with newest > 0 it lists that many traces changed
+// last, the last change first, instead of a page, and counts no total.
+func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, error) {
 	// ?ids: only these traces, by default all of them on one page. An id that
 	// is not stored has no row; no ids at all give an empty list.
 	ids, byID := idsParam(r), r.URL.Query().Has("ids")
@@ -176,6 +182,9 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	default:
 		return nil, http.StatusBadRequest, errors.New("sort must be recent or duration")
 	}
+	if newest > 0 {
+		order, limit, offset = "tr.seq DESC, "+traceStoredSQL+" DESC, tr.trace_id DESC", newest, 0
+	}
 	where := " WHERE " + strings.Join(conditions, " AND ")
 
 	// total: distinct traces under the same filters, without the root
@@ -188,7 +197,9 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	if len(conditions) > 1 {
 		countWhere = " WHERE " + strings.Join(conditions[1:], " AND ")
 	}
-	scanCount(tx.QueryRow(`SELECT COUNT(DISTINCT t.trace_id) FROM sentry_transactions t`+countWhere, args[len(rootArgs):]...), &total)
+	if newest == 0 {
+		scanCount(tx.QueryRow(`SELECT COUNT(DISTINCT t.trace_id) FROM sentry_transactions t`+countWhere, args[len(rootArgs):]...), &total)
+	}
 
 	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := tx.Query(

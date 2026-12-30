@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -124,24 +123,16 @@ func (s *EventService) WaitChanges(ctx context.Context, opts event.FindOptions, 
 	sub := s.waits.add(opts.Type, opts.Project)
 	defer s.waits.remove(sub)
 
-	var page event.Page
+	found := waitapi.Collector[event.Event]{Count: count}
 	for {
 		at, end, err := s.store.Walk(ctx, opts, time.Time{}, func(uuid string, ev *event.Event) bool {
-			fits := ev != nil && (match == nil || match(*ev))
-			i := slices.IndexFunc(page.Events, func(e event.Event) bool { return e.UUID == uuid })
-			if fits && i < 0 && len(page.Events) == count {
-				return false // one more is left
+			if ev == nil || (match != nil && !match(*ev)) {
+				return found.Visit(uuid, event.Event{}, false)
 			}
-			if i >= 0 {
-				page.Events = slices.Delete(page.Events, i, i+1)
-			}
-			if fits {
-				page.Events = append(page.Events, *ev)
-			}
-			return true
+			return found.Visit(uuid, *ev, true)
 		})
-		page.Cursor, page.HasMore = at, !end
-		if len(page.Events) == count {
+		page := event.Page{Events: found.Items, Cursor: at, HasMore: !end}
+		if found.Full() {
 			return page, nil // also when the time ran out looking for more
 		}
 		if err != nil {

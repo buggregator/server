@@ -138,6 +138,32 @@ func TestEventsWait_StoredAndNew(t *testing.T) {
 	})
 }
 
+func TestEventsWait_TypesAndPeriod(t *testing.T) {
+	a := newFullTestingAPI(t)
+	a.send("sms", "p", `{"message":"a"}`)
+	a.send("monolog", "p", `{"message":"b"}`)
+	a.send("sentry", "p", `{"message":"c"}`)
+	wait := func(order string, query ...string) (int, string) {
+		code, body := a.get("/api/events/wait", append(query, "timeout", "50ms", "order", order)...)
+		return code, text(body)
+	}
+	for _, order := range []string{"newest", "oldest"} {
+		code, got := wait(order, "type", "sms", "type", "monolog", "count", "2")
+		if code != 200 || !strings.Contains(got, `"a"`) || !strings.Contains(got, `"b"`) || strings.Contains(got, `"c"`) {
+			t.Errorf("%s, any of two types: %d %s", order, code, got)
+		}
+		if code, got := wait(order, "type", "sms", "type", "*", "count", "3"); code != 200 {
+			t.Errorf("%s, * among the types is any: %d %s", order, code, got)
+		}
+		if code, got := wait(order, "type", "*", "from", "1000", "count", "3"); code != 200 {
+			t.Errorf("%s, from: %d %s", order, code, got)
+		}
+		if code, got := wait(order, "type", "*", "to", "2001-09-09T01:46:40Z"); code != 408 {
+			t.Errorf("%s, to: %d %s", order, code, got)
+		}
+	}
+}
+
 type baseStore = event.Store // embedded under a name that is not its Store method
 
 // storeDuringRead stores an event right after the wait has read the store and
@@ -349,6 +375,9 @@ func TestTestingAPI_BadParameters(t *testing.T) {
 		{"/api/events/wait", []string{"type", "*", "not.tag", "name:"}},
 		{"/api/events/wait", []string{"type", "*", "sinse", "1"}},
 		{"/api/events/wait", []string{"type", "*", "since", ""}},
+		{"/api/events/wait", []string{"type", "*", "from", "soon"}},
+		{"/api/events/wait", []string{"type", "*", "to", "0"}},
+		{"/api/events/wait", []string{"type", "*", "from", "1", "from", "2"}},
 		{"/api/sms/messages/wait", []string{"phone", "1"}},
 		{"/api/assert/no-errors", []string{"projet", "shop"}},
 		{"/api/assert/no-errors", []string{"since", "yesterday"}},
