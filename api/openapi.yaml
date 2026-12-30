@@ -1379,6 +1379,7 @@ paths:
       - GenAI
       operationId: deleteGenAICalls
       summary: Delete the stored calls. The HTTP dumps and traces they came from stay.
+      description: 'A query that cannot be decoded (`%zz`, a bare `;`) is 400 and deletes nothing.'
       security:
       - authToken: []
       parameters:
@@ -1390,6 +1391,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/StatusTrue'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '500':
@@ -3540,6 +3543,7 @@ paths:
       - Sentry
       operationId: sentryClearAll
       summary: Delete stored Sentry errors, traces, spans, logs and metrics.
+      description: 'A query that cannot be decoded (`%zz`, a bare `;`) is 400 and deletes nothing.'
       security:
       - authToken: []
       parameters:
@@ -3550,7 +3554,9 @@ paths:
           type: string
       - name: keep_pinned
         in: query
-        description: When true (strconv.ParseBool form, like `1` or `true`), keep error events whose event is pinned.
+        description: >-
+          When true (strconv.ParseBool form, like `1` or `true`), keep error events whose event is pinned. Another
+          value, an empty one too, is 400.
         schema:
           type: string
           default: 'false'
@@ -6685,6 +6691,7 @@ paths:
       - SMTP
       operationId: smtpDeleteMessages
       summary: Delete all SMTP messages, optionally of one project
+      description: 'A query that cannot be decoded (`%zz`, a bare `;`) is 400 and deletes nothing.'
       security:
       - authToken: []
       parameters:
@@ -6701,6 +6708,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SmtpStatus'
+        '400':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
         '401':

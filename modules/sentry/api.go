@@ -14,6 +14,7 @@ import (
 	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
+	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
 // registerAPI adds the /api/sentry routes; protect is the API auth middleware.
@@ -63,11 +64,21 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 // The parameters combine.
 func handleClearAll(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		keepPinned, _ := strconv.ParseBool(q.Get("keep_pinned"))
+		// A parameter read as absent would delete more than asked.
+		q, err := waitapi.Query(r)
+		if err != nil {
+			apiError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var keepPinned bool
+		if q.Has("keep_pinned") {
+			if keepPinned, err = strconv.ParseBool(q.Get("keep_pinned")); err != nil {
+				apiError(w, "keep_pinned: true or false", http.StatusBadRequest)
+				return
+			}
+		}
 		var until event.Until
 		if q.Has("until") {
-			var err error
 			if until, err = event.ParseUntil(strings.TrimSpace(q.Get("until"))); err != nil {
 				apiError(w, err.Error(), http.StatusBadRequest)
 				return
