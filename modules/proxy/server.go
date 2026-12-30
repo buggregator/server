@@ -261,9 +261,8 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 
 	// Forward the request to the real server.
 	resp, err := s.transport.RoundTrip(req)
-	durationMs := float64(time.Since(start).Milliseconds())
-
 	if err != nil {
+		durationMs := float64(time.Since(start).Milliseconds())
 		// Send 502 back to the client.
 		bye := ""
 		if clientClose {
@@ -295,6 +294,8 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		resp.Header.Del("Connection")
 	}
 	writeErr := writeResponse(w, resp, req.ProtoAtLeast(1, 1))
+	// Only now is the answer over: a streamed one goes on long after its headers.
+	durationMs := float64(time.Since(start).Milliseconds())
 	if writeErr != nil {
 		slog.Debug("proxy: the response did not reach the client whole", "err", writeErr)
 		if c, ok := w.(*clientConn); ok {
