@@ -98,17 +98,21 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		since, err := waitapi.ParseSince(q)
+		since, err := event.SinceParam(q)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		until, err := waitapi.ParseTime(q, "until")
-		if err != nil {
-			writeError(w, err.Error(), http.StatusBadRequest)
-			return
+		var until *event.Cursor
+		if q.Has("until") {
+			c, err := event.ParseCursor("until", q.Get("until"))
+			if err != nil {
+				writeError(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			until = &c
 		}
-		if until > 0 && until < since {
+		if since != nil && until != nil && until.Before(*since) {
 			writeError(w, "until: earlier than since", http.StatusBadRequest)
 			return
 		}
@@ -145,7 +149,7 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			seen[source] = true
 
 			check := func(project string, only func(event.Event) bool) error {
-				opts := event.FindOptions{Type: eventType, Project: project, From: since, To: until, Limit: waitPage}
+				opts := event.FindOptions{Type: eventType, Project: project, Since: since, UpTo: until, Limit: waitPage}
 				for ; ; opts.Offset += waitPage {
 					page, err := store.FindAll(r.Context(), opts)
 					if err != nil {

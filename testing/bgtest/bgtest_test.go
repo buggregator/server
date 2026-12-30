@@ -44,6 +44,9 @@ func startServer(t *testing.T) (addr string, send func(eventType, payload string
 	if err := registry.Init(db, mux, store); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.TrackChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	auth := func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("X-Auth-Token") != "secret" {

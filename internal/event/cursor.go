@@ -69,6 +69,21 @@ func (c Cursor) String() string {
 // Seconds is the time in the unit of Event.Timestamp.
 func (c Cursor) Seconds() float64 { return float64(c.At) / 1_000_000 }
 
+// Before reports whether c is an earlier moment than o.
+func (c Cursor) Before(o Cursor) bool {
+	if c.Store != "" && c.Store == o.Store && c.Events != o.Events && !c.Events.IsOld() && !o.Events.IsOld() {
+		return c.Events.Seq < o.Events.Seq
+	}
+	return c.At < o.At
+}
+
+// CursorTime cuts a cursor to its time, for a parameter that takes a time only.
+// Anything else stays as it is.
+func CursorTime(v string) string {
+	at, _, _ := strings.Cut(v, "~")
+	return at
+}
+
 // ParseCursor reads a cursor or a plain time: RFC 3339, unix seconds or unix
 // milliseconds. name is the parameter, for the error.
 func ParseCursor(name, v string) (Cursor, error) {

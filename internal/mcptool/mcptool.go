@@ -76,7 +76,7 @@ func Now() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"
 
 // ParseTime reads a moment: RFC 3339, or unix seconds or milliseconds.
 func ParseTime(s string) (float64, bool) {
-	s = strings.TrimSpace(s)
+	s = event.CursorTime(strings.TrimSpace(s))
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return float64(t.UnixMicro()) / 1e6, true
 	}

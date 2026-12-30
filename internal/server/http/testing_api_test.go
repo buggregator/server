@@ -48,6 +48,9 @@ func newTestingAPI(t *testing.T, mods ...module.Module) *testingAPI {
 	if err := registry.Init(db, mux, store); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.TrackChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	open := func(h http.Handler) http.Handler { return h }
 	registry.RegisterProtectedRoutes(mux, open)
 	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, open, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
@@ -116,7 +119,6 @@ func TestEventsWait_StoredAndNew(t *testing.T) {
 	t.Run("new", func(t *testing.T) {
 		a := newFullTestingAPI(t)
 		a.send("monolog", "shop", wantJSON) // before the cursor: must not count
-		time.Sleep(time.Millisecond)
 		cursor := a.cursor()
 		done := make(chan struct{})
 		go func() {
@@ -146,10 +148,10 @@ type storeDuringRead struct {
 	store func()
 }
 
-func (s *storeDuringRead) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
-	events, err := s.baseStore.FindAll(ctx, opts)
+func (s *storeDuringRead) List(ctx context.Context, opts event.FindOptions) (event.Page, error) {
+	page, err := s.baseStore.List(ctx, opts)
 	s.once.Do(s.store)
-	return events, err
+	return page, err
 }
 
 func TestEventsWait_EventStoredDuringRead(t *testing.T) {
@@ -162,6 +164,9 @@ func TestEventsWait_EventStoredDuringRead(t *testing.T) {
 	store := &storeDuringRead{baseStore: storage.NewSQLiteStore(db)}
 	es := serverhttp.NewEventService(store, ws.NewHub(), registry, nil, db)
 	if err := registry.Init(db, http.NewServeMux(), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.baseStore.(*storage.SQLiteStore).TrackChanges(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	store.store = func() {
@@ -212,6 +217,34 @@ func TestEventsWait_CountIsOldestFirst(t *testing.T) {
 	data := body["data"].([]any)
 	if len(data) != 2 || !strings.Contains(fmt.Sprint(data[0]), "m1") || !strings.Contains(fmt.Sprint(data[1]), "m2") {
 		t.Fatalf("got %v, want m1 then m2", data)
+	}
+}
+
+// An event replaced while the wait is open counts as it is now.
+func TestEventsWait_ChangedEvent(t *testing.T) {
+	a := newFullTestingAPI(t)
+	send := func(key, level string) {
+		inc := &event.Incoming{Type: "monolog", Project: "p", ReplaceKey: key, Payload: json.RawMessage(`{"level_name":"` + level + `","message":"` + key + `"}`)}
+		if err := a.es.HandleIncoming(context.Background(), inc); err != nil {
+			t.Error(err)
+		}
+	}
+	send("one", "ERROR")
+	send("two", "INFO")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(50 * time.Millisecond)
+		send("one", "INFO") // matches no more
+		time.Sleep(50 * time.Millisecond)
+		send("two", "ERROR")
+		time.Sleep(50 * time.Millisecond)
+		send("three", "ERROR")
+	}()
+	code, body := a.get("/api/events/wait", "type", "monolog", "level", "error", "count", "2", "timeout", "5s")
+	<-done
+	if code != 200 || strings.Contains(text(body), `"one"`) || !strings.Contains(text(body), `"two"`) || !strings.Contains(text(body), `"three"`) {
+		t.Fatalf("%d %v", code, body)
 	}
 }
 
@@ -277,7 +310,6 @@ func TestTestingAPI_BadParameters(t *testing.T) {
 func TestAssertNoErrors(t *testing.T) {
 	a := newFullTestingAPI(t)
 	a.send("sentry", "shop", `{"level":"error","message":"before the test"}`)
-	time.Sleep(time.Millisecond)
 	cursor := a.cursor()
 
 	check := func(name string, wantCode, wantCount int, wantText string, query ...string) {
@@ -307,6 +339,9 @@ func TestAssertNoErrors(t *testing.T) {
 	a.send("http-dump", "default", `{"host":"api.test","request":{"method":"GET","uri":"mocked"},"response":{"status_code":500}}`)
 	check("the proxy's calls have no project", 200, 1, "GET api.test ship: HTTP 500", "include", "proxy_5xx", "project", "blog")
 	check("until", 200, 0, "", "include", all, "until", cursor)
+	upTo := a.cursor()
+	a.send("sentry", "shop", `{"level":"error","message":"after the test"}`)
+	check("until a later cursor", 200, 1, "RuntimeError: boom", "until", upTo)
 
 	for range 250 {
 		a.send("sentry", "many", `{"level":"fatal","message":"x"}`)

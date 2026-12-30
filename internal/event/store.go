@@ -27,6 +27,9 @@ type FindOptions struct {
 	// Since selects events stored or changed after a cursor.
 	Since *Cursor
 
+	// UpTo leaves out events stored or changed after a cursor.
+	UpTo *Cursor
+
 	// Search selects events whose indexed text (SearchTextExtractor)
 	// contains every word of it, case-insensitive. Empty: no search.
 	Search string

@@ -102,20 +102,21 @@ func (s *SQLiteStore) writeChange(ctx context.Context, tx *sql.Tx, uuid string) 
 	return err
 }
 
-// EventsSince is a subquery of the uuids of the events after the cursor.
+// EventsSince is a subquery of the uuids of the events after place, the one of
+// the cursor c for the list read (events, or the log lines among them).
 // Without a place to go by it takes those stored or changed at the time or
 // later.
-func EventsSince(c, now event.Cursor) (string, []any) {
+func EventsSince(c, now event.Cursor, place event.Place) (string, []any) {
 	switch {
-	case !ByPlace(c, now, c.Events):
+	case !ByPlace(c, now, place):
 		return `SELECT uuid FROM events WHERE CAST(timestamp AS REAL) >= ? UNION SELECT uuid FROM event_changes WHERE at >= ?`,
 			[]any{c.Seconds(), c.At}
-	case c.Events.IsOld():
+	case place.IsOld():
 		return `SELECT uuid FROM event_changes UNION SELECT uuid FROM events
 			WHERE CAST(timestamp AS REAL) >= ? AND (CAST(timestamp AS REAL), uuid) > (?, ?)`,
-			[]any{float64(c.Events.OldTime) / 1e6, float64(c.Events.OldTime) / 1e6, c.Events.OldID}
+			[]any{float64(place.OldTime) / 1e6, float64(place.OldTime) / 1e6, place.OldID}
 	}
-	return `SELECT uuid FROM event_changes WHERE seq > ?`, []any{c.Events.Seq}
+	return `SELECT uuid FROM event_changes WHERE seq > ?`, []any{place.Seq}
 }
 
 // sinceFew is up to how many events after a cursor are read by their uuids and

@@ -3,12 +3,22 @@ package storage_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/storage"
 )
+
+func mustCursor(t *testing.T, s *storage.SQLiteStore) event.Cursor {
+	t.Helper()
+	c, err := s.Cursor(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
 
 func TestListSince(t *testing.T) {
 	ctx := context.Background()
@@ -70,6 +80,19 @@ func TestListSince(t *testing.T) {
 	must(s.Delete(ctx, "b"))
 	must(s.Store(ctx, makeEvent("d", "ray", "default")))
 	expect("after a delete", c, "d")
+
+	// So many that they are read in the order of the feed, not one by one.
+	many := expect("nothing since the last list", mustCursor(t, s), "")
+	for i := range 2100 {
+		must(s.Store(ctx, makeEvent(fmt.Sprintf("n%d", i), "ray", "many")))
+	}
+	page, err := s.List(ctx, event.FindOptions{Since: &many, PinnedFirst: true})
+	must(err)
+	if len(page.Events) != 2100 {
+		t.Errorf("%d events of 2100", len(page.Events))
+	}
+	_, err = s.DeleteAll(ctx, event.DeleteOptions{Project: "many"})
+	must(err)
 
 	other := c
 	other.Store = "ffffffff"

@@ -26,24 +26,23 @@ const (
 
 // Waiter waits for stored events: the HTTP EventService.
 type Waiter interface {
-	// WaitEvents returns count events that fit opts (Type, Project, From and
+	// WaitEvents returns count events that fit opts (Type, Project, Since and
 	// Filters) and match, oldest first: the newest stored ones, else it waits
 	// for new ones until ctx ends. Then it returns those found so far with
 	// ctx's error. A nil match accepts every event.
 	WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error)
 }
 
-// Serve answers a long-poll request. opts.From comes from ?since=. Without
+// Serve answers a long-poll request. opts.Since comes from ?since=. Without
 // ?count= the answer is the event itself, with it {"data": [...]}. On timeout
 // it is 408.
 func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
 	q := r.URL.Query()
-	since, err := ParseSince(q)
-	if err != nil {
+	var err error
+	if opts.Since, err = event.SinceParam(q); err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	opts.From = since
 	timeout, err := parseTimeout(q.Get("timeout"))
 	if err != nil {
 		Error(w, err.Error(), http.StatusBadRequest)
@@ -89,29 +88,6 @@ func CheckParams(q url.Values, allowed ...string) error {
 		}
 	}
 	return nil
-}
-
-// ParseTime reads a moment from query parameter name: RFC 3339 (a cursor),
-// unix seconds or unix milliseconds. Absent is 0. Unlike the feed's from/to,
-// an unreadable value is an error: a test must not pass or fail on a window
-// it did not ask for.
-func ParseTime(q url.Values, name string) (float64, error) {
-	v := strings.TrimSpace(q.Get(name))
-	if v == "" {
-		return 0, nil
-	}
-	c, err := event.ParseCursor(name, v)
-	return c.Seconds(), err
-}
-
-// ParseSince reads ?since=. A moment later than the server's clock is an
-// error: no event can be that new, so nothing would ever be found.
-func ParseSince(q url.Values) (float64, error) {
-	since, err := ParseTime(q, "since")
-	if err == nil && since > Unix(time.Now()) {
-		err = fmt.Errorf("since: %q is later than the server's clock; take it from /api/events/cursor", q.Get("since"))
-	}
-	return since, err
 }
 
 // Unix is t as event timestamps are stored: seconds with microseconds.

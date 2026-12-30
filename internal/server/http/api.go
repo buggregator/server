@@ -107,7 +107,7 @@ func parseListOptions(r *http.Request, lim ListLimits) event.FindOptions {
 // RFC3339. Returns 0 for an empty or unreadable value, which leaves the bound
 // unset instead of failing the request.
 func parseTimeParam(v string) float64 {
-	v = strings.TrimSpace(v)
+	v = event.CursorTime(strings.TrimSpace(v))
 	if v == "" {
 		return 0
 	}

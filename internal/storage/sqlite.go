@@ -267,7 +267,7 @@ type sinceQuery struct {
 
 // findAllQuery builds the query of FindAll. With PinnedFirst its order is the
 // one of the events_idx_feed* indexes (migration 000058).
-func findAllQuery(opts event.FindOptions, since sinceQuery) (string, []any) {
+func findAllQuery(opts event.FindOptions, since, upTo sinceQuery) (string, []any) {
 	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
 	conditions, args := eventConditions(opts, "", "")
 	if since.uuids != "" {
@@ -276,6 +276,10 @@ func findAllQuery(opts event.FindOptions, since sinceQuery) (string, []any) {
 		}
 		conditions = append(conditions, "uuid IN ("+since.uuids+")")
 		args = append(args, since.args...)
+	}
+	if upTo.uuids != "" {
+		conditions = append(conditions, "uuid NOT IN ("+upTo.uuids+")")
+		args = append(args, upTo.args...)
 	}
 	if opts.PinnedFirst {
 		// Always true: it lets the index seek the time window among the pinned
@@ -314,7 +318,7 @@ func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Ev
 		if err != nil {
 			return nil, err
 		}
-		since.uuids, since.args = EventsSince(*opts.Since, now)
+		since.uuids, since.args = EventsSince(*opts.Since, now, opts.Since.Events)
 		var n int
 		if err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM (%s) LIMIT %d)`, since.uuids, sinceFew+1),
 			since.args...).Scan(&n); err != nil {
@@ -322,7 +326,19 @@ func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Ev
 		}
 		since.few = n <= sinceFew
 	}
-	query, args := findAllQuery(opts, since)
+	var upTo sinceQuery
+	if opts.UpTo != nil {
+		now, err := Now(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if ByPlace(*opts.UpTo, now, opts.UpTo.Events) {
+			upTo.uuids, upTo.args = EventsSince(*opts.UpTo, now, opts.UpTo.Events)
+		} else {
+			opts.To = opts.UpTo.Seconds()
+		}
+	}
+	query, args := findAllQuery(opts, since, upTo)
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

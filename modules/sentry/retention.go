@@ -28,24 +28,27 @@ func (m *Module) OnEventsDeleted(uuids []string) {
 func deleteErrorEvents(ctx context.Context, db *sql.DB, uuids []string) error {
 	for start := 0; start < len(uuids); start += deleteBatch {
 		chunk := uuids[start:min(start+deleteBatch, len(uuids))]
-		in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + ")"
-		args := make([]any, len(chunk))
-		for i, u := range chunk {
-			args[i] = u
+		if err := inTx(ctx, db, func(tx *sql.Tx) error { return deleteErrorRows(ctx, tx, chunk...) }); err != nil {
+			return err
 		}
-		ids := `(SELECT id FROM sentry_error_events WHERE event_id IN ` + in + `)`
-		if err := inTx(ctx, db, func(tx *sql.Tx) error {
-			for _, st := range []string{
-				`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN ` + ids,
-				`DELETE FROM sentry_exceptions WHERE error_event_id IN ` + ids,
-				`DELETE FROM sentry_error_events WHERE event_id IN ` + in,
-			} {
-				if _, err := tx.ExecContext(ctx, st, args...); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
+	}
+	return nil
+}
+
+// deleteErrorRows deletes the errors stored under these event ids.
+func deleteErrorRows(ctx context.Context, tx *sql.Tx, eventIDs ...string) error {
+	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(eventIDs)), ",") + ")"
+	args := make([]any, len(eventIDs))
+	for i, u := range eventIDs {
+		args[i] = u
+	}
+	ids := `(SELECT id FROM sentry_error_events WHERE event_id IN ` + in + `)`
+	for _, st := range []string{
+		`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN ` + ids,
+		`DELETE FROM sentry_exceptions WHERE error_event_id IN ` + ids,
+		`DELETE FROM sentry_error_events WHERE event_id IN ` + in,
+	} {
+		if _, err := tx.ExecContext(ctx, st, args...); err != nil {
 			return err
 		}
 	}

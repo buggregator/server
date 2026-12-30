@@ -456,6 +456,7 @@ func unixFloat(t time.Time) float64 {
 // parseTimestamp parses a timestamp from an RFC3339 string, unix-ms integer, or
 // plain float (unix seconds). Returns 0 on failure.
 func parseTimestamp(s string) float64 {
+	s = event.CursorTime(s)
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return unixFloat(t)
 	}

@@ -1,9 +1,11 @@
 package sentry
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -36,16 +38,17 @@ func storeErrorEventReplacing(db *sql.DB, ev *ErrorEvent, payload json.RawMessag
 	}
 	defer tx.Rollback()
 
+	traces := []string{ev.traceID()}
 	if replace && ev.EventID != "" {
-		for _, q := range []string{
-			`DELETE FROM sentry_breadcrumbs WHERE error_event_id IN (SELECT id FROM sentry_error_events WHERE event_id = ?)`,
-			`DELETE FROM sentry_exceptions WHERE error_event_id IN (SELECT id FROM sentry_error_events WHERE event_id = ?)`,
-			`DELETE FROM sentry_error_events WHERE event_id = ?`,
-		} {
-			if _, err := tx.Exec(q, ev.EventID); err != nil {
-				return "", fmt.Errorf("replace sentry_error_events: %w", err)
-			}
+		ctx := context.Background()
+		old, err := errorTraces(ctx, tx, ev.EventID)
+		if err == nil {
+			err = deleteErrorRows(ctx, tx, ev.EventID)
 		}
+		if err != nil {
+			return "", fmt.Errorf("replace sentry_error_events: %w", err)
+		}
+		traces = append(traces, old...)
 	}
 
 	id := event.GenerateUUID()
@@ -156,6 +159,13 @@ func storeErrorEventReplacing(db *sql.DB, ev *ErrorEvent, payload json.RawMessag
 			if err != nil {
 				return "", fmt.Errorf("insert sentry_breadcrumbs: %w", err)
 			}
+		}
+	}
+
+	slices.Sort(traces)
+	for _, traceID := range slices.Compact(traces) {
+		if err := touchTrace(tx, traceID); err != nil {
+			return "", err
 		}
 	}
 
