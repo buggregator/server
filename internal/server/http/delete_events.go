@@ -174,11 +174,6 @@ func parseClearFilter(rawQuery string, previews *event.PreviewRegistry, now even
 	if err := checkFilterParams(rest, "window"); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"q", "window"} {
-		if len(q[name]) > 1 {
-			return nil, fmt.Errorf("%s: given twice", name)
-		}
-	}
 	if window := q.Get("window"); window == "all" {
 		q.Del("window")
 	} else if window != "" {
@@ -325,6 +320,11 @@ func checkFilterParams(q url.Values, also ...string) error {
 	}
 	if err := waitapi.CheckParams(q, allowed...); err != nil {
 		return err
+	}
+	for _, name := range []string{"q", "window", "timeout", "count"} {
+		if len(q[name]) > 1 {
+			return fmt.Errorf("%s: given twice", name)
+		}
 	}
 	for _, name := range []string{"from", "to"} {
 		values := q[name]

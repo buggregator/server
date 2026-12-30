@@ -83,67 +83,25 @@ func one(q url.Values, name string) (string, bool, error) {
 	return values[0], true, nil
 }
 
-// inlineMultiline finds a (?m) of a pattern, which gives $ another meaning.
-var inlineMultiline = regexp.MustCompile(`\(\?[a-zA-Z]*m`)
-
 // Pattern is a regular expression in any case. It is written for PCRE, so one
 // Go cannot run (lookarounds, backreferences) goes to a backtracking engine,
-// and so does one with $, which PCRE also matches before a last line break.
+// and what neither knows is an error.
 func Pattern(source string) (*Text, error) {
-	t := &Text{budget: regexBudget}
-	if !strings.Contains(source, "$") {
-		if re, err := regexp.Compile("(?i)" + source); err == nil {
-			t.re = re
-			return t, nil
-		}
-	}
-	if !inlineMultiline.MatchString(source) {
-		source = dollarToEnd(source)
-	}
-	// RE2: \d, \w and \s are of ASCII, as in PCRE.
-	re, err := regexp2.Compile(source, regexp2.IgnoreCase|regexp2.RE2)
+	linear, backtracking, err := fromPCRE(source)
 	if err != nil {
 		return nil, fmt.Errorf("match: not a regular expression: %w", err)
 	}
-	t.slow = re
-	return t, nil
-}
-
-// dollarToEnd writes each $ that is an anchor as PCRE reads it: \Z is the very
-// end in the RE2 mode of regexp2.
-func dollarToEnd(source string) string {
-	var b strings.Builder
-	class := false
-	for i := 0; i < len(source); i++ {
-		switch c := source[i]; {
-		case c == '\\' && i+1 < len(source):
-			b.WriteByte(c)
-			i++
-			b.WriteByte(source[i])
-		case c == '$' && !class:
-			b.WriteString(`(?=\n?\z)`)
-		default:
-			if c == '[' && !class {
-				class = true
-				b.WriteByte(c)
-				// A ] right after the opening is of the class.
-				if i+1 < len(source) && source[i+1] == '^' {
-					i++
-					b.WriteByte('^')
-				}
-				if i+1 < len(source) && source[i+1] == ']' {
-					i++
-					b.WriteString(`\]`)
-				}
-				continue
-			}
-			if c == ']' {
-				class = false
-			}
-			b.WriteByte(c)
+	if linear != "" {
+		if re, err := regexp.Compile("(?i)" + linear); err == nil {
+			return &Text{re: re}, nil
 		}
 	}
-	return b.String()
+	// RE2: \d, \w and \s are of ASCII, as in PCRE.
+	re, err := regexp2.Compile(backtracking, regexp2.IgnoreCase|regexp2.RE2)
+	if err != nil {
+		return nil, fmt.Errorf("match: not a regular expression: %w", err)
+	}
+	return &Text{slow: re, budget: regexBudget}, nil
 }
 
 // Matches reports whether the texts together match: each word occurs in any of

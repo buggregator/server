@@ -201,7 +201,8 @@ func TestAPI_DeleteAll_FailsHalfway_NamesWhatIsGone(t *testing.T) {
 // nothing did there is none.
 func TestAPI_DeleteEvents_Filters_NameWhatWent(t *testing.T) {
 	changes := `CREATE TABLE change_seq (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, store TEXT NOT NULL);
-		INSERT INTO change_seq (id, seq, store) VALUES (1, 0, 'test')`
+		INSERT INTO change_seq (id, seq, store) VALUES (1, 0, 'test');
+		CREATE TABLE event_changes (seq INTEGER PRIMARY KEY, uuid TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)`
 	got, payloads := clearedPushesAt(t, "/api/events?project=shop&to=1767323001", `{"keep_pinned":true}`, http.StatusOK, changes)
 	if len(got) != 1 || got[0] != "events.project.shop" || !strings.Contains(payloads[0], `"uuids":["a"]`) || !strings.Contains(payloads[0], `"until":`) {
 		t.Errorf("pushes %v %v", got, payloads)
