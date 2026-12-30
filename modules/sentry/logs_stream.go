@@ -360,31 +360,29 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if f.since, err = event.SinceParam(r.URL.Query(), f.now); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
-	var stopAt time.Time
-	incomplete := false
-	if f.match != nil {
-		stopAt = time.Now().Add(eventmatch.ListTime)
-	}
 	total, data := 0, []map[string]any{}
+	incomplete := false
 	if f.match == nil {
 		rel, args := f.relation("")
-		err = tx.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total)
-	} else {
-		// The count takes every line anyway: the page is cut out of them.
-		var end bool
-		end, err = scanLogs(r.Context(), tx, f, -1, 0, stopAt, func(line map[string]any) bool {
-			if total++; !oldest && total > offset && len(data) < limit {
-				data = append(data, line)
-			}
-			return true
-		})
-		incomplete = !end
+		if err = tx.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err == nil && !oldest {
+			data, err = newestLogs(r.Context(), tx, f, limit, offset)
+		}
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
 	}
-	if err != nil {
-		return nil, logErrorCode(err), err
+	var ids []string
+	if f.match != nil {
+		if ids, err = logIDs(r.Context(), tx, f); err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
 	}
+	_ = tx.Rollback() // see scanLogs
+	stopAt := time.Now().Add(eventmatch.ListTime)
 	if oldest {
-		_ = tx.Rollback()
+		if f.match == nil {
+			stopAt = time.Time{}
+		}
 		at, end, err := walkLogs(r.Context(), db, f, stopAt, func(_ string, line map[string]any) bool {
 			if line == nil {
 				return true
@@ -398,14 +396,35 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 		if err != nil {
 			return nil, logErrorCode(err), err
 		}
-		return map[string]any{"data": data, "meta": map[string]any{
-			"total": total, "limit": limit, "cursor": at.String(), "has_more": !end,
-		}}, http.StatusOK, nil
-	}
-	if f.match == nil {
-		if data, err = newestLogs(r.Context(), tx, f, limit, offset); err != nil {
-			return nil, http.StatusInternalServerError, err
+		meta := map[string]any{"limit": limit, "cursor": at.String(), "has_more": !end}
+		if f.match != nil {
+			// The lines come first; the count has what they left of the time.
+			if least := time.Now().Add(time.Second); stopAt.Before(least) {
+				stopAt = least
+			}
+			end, err := scanLogs(r.Context(), db, f, ids, stopAt, func(map[string]any) bool { total++; return true })
+			if err != nil {
+				return nil, logErrorCode(err), err
+			}
+			if !end {
+				meta["incomplete"] = true
+			}
 		}
+		meta["total"] = total
+		return map[string]any{"data": data, "meta": meta}, http.StatusOK, nil
+	}
+	if f.match != nil {
+		// The count takes every line anyway: the page is cut out of them.
+		end, err := scanLogs(r.Context(), db, f, ids, stopAt, func(line map[string]any) bool {
+			if total++; total > offset && len(data) < limit {
+				data = append(data, line)
+			}
+			return true
+		})
+		if err != nil {
+			return nil, logErrorCode(err), err
+		}
+		incomplete = !end
 	}
 	res := withCursor(listResponse(data, total, currentPage(offset, limit), limit), f.now)
 	meta := res["meta"].(map[string]any)
@@ -473,43 +492,106 @@ func (f logFilter) matchesLine(line map[string]any) (bool, error) {
 func newestLogs(ctx context.Context, q storage.Querier, f logFilter, limit, offset int) ([]map[string]any, error) {
 	data := []map[string]any{}
 	if f.match != nil {
-		_, err := scanLogs(ctx, q, f, -1, 0, time.Time{}, func(line map[string]any) bool {
+		ids, err := logIDs(ctx, q, f)
+		if err != nil {
+			return nil, err
+		}
+		_, err = scanLogs(ctx, q, f, ids, time.Time{}, func(line map[string]any) bool {
 			data = append(data, line)
 			return len(data) < offset+limit
 		})
 		return data[min(offset, len(data)):], err
 	}
-	_, err := scanLogs(ctx, q, f, limit, offset, time.Time{}, func(line map[string]any) bool {
-		data = append(data, line)
-		return true
-	})
-	return data, err
+	rel, args := f.relation("")
+	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel+` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := scanLines(rows)
+	return append(data, lines...), err
 }
 
-// scanLogs visits the lines of f, the newest first, until visit refuses one or
-// past stopAt; end tells that none was left out.
-func scanLogs(ctx context.Context, q storage.Querier, f logFilter, limit, offset int, stopAt time.Time, visit func(line map[string]any) bool) (end bool, err error) {
+// logIDs lists the lines of f by id, the newest first, without the pattern.
+func logIDs(ctx context.Context, q storage.Querier, f logFilter) ([]string, error) {
 	rel, args := f.relation("")
-	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel+`
-		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	rows, err := q.QueryContext(ctx, `SELECT id `+rel+` ORDER BY ts DESC, id DESC`, args...)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// logChunk is how many lines are read at once to check the pattern on them.
+const logChunk = 50
+
+// scanLogs visits those lines of ids that match the pattern of f, until visit
+// refuses one or past stopAt; end tells that none was left out. It holds no
+// query while it checks: the in-memory database has one connection, and the
+// events that come meanwhile are waiting for it.
+func scanLogs(ctx context.Context, q storage.Querier, f logFilter, ids []string, stopAt time.Time, visit func(line map[string]any) bool) (end bool, err error) {
+	for part := range slices.Chunk(ids, logChunk) {
+		lines, err := logsByID(ctx, q, f, part)
+		if err != nil {
+			return false, err
+		}
+		for _, id := range part {
+			if line := lines[id]; line != nil {
+				ok, err := f.matchesLine(line)
+				if err != nil {
+					return false, err
+				}
+				if ok && !visit(line) {
+					return false, nil
+				}
+			}
+			if !stopAt.IsZero() && time.Now().After(stopAt) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// logsByID reads those lines of ids that pass f, by id; not its pattern.
+func logsByID(ctx context.Context, q storage.Querier, f logFilter, ids []string) (map[string]map[string]any, error) {
+	f.ids = nil
+	for _, id := range ids {
+		f.ids = append(f.ids, id)
+	}
+	f.since = nil // the ids are of it
+	rel, args := f.relation("")
+	rows, err := q.QueryContext(ctx, `SELECT `+logColumns+` `+rel, args...)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := scanLines(rows)
+	found := make(map[string]map[string]any, len(lines))
+	for _, line := range lines {
+		found[line["id"].(string)] = line
+	}
+	return found, err
+}
+
+func scanLines(rows *sql.Rows) ([]map[string]any, error) {
+	defer rows.Close()
+	var lines []map[string]any
 	for rows.Next() {
 		line, err := scanLog(rows)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		ok, err := f.matchesLine(line)
-		if err != nil {
-			return false, err
-		}
-		if (ok && !visit(line)) || (!stopAt.IsZero() && time.Now().After(stopAt)) {
-			return false, nil
-		}
+		lines = append(lines, line)
 	}
-	return rows.Err() == nil, rows.Err()
+	return lines, rows.Err()
 }
 
 // walkLogs visits the lines added after f.since, in the order the server added
@@ -558,32 +640,24 @@ func walkLogs(ctx context.Context, db *sql.DB, f logFilter, stopAt time.Time, vi
 			return all[:min(len(all), storage.WalkWindow)], err
 		},
 		Read: func(ctx context.Context, changes []storage.Change) (map[string]map[string]any, error) {
-			f := f
-			f.ids = nil
-			for _, c := range changes {
-				f.ids = append(f.ids, c.ID)
+			ids := make([]string, len(changes))
+			for i, c := range changes {
+				ids[i] = c.ID
 			}
-			rel, args := f.relation("")
-			rows, err := db.QueryContext(ctx, `SELECT `+logColumns+` `+rel, args...)
+			lines, err := logsByID(ctx, db, f, ids)
 			if err != nil {
 				return nil, err
 			}
-			defer rows.Close()
-			lines := map[string]map[string]any{}
-			for rows.Next() {
-				line, err := scanLog(rows)
-				if err != nil {
-					return nil, err
-				}
+			for id, line := range lines {
 				ok, err := f.matchesLine(line)
 				if err != nil {
 					return nil, err
 				}
-				if ok {
-					lines[line["id"].(string)] = line
+				if !ok {
+					delete(lines, id)
 				}
 			}
-			return lines, rows.Err()
+			return lines, nil
 		},
 	}
 	return w.Walk(ctx, now, since, stopAt, visit)
