@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // rootOrder sorts a trace's transactions (alias r) root first: the one with
@@ -59,8 +62,23 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 		defaultLimit = tracesByIDsMax
 	}
 	limit, offset := pagination(r, defaultLimit)
+	since, err := event.SinceParam(r.URL.Query())
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	// The cursor and the rows are of one state: a trace that changes from here
+	// on is after the cursor.
+	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	defer tx.Rollback() //nolint:errcheck // nothing to commit
+	now, err := storage.Now(r.Context(), tx)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
 	if byID && len(ids) == 0 {
-		return listResponse([]map[string]any{}, 0, currentPage(offset, limit), limit), http.StatusOK, nil
+		return withCursor(listResponse([]map[string]any{}, 0, currentPage(offset, limit), limit), now), http.StatusOK, nil
 	}
 	source, ok := sourceParam(r)
 	if !ok {
@@ -141,6 +159,13 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	default:
 		return nil, http.StatusBadRequest, errors.New("has_errors must be 1 or 0")
 	}
+	// ?since: the trace got a span, a transaction or a change of its errors
+	// after the cursor.
+	if since != nil {
+		cond, condArgs := sinceSQL(*since, now, since.Traces, traceStoredSQL, "trace_id")
+		conditions = append(conditions, "t.trace_id IN (SELECT trace_id FROM sentry_traces WHERE "+cond+")")
+		args = append(args, condArgs...)
+	}
 	// ?sort: recent (newest first, default) or duration (the root
 	// transaction's, longest first — what min_duration filters on).
 	order := "t.start_ts DESC"
@@ -163,10 +188,10 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	if len(conditions) > 1 {
 		countWhere = " WHERE " + strings.Join(conditions[1:], " AND ")
 	}
-	scanCount(db.QueryRow(`SELECT COUNT(DISTINCT t.trace_id) FROM sentry_transactions t`+countWhere, args[len(rootArgs):]...), &total)
+	scanCount(tx.QueryRow(`SELECT COUNT(DISTINCT t.trace_id) FROM sentry_transactions t`+countWhere, args[len(rootArgs):]...), &total)
 
 	queryArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := db.Query(
+	rows, err := tx.Query(
 		`SELECT t.trace_id, t.id, t.transaction_name, t.op, t.status, t.duration_ms, t.start_ts, t.parent_span_id
 		FROM sentry_transactions t
 		JOIN sentry_traces tr ON tr.trace_id = t.trace_id`+where+`
@@ -194,6 +219,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 		traceRows = append(traceRows, tr)
 	}
 	rows.Close()
+	_ = tx.Rollback()
 
 	// Now build response with preview spans (connection is free).
 	pc, pa := projectClause(r, "project_id")
@@ -234,7 +260,7 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 		data = []map[string]any{}
 	}
 
-	return listResponse(data, total, currentPage(offset, limit), limit), http.StatusOK, nil
+	return withCursor(listResponse(data, total, currentPage(offset, limit), limit), now), http.StatusOK, nil
 }
 
 // traceExtent is a trace's span in time, over the transactions and spans

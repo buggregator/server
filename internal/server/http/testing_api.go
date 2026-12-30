@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/waitapi"
@@ -38,9 +37,13 @@ type violation struct {
 // registerTestingAPI adds the endpoints end-to-end tests use: take a cursor,
 // act, wait for the events, assert there were no errors.
 func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Store, previews *event.PreviewRegistry, es *EventService) {
-	protect("GET /api/events/cursor", func(w http.ResponseWriter, _ *http.Request) {
-		now := time.Now().UTC()
-		writeJSON(w, map[string]any{"cursor": now.Format(time.RFC3339Nano), "timestamp": waitapi.Unix(now)})
+	protect("GET /api/events/cursor", func(w http.ResponseWriter, r *http.Request) {
+		now, err := store.Cursor(r.Context())
+		if err != nil {
+			writeError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"cursor": now.String(), "timestamp": now.Seconds()})
 	})
 
 	protect("GET /api/events/wait", func(w http.ResponseWriter, r *http.Request) {
@@ -95,17 +98,21 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		since, err := waitapi.ParseSince(q)
+		since, err := event.SinceParam(q)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		until, err := waitapi.ParseTime(q, "until")
-		if err != nil {
-			writeError(w, err.Error(), http.StatusBadRequest)
-			return
+		var until *event.Cursor
+		if q.Has("until") {
+			c, err := event.ParseCursor("until", q.Get("until"))
+			if err != nil {
+				writeError(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			until = &c
 		}
-		if until > 0 && until < since {
+		if since != nil && until != nil && until.Before(*since) {
 			writeError(w, "until: earlier than since", http.StatusBadRequest)
 			return
 		}
@@ -142,7 +149,7 @@ func noErrorsHandler(store event.Store, previews *event.PreviewRegistry) http.Ha
 			seen[source] = true
 
 			check := func(project string, only func(event.Event) bool) error {
-				opts := event.FindOptions{Type: eventType, Project: project, From: since, To: until, Limit: waitPage}
+				opts := event.FindOptions{Type: eventType, Project: project, Since: since, UpTo: until, Limit: waitPage}
 				for ; ; opts.Offset += waitPage {
 					page, err := store.FindAll(r.Context(), opts)
 					if err != nil {

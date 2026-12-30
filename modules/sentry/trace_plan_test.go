@@ -46,6 +46,10 @@ func (c recordingConn) QueryContext(ctx context.Context, query string, args []dr
 	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 }
 
+func (c recordingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+}
+
 // A look-up of one trace goes by the trace index with ?project too. SQLite
 // preferred the project index, so each look-up read the whole project: the
 // list with ?project&has_errors=1 took 10 s over 9000 traces.

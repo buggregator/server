@@ -196,6 +196,10 @@ func storeTransaction(db *sql.DB, txn *Transaction, payload json.RawMessage, pro
 		}
 	}
 
+	if err := touchTrace(dbTx, traceID); err != nil {
+		return "", err
+	}
+
 	return txnID, dbTx.Commit()
 }
 
@@ -321,6 +325,10 @@ func storeSpansV2(db *sql.DB, spans []RawSpan, sdk *SDK, project string) error {
 			if err != nil {
 				return fmt.Errorf("update sentry_traces error_count: %w", err)
 			}
+		}
+
+		if err := touchTrace(dbTx, traceID); err != nil {
+			return err
 		}
 	}
 

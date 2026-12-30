@@ -24,6 +24,12 @@ type FindOptions struct {
 	// Filters select events by their facets (machine, environment, tags…).
 	Filters []FacetFilter
 
+	// Since selects events stored or changed after a cursor.
+	Since *Cursor
+
+	// UpTo leaves out events stored or changed after a cursor.
+	UpTo *Cursor
+
 	// Search selects events whose indexed text (SearchTextExtractor)
 	// contains every word of it, case-insensitive. Empty: no search.
 	Search string
@@ -41,11 +47,21 @@ type DeleteOptions struct {
 	Until Until
 }
 
+// Page is a list of events with the cursor of the moment it was read.
+type Page struct {
+	Events []Event
+	Cursor Cursor
+}
+
 // Store persists and retrieves events.
 type Store interface {
 	Store(ctx context.Context, ev Event) error
 	FindByUUID(ctx context.Context, uuid string) (*Event, error)
 	FindAll(ctx context.Context, opts FindOptions) ([]Event, error)
+	// List is FindAll with the cursor of that moment.
+	List(ctx context.Context, opts FindOptions) (Page, error)
+	// Cursor is the cursor of now.
+	Cursor(ctx context.Context) (Cursor, error)
 	// Delete removes one event; ErrNotFound when there is none.
 	Delete(ctx context.Context, uuid string) error
 	// DeleteAll returns the uuids of the events it removed, also with an

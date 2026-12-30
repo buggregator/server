@@ -65,6 +65,17 @@ func (s *InstrumentedStore) FindAll(ctx context.Context, opts event.FindOptions)
 	return events, err
 }
 
+func (s *InstrumentedStore) List(ctx context.Context, opts event.FindOptions) (event.Page, error) {
+	start := time.Now()
+	page, err := s.inner.List(ctx, opts)
+	s.collector.StorageQueryDuration.WithLabelValues("list").Observe(time.Since(start).Seconds())
+	return page, err
+}
+
+func (s *InstrumentedStore) Cursor(ctx context.Context) (event.Cursor, error) {
+	return s.inner.Cursor(ctx)
+}
+
 // FacetCounts passes through to the inner store when it counts facets
 // (storage.SQLiteStore); otherwise there are none.
 func (s *InstrumentedStore) FacetCounts(ctx context.Context, opts event.FindOptions, perKey int) (map[string][]event.FacetCount, error) {

@@ -1,12 +1,14 @@
 package sentry
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // storeLogs batch inserts Sentry native log items.
@@ -24,14 +26,15 @@ func storeLogs(db *sql.DB, logs []LogRecord, project string) error {
 
 	stmt, err := tx.Prepare(
 		`INSERT INTO sentry_logs
-			(id, trace_id, span_id, level, severity_number, body, attributes, log_ts, project_id, source, service_name, stored_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, trace_id, span_id, level, severity_number, body, attributes, log_ts, project_id, source, service_name, stored_at, seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("prepare sentry_logs: %w", err)
 	}
 	defer stmt.Close()
 
+	failed := map[string]bool{} // traces that got an error log
 	storedAt := time.Now().UnixMicro()
 	for _, log := range logs {
 		id := event.GenerateUUID()
@@ -51,6 +54,10 @@ func storeLogs(db *sql.DB, logs []LogRecord, project string) error {
 
 		logTS := parseLogTimestamp(log.Timestamp.Number())
 
+		seq, err := storage.NextChange(context.Background(), tx)
+		if err != nil {
+			return err
+		}
 		_, err = stmt.Exec(
 			id,
 			nullIfEmpty(log.TraceID),
@@ -64,9 +71,19 @@ func storeLogs(db *sql.DB, logs []LogRecord, project string) error {
 			spanSource(log.Source),
 			nullIfEmpty(firstNonEmpty(log.ServiceName, sentryLogService(log.Attributes))),
 			storedAt,
+			seq,
 		)
 		if err != nil {
 			return fmt.Errorf("insert sentry_logs: %w", err)
+		}
+		if log.Level == "error" || log.Level == "fatal" { // errorLogLevelsSQL
+			failed[log.TraceID] = true
+		}
+	}
+
+	for traceID := range failed {
+		if err := touchTrace(tx, traceID); err != nil {
+			return err
 		}
 	}
 

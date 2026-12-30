@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // GET /api/logs is one stream of every log the server holds: Monolog
@@ -66,6 +69,9 @@ type logFilter struct {
 	sources, levels                                    []string
 	channel, service, traceID, spanID, search, project string
 	from, to                                           time.Time
+
+	since *event.Cursor // added after it (a Monolog record: or replaced)
+	now   event.Cursor  // of the state read, for since
 }
 
 func parseLogFilter(r *http.Request) (logFilter, error) {
@@ -139,6 +145,11 @@ func (f logFilter) relation(skip string) (string, []any) {
 			b += " AND CAST(timestamp AS REAL) <= ?"
 			args = append(args, unixSeconds(f.to))
 		}
+		if f.since != nil {
+			cond, condArgs := storage.EventsSince(*f.since, f.now, f.since.Logs)
+			b += " AND uuid IN (" + cond + ")"
+			args = append(args, condArgs...)
+		}
 		branches = append(branches, b)
 	}
 	if wants(sourceSentry, sourceOTel) {
@@ -160,6 +171,11 @@ func (f logFilter) relation(skip string) (string, []any) {
 		if !f.to.IsZero() {
 			b += " AND log_ts < ?"
 			args = append(args, f.to.UTC().Truncate(time.Second).Add(time.Second).Format("2006-01-02T15:04:05"))
+		}
+		if f.since != nil {
+			cond, condArgs := sinceSQL(*f.since, f.now, f.since.Logs, logStoredSQL, "id")
+			b += " AND " + cond
+			args = append(args, condArgs...)
 		}
 		branches = append(branches, b)
 	}
@@ -263,14 +279,26 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
+	if f.since, err = event.SinceParam(r.URL.Query()); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	limit, offset := pagination(r, defaultLimit)
+	// The cursor and the lines are of one state.
+	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	defer tx.Rollback() //nolint:errcheck // nothing to commit
+	if f.now, err = storage.Now(r.Context(), tx); err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
 	rel, args := f.relation("")
 
 	var total int
-	if err := db.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	rows, err := db.Query(`SELECT source, id, level, level_name, body, channel, service_name, trace_id, span_id,
+	rows, err := tx.Query(`SELECT source, id, level, level_name, body, channel, service_name, trace_id, span_id,
 			strftime('%Y-%m-%dT%H:%M:%fZ', ts, 'unixepoch'), project, attributes
 		`+rel+`
 		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
@@ -311,7 +339,7 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if err := rows.Err(); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	return listResponse(data, total, currentPage(offset, limit), limit), http.StatusOK, nil
+	return withCursor(listResponse(data, total, currentPage(offset, limit), limit), f.now), http.StatusOK, nil
 }
 
 // handleTraceRelated is GET /api/traces/{traceId}/related: the trace's

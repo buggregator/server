@@ -134,7 +134,7 @@ func timeWindow(r *http.Request) (from, to time.Time) {
 
 // parseWhen reads a single bound: unix seconds or one of the ISO forms.
 func parseWhen(v string) time.Time {
-	v = strings.TrimSpace(v)
+	v = event.CursorTime(strings.TrimSpace(v))
 	if v == "" {
 		return time.Time{}
 	}
@@ -275,6 +275,12 @@ func listResponse(data any, total, page, limit int) map[string]any {
 			"limit": limit,
 		},
 	}
+}
+
+// withCursor adds meta.cursor, the moment the list was read, to pass as since.
+func withCursor(res map[string]any, now event.Cursor) map[string]any {
+	res["meta"].(map[string]any)["cursor"] = now.String()
+	return res
 }
 
 // currentPage derives page number from offset and limit.

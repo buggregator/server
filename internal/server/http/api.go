@@ -107,7 +107,7 @@ func parseListOptions(r *http.Request, lim ListLimits) event.FindOptions {
 // RFC3339. Returns 0 for an empty or unreadable value, which leaves the bound
 // unset instead of failing the request.
 func parseTimeParam(v string) float64 {
-	v = strings.TrimSpace(v)
+	v = event.CursorTime(strings.TrimSpace(v))
 	if v == "" {
 		return 0
 	}
@@ -196,15 +196,23 @@ func RegisterAPI(mux *http.ServeMux, store event.Store, previews *event.PreviewR
 	// List events.
 	protect("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		opts := parseListOptions(r, listLimits)
-		events, err := store.FindAll(r.Context(), opts)
+		var err error
+		if opts.Since, err = event.SinceParam(r.URL.Query()); err != nil {
+			writeError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		page, err := store.List(r.Context(), opts)
 		if err != nil {
 			writeError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		events := page.Events
 		if events == nil {
 			events = []event.Event{}
 		}
-		writeJSON(w, map[string]any{"data": events, "meta": listMeta(opts, len(events))})
+		meta := listMeta(opts, len(events))
+		meta["cursor"] = page.Cursor.String()
+		writeJSON(w, map[string]any{"data": events, "meta": meta})
 	})
 
 	registerTestingAPI(protect, store, previews, es)

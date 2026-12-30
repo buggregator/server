@@ -201,6 +201,7 @@ func run() bool {
 		sentryMod.SetProfiles(enabled.IsEnabled("profiler"))
 		sentryMod.SetOTLPGRPC(cfg.OTLP.GRPCAddr)
 		registry.Register(sentryMod)
+		store.OnChange(sentryMod.EventChanged, "sentry", "monolog")
 	}
 	if enabled.IsEnabled("ray") {
 		registry.Register(ray.New())

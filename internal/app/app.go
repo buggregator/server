@@ -87,6 +87,10 @@ func (a *App) Run() bool {
 	// before facets existed, in the background (the feed works meanwhile;
 	// old events join the filters as they are indexed).
 	if fs, ok := a.store.(*storage.SQLiteStore); ok {
+		// Number the changes, for the cursors of the API.
+		if err := fs.TrackChanges(ctx); err != nil {
+			slog.Error("cursors: create trigger", "err", err)
+		}
 		if err := storage.InitFacets(ctx, a.db); err != nil {
 			slog.Error("facets: create trigger", "err", err)
 		} else {

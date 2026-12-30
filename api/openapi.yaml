@@ -96,13 +96,13 @@ paths:
       - name: since
         in: query
         required: false
-        description: 'Only events at or after this moment: a cursor, RFC 3339, unix seconds or milliseconds. Anything else is 400.'
+        description: 'Only events stored or changed after this cursor, or at this time or later: RFC 3339, unix seconds or milliseconds. Anything else is 400.'
         schema:
           type: string
       - name: until
         in: query
         required: false
-        description: 'Only events at or before this moment, same formats as since.'
+        description: 'Only events up to this moment, same formats as since; an event changed later is left out.'
         schema:
           type: string
       - $ref: '#/components/parameters/Project'
@@ -625,6 +625,7 @@ paths:
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/Window'
+      - $ref: '#/components/parameters/Since'
       - $ref: '#/components/parameters/FacetHost'
       - $ref: '#/components/parameters/FacetEnv'
       - $ref: '#/components/parameters/FacetUser'
@@ -730,7 +731,10 @@ paths:
                 properties:
                   cursor:
                     type: string
-                    description: UTC, RFC 3339 with nanoseconds
+                    description: >-
+                      Opaque: pass it on as it is, and read the time from `timestamp`. It holds the time and the exact
+                      place in the store, so `since` counts nothing twice and loses nothing, also over a restart. For
+                      another database, or a plain time, the time decides.
                   timestamp:
                     type: number
                     description: The same moment in unix seconds
@@ -759,7 +763,7 @@ paths:
       - name: since
         in: query
         required: false
-        description: 'Only events at or after this moment: a cursor, RFC 3339, unix seconds or milliseconds. Anything else is 400.'
+        description: 'Only events stored or changed after this cursor, or at this time or later: RFC 3339, unix seconds or milliseconds. Anything else is 400.'
         schema:
           type: string
       - name: q
@@ -4443,6 +4447,7 @@ paths:
           - recent
           - duration
           default: recent
+      - $ref: '#/components/parameters/Since'
       - name: from
         in: query
         description: Lower bound on transaction start time. Unix seconds or ISO, UTC.
@@ -4661,6 +4666,7 @@ paths:
         description: Project key. Without it every project is read.
         schema:
           type: string
+      - $ref: '#/components/parameters/Since'
       - name: from
         in: query
         description: Lower time bound. Unix seconds or ISO, UTC.
@@ -4996,6 +5002,7 @@ paths:
           - recent
           - duration
           default: recent
+      - $ref: '#/components/parameters/Since'
       - name: from
         in: query
         description: Lower bound on transaction start time. Unix seconds or ISO, UTC.
@@ -5523,7 +5530,7 @@ paths:
       - name: since
         in: query
         required: false
-        description: 'Only events at or after this moment: a cursor, RFC 3339, unix seconds or milliseconds. Anything else is 400.'
+        description: 'Only events stored or changed after this cursor, or at this time or later: RFC 3339, unix seconds or milliseconds. Anything else is 400.'
         schema:
           type: string
       - name: timeout
@@ -7998,6 +8005,16 @@ components:
       schema:
         type: integer
         minimum: 1
+    Since:
+      name: since
+      in: query
+      description: >-
+        Only what came or changed after this cursor of `/api/events/cursor` or of `meta.cursor`, exactly. A trace
+        changes with a span, a transaction or an error of it, an event or a Monolog line with an update in place. Also
+        takes a time (RFC 3339, unix seconds or milliseconds): what the server stored at it or later. Empty, unreadable,
+        given twice or later than the server's clock is 400.
+      schema:
+        type: string
     From:
       name: from
       in: query
@@ -9550,6 +9567,9 @@ components:
         to:
           type: number
           description: Applied upper bound (unix seconds), when set
+        cursor:
+          type: string
+          description: The moment this list was read; as `since` it gives what comes later. Opaque.
     Project:
       type: object
       required:
@@ -9854,6 +9874,9 @@ components:
         limit:
           type: integer
           description: Page size used.
+        cursor:
+          type: string
+          description: On traces and logs. The moment this list was read; as `since` it gives what comes later. Opaque.
     SentryExceptionList:
       type: object
       required:

@@ -14,20 +14,17 @@ var _ waitapi.Waiter = (*EventService)(nil)
 // waitPage is how many stored events WaitEvents reads at once.
 const waitPage = 100
 
-// subscribers hands every stored event to the open waits.
+// subscribers wakes the open waits when an event is stored or changed.
 type subscribers struct {
 	mu   sync.Mutex
 	subs map[*subscription]struct{}
 }
 
-// subscription collects the events of one wait. It keeps them all, so a
-// burst during a slow match is not lost; it lives as long as one request.
+// subscription is one wait. It only signals: the wait reads what came from the
+// store, by its cursor, so nothing is lost or seen twice.
 type subscription struct {
-	eventType, project string // "" = any
-
-	signal chan struct{} // buffered, 1: there are events to take
-	mu     sync.Mutex
-	events []event.Event
+	eventType, project string        // "" = any
+	signal             chan struct{} // buffered, 1: there is something to read
 }
 
 func (s *subscribers) add(eventType, project string) *subscription {
@@ -47,7 +44,8 @@ func (s *subscribers) remove(sub *subscription) {
 	delete(s.subs, sub)
 }
 
-// publish never blocks ingestion: matching runs in the waiting request.
+// publish never blocks ingestion: reading and matching run in the waiting
+// request. Call it after the event is stored.
 func (s *subscribers) publish(ev event.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -55,9 +53,6 @@ func (s *subscribers) publish(ev event.Event) {
 		if (sub.eventType != "" && sub.eventType != ev.Type) || (sub.project != "" && sub.project != ev.Project) {
 			continue
 		}
-		sub.mu.Lock()
-		sub.events = append(sub.events, ev)
-		sub.mu.Unlock()
 		select {
 		case sub.signal <- struct{}{}:
 		default:
@@ -65,60 +60,64 @@ func (s *subscribers) publish(ev event.Event) {
 	}
 }
 
-func (s *subscription) take() []event.Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	events := s.events
-	s.events = nil
-	return events
-}
-
 // WaitEvents implements waitapi.Waiter.
 func (s *EventService) WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error) {
-	// Subscribe before reading the store: an event stored in between comes
-	// both ways (found is keyed by uuid), never none.
+	// Subscribe before reading the store, so no event falls in between.
 	sub := s.waits.add(opts.Type, opts.Project)
 	defer s.waits.remove(sub)
 
+	allFilters := opts.Filters
+	var filters []event.FacetFilter // those the store did not apply
+
 	found := map[string]event.Event{}
-	add := func(ev event.Event) (done bool) {
-		if match == nil || match(ev) {
-			found[ev.UUID] = ev
+	// read goes through the events of opts, newest first, and leaves the moment
+	// it began at as the next since. The first time count matches are enough;
+	// later all changes count, as one of them may undo a match.
+	first := true
+	read := func() error {
+		var began event.Cursor
+		for opts.Offset = 0; ; opts.Offset += waitPage {
+			page, err := s.store.List(ctx, opts)
+			if err != nil {
+				return err
+			}
+			if opts.Offset == 0 {
+				began = page.Cursor
+			}
+			for _, ev := range page.Events {
+				if (match == nil || match(ev)) && event.MatchFacets(filters, s.registry.Previews().Facets(ev.Type, ev.Payload)) {
+					found[ev.UUID] = ev
+				} else {
+					delete(found, ev.UUID) // it matched before it changed
+				}
+				if first && len(found) >= count {
+					return nil
+				}
+			}
+			if len(page.Events) < waitPage {
+				break
+			}
 		}
-		return len(found) >= count
+		// From here on every change is read, also of an event that no longer
+		// passes the filters; Go checks them.
+		first, opts.Since, filters, opts.Filters = false, &began, allFilters, nil
+		return nil
 	}
 
 	opts.PinnedFirst = false
 	opts.Limit = waitPage
-	for opts.Offset = 0; ; opts.Offset += waitPage {
-		page, err := s.store.FindAll(ctx, opts)
-		if err != nil {
+	for {
+		if err := read(); err != nil {
 			return oldestFirst(found), err
 		}
-		for _, ev := range page {
-			if add(ev) {
-				return oldestFirst(found), nil
-			}
+		if len(found) >= count {
+			events := oldestFirst(found)
+			return events[len(events)-count:], nil
 		}
-		if len(page) < waitPage {
-			break
-		}
-	}
-
-	for {
 		select {
 		case <-ctx.Done():
 			return oldestFirst(found), ctx.Err()
 		case <-sub.signal:
-			for _, ev := range sub.take() {
-				if ev.Timestamp < opts.From ||
-					!event.MatchFacets(opts.Filters, s.registry.Previews().Facets(ev.Type, ev.Payload)) {
-					continue
-				}
-				if add(ev) {
-					return oldestFirst(found), nil
-				}
-			}
 		}
 	}
 }
