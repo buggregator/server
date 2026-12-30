@@ -3,6 +3,8 @@ package ws
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"reflect"
 	"testing"
 )
 
@@ -108,6 +110,48 @@ func TestHandleRPC_RefusesUnreadableData(t *testing.T) {
 		}
 		if err != nil || json.Unmarshal(raw, &resp) != nil || resp.Code != want || calls != 0 != (want == 200) {
 			t.Errorf("data %q: %s %v, %d calls, want %d", data, raw, err, calls, want)
+		}
+	}
+}
+
+// The values of a GET reach the handler as they were given, and a call that
+// makes no request is answered, not a panic.
+func TestHandleRPC_GetValues(t *testing.T) {
+	mux := http.NewServeMux()
+	var got url.Values
+	mux.HandleFunc("GET /api/events", func(_ http.ResponseWriter, r *http.Request) {
+		var err error
+		if got, err = url.ParseQuery(r.URL.RawQuery); err != nil {
+			t.Errorf("query %q: %v", r.URL.RawQuery, err)
+		}
+	})
+	h := NewMuxRPCHandler(mux)
+	call := func(method, uri, data string) int {
+		t.Helper()
+		got = nil
+		raw, err := h.HandleRPC(method, uri, json.RawMessage(data))
+		var resp struct {
+			Code int `json:"code"`
+		}
+		if err != nil || json.Unmarshal(raw, &resp) != nil {
+			t.Fatalf("%s %s %s: %s %v", method, uri, data, raw, err)
+		}
+		return resp.Code
+	}
+	for _, q := range []string{"100%", "a b", "a&b=c", "a;b", "a+b", "#1", "%7a", "ошибка"} {
+		data, _ := json.Marshal(map[string]any{"q": q, "limit": 5, "token": "t"})
+		want := url.Values{"q": {q}, "limit": {"5"}}
+		if code := call("GET", "api/events", string(data)); code != http.StatusOK || !reflect.DeepEqual(got, want) {
+			t.Errorf("q %q: %d %v", q, code, got)
+		}
+	}
+	want := url.Values{"type": {"sentry"}, "q": {"a&b"}}
+	if code := call("GET", "api/events?type=sentry", `{"q":"a&b"}`); code != http.StatusOK || !reflect.DeepEqual(got, want) {
+		t.Errorf("query in the address and in the data: %d %v", code, got)
+	}
+	for _, c := range [][2]string{{"GET", "api/%zz"}, {"G ET", "api/events"}} {
+		if code := call(c[0], c[1], ""); code != http.StatusBadRequest || got != nil {
+			t.Errorf("%s %s: %d, want 400", c[0], c[1], code)
 		}
 	}
 }

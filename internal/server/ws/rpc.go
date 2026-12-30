@@ -43,11 +43,18 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 	if !strings.HasPrefix(uri, "/") {
 		uri = "/" + uri
 	}
-	// The decoded, cleaned path, as the mux routes it (%75 is "u").
-	path := "/"
-	if u, err := url.Parse(uri); err == nil {
-		path = pathpkg.Clean(u.Path)
+	badRequest := func(message string) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"code": http.StatusBadRequest,
+			"data": apierror.Body(message, http.StatusBadRequest),
+		})
 	}
+	target, err := url.ParseRequestURI(uri)
+	if err != nil {
+		return badRequest("the address of a call cannot be read")
+	}
+	// The decoded, cleaned path, as the mux routes it (%75 is "u").
+	path := pathpkg.Clean(target.Path)
 	for _, p := range rpcRefused {
 		if path == p || strings.HasPrefix(path, p+"/") {
 			return json.Marshal(map[string]any{
@@ -62,10 +69,7 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 	if len(data) > 0 {
 		// Read as {}, unreadable data would delete everything on DELETE /api/events.
 		if err := json.Unmarshal(data, &payload); err != nil {
-			return json.Marshal(map[string]any{
-				"code": http.StatusBadRequest,
-				"data": apierror.Body("the data of a call is a JSON object", http.StatusBadRequest),
-			})
+			return badRequest("the data of a call is a JSON object")
 		}
 	}
 	if payload == nil {
@@ -76,15 +80,18 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 	token, _ := payload["token"].(string)
 	delete(payload, "token")
 
-	var body io.Reader
+	var body io.Reader = http.NoBody
 	if method == "GET" || method == "HEAD" {
 		// For GET/HEAD, add payload as query params.
 		if len(payload) > 0 {
-			params := "?"
+			params := url.Values{}
 			for k, v := range payload {
-				params += k + "=" + toString(v) + "&"
+				params.Set(k, toString(v))
 			}
-			uri += strings.TrimRight(params, "&")
+			if target.RawQuery != "" {
+				target.RawQuery += "&"
+			}
+			target.RawQuery += params.Encode()
 		}
 	} else {
 		// For POST/PUT/DELETE, encode as JSON body.
@@ -92,7 +99,14 @@ func (h *MuxRPCHandler) HandleRPCFrom(remoteAddr, method, uri string, data json.
 		body = bytes.NewReader(b)
 	}
 
-	req := httptest.NewRequest(method, uri, body)
+	// Not httptest.NewRequest: it panics on what it cannot parse, and the
+	// caller would get no answer.
+	req, err := http.NewRequest(method, "/", body)
+	if err != nil {
+		return badRequest("the method of a call cannot be read")
+	}
+	req.URL, req.RequestURI = target, target.RequestURI()
+	req.Host, req.RemoteAddr = "example.com", "192.0.2.1:1234" // as httptest sets them
 	if remoteAddr != "" {
 		req.RemoteAddr = remoteAddr
 	}
