@@ -709,6 +709,15 @@ func TestAPI_StatsAndDelete(t *testing.T) {
 		t.Errorf("no calls: %v", body)
 	}
 
+	// Read as absent, a project that cannot be decoded would delete all calls.
+	for _, q := range []string{"project=%zz", "project=a;b"} {
+		if code, _ := call("DELETE", "/api/genai/calls?"+q); code != 400 {
+			t.Errorf("delete %s: %d, want 400", q, code)
+		}
+	}
+	if _, body := call("GET", "/api/genai/calls"); obj(body["meta"])["total"] != 3.0 {
+		t.Errorf("after the refused deletes: %v", body["meta"])
+	}
 	call("DELETE", "/api/genai/calls?project=blog")
 	if _, body := call("GET", "/api/genai/calls"); obj(body["meta"])["total"] != 2.0 {
 		t.Errorf("after the project's delete: %v", body["meta"])

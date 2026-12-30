@@ -14,6 +14,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/apierror"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
+	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
 //	GET    /api/genai/calls          calls, newest first
@@ -55,11 +56,17 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 		respond(w, res, err)
 	})))
 	mux.Handle("DELETE /api/genai/calls", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Without a project it cannot decode, it would delete the calls of all.
+		q, err := waitapi.Query(r)
+		if err != nil {
+			respond(w, nil, inputError(err.Error()))
+			return
+		}
 		where, args := "", []any{}
-		if p := strings.TrimSpace(r.URL.Query().Get("project")); p != "" {
+		if p := strings.TrimSpace(q.Get("project")); p != "" {
 			where, args = " WHERE project = ?", append(args, p)
 		}
-		_, err := db.ExecContext(r.Context(), `DELETE FROM genai_calls`+where, args...)
+		_, err = db.ExecContext(r.Context(), `DELETE FROM genai_calls`+where, args...)
 		respond(w, map[string]any{"status": true}, err)
 	})))
 }

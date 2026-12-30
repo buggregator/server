@@ -257,8 +257,13 @@ func (m *Module) waitMessage(ctx context.Context, store event.Store, f MessageFi
 // handleDeleteMessages purges SMTP messages, optionally filtered by project.
 func handleDeleteMessages(store event.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		project := r.URL.Query().Get("project")
-		opts := event.DeleteOptions{Type: "smtp", Project: project}
+		// Without a project it cannot decode, it would delete the mails of all.
+		q, err := waitapi.Query(r)
+		if err != nil {
+			smtpError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		opts := event.DeleteOptions{Type: "smtp", Project: q.Get("project")}
 		if _, err := store.DeleteAll(context.WithoutCancel(r.Context()), opts); err != nil {
 			smtpError(w, err.Error(), http.StatusInternalServerError)
 			return

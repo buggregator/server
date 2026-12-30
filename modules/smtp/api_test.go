@@ -321,6 +321,24 @@ func TestSMTPAPI_UnreadableQuery(t *testing.T) {
 	}
 }
 
+// Read as absent, a project that cannot be decoded would delete all mails.
+func TestSMTPAPI_DeleteUnreadableQuery(t *testing.T) {
+	mux, store, _ := setupAPITest(t)
+	storeSMTPEvent(t, store, "a", ParsedEmail{Subject: "A"}, 1000, "default")
+	storeSMTPEvent(t, store, "b", ParsedEmail{Subject: "B"}, 1001, "shop")
+	for _, query := range []string{"project=%zz", "project=a;b"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/smtp/messages?"+query, nil))
+		left, err := store.FindAll(t.Context(), event.FindOptions{Type: "smtp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != 400 || len(left) != 2 {
+			t.Errorf("%s: %d %s, mails left %d, want 400 and 2", query, w.Code, w.Body, len(left))
+		}
+	}
+}
+
 // Stats read no message: only an index.
 func TestSMTPAPI_StatsPlan(t *testing.T) {
 	_, _, mod := mailStore(t, ":memory:")

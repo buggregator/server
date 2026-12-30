@@ -377,3 +377,20 @@ func TestClearSentry_Until_Bad(t *testing.T) {
 		t.Error("a bad until deleted rows")
 	}
 }
+
+// Read as absent, a parameter that cannot be decoded would delete more than asked.
+func TestClearSentry_UnreadableQuery(t *testing.T) {
+	db, mux := clearTestDB(t)
+	seedProject(t, db, "shop", "e-shop", "trace-shop")
+	seedProject(t, db, "billing", "e-billing", "trace-billing")
+	for _, q := range []string{
+		"project=%zz", "project=a;b", "project=shop&until=%zz", "project=shop&keep_pinned=%zz",
+		"project=shop&keep_pinned=yes", "project=shop&keep_pinned=",
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("DELETE", "/api/sentry/all?"+q, nil))
+		if n := countRows(t, db, "sentry_error_events", ""); w.Code != http.StatusBadRequest || n != 2 {
+			t.Errorf("%s: %d, errors left %d, want 400 and 2", q, w.Code, n)
+		}
+	}
+}
