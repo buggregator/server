@@ -34,22 +34,19 @@ func setupAPIWith(t *testing.T, limits serverhttp.ListLimits, updateStatus func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Create required tables
-	for _, sql := range []string{
-		`CREATE TABLE IF NOT EXISTS events (
-			uuid TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT NOT NULL,
-			timestamp TEXT NOT NULL, project TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, replace_key TEXT
-		)`,
-		`CREATE TABLE IF NOT EXISTS projects (key TEXT PRIMARY KEY, name TEXT NOT NULL)`,
-		`INSERT OR IGNORE INTO projects (key, name) VALUES ('default', 'Default')`,
-	} {
-		if _, err := db.Exec(sql); err != nil {
-			t.Fatal(err)
-		}
+	m := storage.NewMigrator(db)
+	if err := m.AddFromFS("core", storage.CoreMigrations, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 
 	store := storage.NewSQLiteStore(db)
+	if err := store.TrackChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	hub := ws.NewHub()
 	registry := module.NewRegistry()
 	es := serverhttp.NewEventService(store, hub, registry, nil, db)
@@ -558,5 +555,39 @@ func TestParseWindow(t *testing.T) {
 	}
 	if _, err := serverhttp.ParseWindow("yesterday"); err == nil {
 		t.Error("ParseWindow(\"yesterday\") should fail")
+	}
+}
+
+func TestAPI_Events_Since(t *testing.T) {
+	mux, store := setupAPI(t)
+	get := func(path string, code int) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != code {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return body
+	}
+	add := func(uuid string) {
+		t.Helper()
+		if err := store.Store(context.Background(), event.Event{UUID: uuid, Type: "ray", Payload: []byte(`{}`), Timestamp: 1700000000, Project: "default"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("before")
+	cursor := get("/api/events/cursor", 200)["cursor"].(string)
+	add("after")
+	body := get("/api/events?since="+cursor, 200)
+	if data := body["data"].([]any); len(data) != 1 || data[0].(map[string]any)["uuid"] != "after" {
+		t.Errorf("since: %v", data)
+	}
+	next := body["meta"].(map[string]any)["cursor"].(string)
+	if data := get("/api/events?since="+next, 200)["data"].([]any); len(data) != 0 {
+		t.Errorf("since the cursor of the answer: %v", data)
+	}
+	for _, bad := range []string{"", "yesterday", "2999-01-01T00:00:00Z", next + ".1", next + "&since=" + next} {
+		get("/api/events?since="+bad, 400)
 	}
 }

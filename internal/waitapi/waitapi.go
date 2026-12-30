@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -101,16 +100,8 @@ func ParseTime(q url.Values, name string) (float64, error) {
 	if v == "" {
 		return 0, nil
 	}
-	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-		return Unix(t), nil
-	}
-	if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && !math.IsInf(f, 0) {
-		if f > 1e12 { // milliseconds: JavaScript's Date.now()
-			f /= 1000
-		}
-		return f, nil
-	}
-	return 0, fmt.Errorf("%s: not a time: %q (a cursor, RFC 3339 or unix seconds)", name, v)
+	c, err := event.ParseCursor(name, v)
+	return c.Seconds(), err
 }
 
 // ParseSince reads ?since=. A moment later than the server's clock is an

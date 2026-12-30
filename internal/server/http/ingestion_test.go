@@ -41,16 +41,22 @@ func (s *spyStore) FindByUUID(_ context.Context, _ string) (*event.Event, error)
 func (s *spyStore) FindAll(_ context.Context, _ event.FindOptions) ([]event.Event, error) {
 	return nil, nil
 }
-func (s *spyStore) Delete(_ context.Context, _ string) error              { return nil }
+func (s *spyStore) List(_ context.Context, _ event.FindOptions) (event.Page, error) {
+	return event.Page{}, nil
+}
+func (s *spyStore) Cursor(_ context.Context) (event.Cursor, error) { return event.Cursor{}, nil }
+func (s *spyStore) Delete(_ context.Context, _ string) error       { return nil }
 func (s *spyStore) DeleteAll(_ context.Context, _ event.DeleteOptions) ([]string, error) {
 	return nil, nil
 }
-func (s *spyStore) Pin(_ context.Context, _ string) error                 { return nil }
-func (s *spyStore) Unpin(_ context.Context, _ string) error               { return nil }
+func (s *spyStore) Pin(_ context.Context, _ string) error   { return nil }
+func (s *spyStore) Unpin(_ context.Context, _ string) error { return nil }
 func (s *spyStore) FindByReplaceKey(_ context.Context, _, _, _ string) (*event.Event, error) {
 	return nil, nil
 }
-func (s *spyStore) Replace(_ context.Context, _ string, _ event.Event) error { return event.ErrNotFound }
+func (s *spyStore) Replace(_ context.Context, _ string, _ event.Event) error {
+	return event.ErrNotFound
+}
 func (s *spyStore) UpdatePayload(_ context.Context, _ string, _ json.RawMessage) error {
 	return nil
 }

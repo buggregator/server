@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/waitapi"
@@ -38,9 +37,13 @@ type violation struct {
 // registerTestingAPI adds the endpoints end-to-end tests use: take a cursor,
 // act, wait for the events, assert there were no errors.
 func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Store, previews *event.PreviewRegistry, es *EventService) {
-	protect("GET /api/events/cursor", func(w http.ResponseWriter, _ *http.Request) {
-		now := time.Now().UTC()
-		writeJSON(w, map[string]any{"cursor": now.Format(time.RFC3339Nano), "timestamp": waitapi.Unix(now)})
+	protect("GET /api/events/cursor", func(w http.ResponseWriter, r *http.Request) {
+		now, err := store.Cursor(r.Context())
+		if err != nil {
+			writeError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"cursor": now.String(), "timestamp": now.Seconds()})
 	})
 
 	protect("GET /api/events/wait", func(w http.ResponseWriter, r *http.Request) {

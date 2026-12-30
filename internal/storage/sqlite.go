@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -16,8 +17,10 @@ import (
 type SQLiteStore struct {
 	db       *sql.DB
 	onDelete []func(uuids []string)
+	onChange []changeHook
 	facets   FacetFunc
 	search   SearchFunc
+	tracked  bool // TrackChanges was called
 }
 
 // Open creates a new SQLite database connection with a single connection.
@@ -116,25 +119,35 @@ func (s *SQLiteStore) OnDelete(fn func(uuids []string)) {
 }
 
 // deleteReturning runs a DELETE ... RETURNING uuid and passes the removed
-// UUIDs to the OnDelete hooks and to the caller.
-func (s *SQLiteStore) deleteReturning(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, query+" RETURNING uuid", args...)
+// UUIDs to the OnDelete hooks and to the caller. own names the events when
+// they are deleted on their own, not by a clear: their OnChange hooks run.
+func (s *SQLiteStore) deleteReturning(ctx context.Context, own []string, query string, args ...any) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	var uuids []string
-	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		uuids = append(uuids, u)
-	}
-	if err := rows.Close(); err != nil {
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	hooked, err := s.hookedEvents(ctx, tx, own)
+	if err != nil {
 		return nil, err
 	}
-	if err := rows.Err(); err != nil {
+	rows, err := tx.QueryContext(ctx, query+" RETURNING uuid", args...)
+	if err != nil {
+		return nil, err
+	}
+	uuids, err := scanStrings(rows)
+	if err != nil {
+		return nil, err
+	}
+	for i := range hooked {
+		// A pinned event may have stayed.
+		if ev := &hooked[i]; slices.Contains(uuids, ev.UUID) {
+			if err := s.runHooks(ctx, tx, ev.Type, ev, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	if len(uuids) == 0 {
@@ -144,6 +157,58 @@ func (s *SQLiteStore) deleteReturning(ctx context.Context, query string, args ..
 		fn(uuids)
 	}
 	return uuids, nil
+}
+
+// hookedEvents reads those of uuids whose type has an OnChange hook.
+func (s *SQLiteStore) hookedEvents(ctx context.Context, tx *sql.Tx, uuids []string) ([]event.Event, error) {
+	if len(uuids) == 0 || len(s.onChange) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(uuids))
+	for _, u := range uuids {
+		args = append(args, u)
+	}
+	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events WHERE uuid IN (` + placeholders(len(uuids)) + `)`
+	var types []string
+	for _, h := range s.onChange {
+		types = append(types, h.types...)
+	}
+	for _, t := range types {
+		args = append(args, t)
+	}
+	rows, err := tx.QueryContext(ctx, query+` AND +type IN (`+placeholders(len(types))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
+}
+
+func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
+
+func scanStrings(rows *sql.Rows) ([]string, error) {
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func scanEvents(rows *sql.Rows) ([]event.Event, error) {
+	defer rows.Close()
+	var events []event.Event
+	for rows.Next() {
+		ev, err := scanEventRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, *ev)
+	}
+	return events, rows.Err()
 }
 
 func (s *SQLiteStore) Store(ctx context.Context, ev event.Event) error {
@@ -159,7 +224,7 @@ func (s *SQLiteStore) Store(ctx context.Context, ev event.Event) error {
 	if s.search != nil {
 		text = s.search(ev.Type, ev.Payload)
 	}
-	if len(facets) == 0 && text == "" {
+	if len(facets) == 0 && text == "" && !s.tracked && !s.hasHook(ev.Type) {
 		_, err := s.db.ExecContext(ctx, insert, args...)
 		return err
 	}
@@ -177,6 +242,12 @@ func (s *SQLiteStore) Store(ctx context.Context, ev event.Event) error {
 	if err := writeSearch(ctx, tx, ev.UUID, text); err != nil {
 		return err
 	}
+	if err := s.writeChange(ctx, tx, ev.UUID); err != nil {
+		return err
+	}
+	if err := s.runHooks(ctx, tx, ev.Type, nil, &ev); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -187,11 +258,25 @@ func (s *SQLiteStore) FindByUUID(ctx context.Context, uuid string) (*event.Event
 	return scanEvent(row)
 }
 
+// sinceQuery is FindOptions.Since as a subquery of uuids; few: read them by uuid.
+type sinceQuery struct {
+	uuids string
+	args  []any
+	few   bool
+}
+
 // findAllQuery builds the query of FindAll. With PinnedFirst its order is the
 // one of the events_idx_feed* indexes (migration 000058).
-func findAllQuery(opts event.FindOptions) (string, []any) {
+func findAllQuery(opts event.FindOptions, since sinceQuery) (string, []any) {
 	query := `SELECT uuid, type, payload, timestamp, project, is_pinned, replace_key FROM events`
 	conditions, args := eventConditions(opts, "", "")
+	if since.uuids != "" {
+		if since.few {
+			query += ` INDEXED BY sqlite_autoindex_events_1`
+		}
+		conditions = append(conditions, "uuid IN ("+since.uuids+")")
+		args = append(args, since.args...)
+	}
 	if opts.PinnedFirst {
 		// Always true: it lets the index seek the time window among the pinned
 		// and among the rest, instead of reading every entry.
@@ -219,26 +304,34 @@ func findAllQuery(opts event.FindOptions) (string, []any) {
 }
 
 func (s *SQLiteStore) FindAll(ctx context.Context, opts event.FindOptions) ([]event.Event, error) {
-	query, args := findAllQuery(opts)
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	return findAll(ctx, s.db, opts)
+}
 
-	var events []event.Event
-	for rows.Next() {
-		ev, err := scanEventRows(rows)
+func findAll(ctx context.Context, q Querier, opts event.FindOptions) ([]event.Event, error) {
+	var since sinceQuery
+	if opts.Since != nil {
+		now, err := Now(ctx, q)
 		if err != nil {
 			return nil, err
 		}
-		events = append(events, *ev)
+		since.uuids, since.args = EventsSince(*opts.Since, now)
+		var n int
+		if err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT 1 FROM (%s) LIMIT %d)`, since.uuids, sinceFew+1),
+			since.args...).Scan(&n); err != nil {
+			return nil, err
+		}
+		since.few = n <= sinceFew
 	}
-	return events, rows.Err()
+	query, args := findAllQuery(opts, since)
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
 }
 
 func (s *SQLiteStore) Delete(ctx context.Context, uuid string) error {
-	deleted, err := s.deleteReturning(ctx, `DELETE FROM events WHERE uuid = ?`, uuid)
+	deleted, err := s.deleteReturning(ctx, []string{uuid}, `DELETE FROM events WHERE uuid = ?`, uuid)
 	if err != nil {
 		return err
 	}
@@ -266,7 +359,8 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) (
 		keep += " AND +" + untilCondition
 		keepArgs = append(keepArgs, opts.Until.String())
 	}
-	if len(uuids) == 0 {
+	own := len(uuids) > 0
+	if !own {
 		var newest float64
 		var err error
 		if uuids, newest, err = s.eventsToDelete(ctx, opts); err != nil {
@@ -287,8 +381,12 @@ func (s *SQLiteStore) DeleteAll(ctx context.Context, opts event.DeleteOptions) (
 		for _, u := range uuids[:n] {
 			args = append(args, u)
 		}
-		gone, err := s.deleteReturning(ctx,
-			`DELETE FROM events WHERE uuid IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`+keep, append(args, keepArgs...)...)
+		var named []string
+		if own {
+			named = uuids[:n]
+		}
+		gone, err := s.deleteReturning(ctx, named,
+			`DELETE FROM events WHERE uuid IN (`+placeholders(n)+`)`+keep, append(args, keepArgs...)...)
 		if err != nil {
 			return false, err
 		}
@@ -363,7 +461,7 @@ func (s *SQLiteStore) Replace(ctx context.Context, uuid string, ev event.Event) 
 // update runs an UPDATE of one event (its last argument is the uuid) and
 // rewrites the event's facets and search text from the new payload.
 func (s *SQLiteStore) update(ctx context.Context, uuid, query string, args ...any) error {
-	if s.facets == nil && s.search == nil {
+	if s.facets == nil && s.search == nil && !s.tracked && len(s.onChange) == 0 {
 		res, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -380,6 +478,10 @@ func (s *SQLiteStore) update(ctx context.Context, uuid, query string, args ...an
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	before, err := s.hookedEvents(ctx, tx, []string{uuid})
+	if err != nil {
+		return err
+	}
 	var eventType, payload string
 	err = tx.QueryRowContext(ctx, query+` RETURNING type, payload`, args...).Scan(&eventType, &payload)
 	if err == sql.ErrNoRows {
@@ -395,6 +497,16 @@ func (s *SQLiteStore) update(ctx context.Context, uuid, query string, args ...an
 	}
 	if s.search != nil {
 		if err := writeSearch(ctx, tx, uuid, s.search(eventType, json.RawMessage(payload))); err != nil {
+			return err
+		}
+	}
+	if err := s.writeChange(ctx, tx, uuid); err != nil {
+		return err
+	}
+	if len(before) > 0 {
+		after := before[0]
+		after.Payload = json.RawMessage(payload)
+		if err := s.runHooks(ctx, tx, eventType, &before[0], &after); err != nil {
 			return err
 		}
 	}
