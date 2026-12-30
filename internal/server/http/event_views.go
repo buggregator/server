@@ -208,6 +208,32 @@ func WriteText(w http.ResponseWriter, text string) {
 	_, _ = w.Write([]byte(text))
 }
 
+// WithAssets adds GET /api/event/{uuid}/assets/{asset} in front of the router
+// next. The router itself cannot have it: Sentry's cron check-ins take
+// /api/{project}/cron/{slug}/{key}, both match /api/event/cron/assets/x, and
+// http.ServeMux refuses two such patterns.
+func WithAssets(next http.Handler, db *sql.DB, files *storage.AttachmentStore, protect func(http.Handler) http.Handler) http.Handler {
+	assets := http.NewServeMux()
+	assets.Handle("GET /api/event/{uuid}/assets/{asset}", protect(downloadAsset(db, files)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAssetRequest(r) {
+			assets.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// isAssetRequest reports a request WithAssets answers.
+func isAssetRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/") // "", api, event, uuid, assets, asset
+	return len(parts) == 6 && parts[1] == "api" && parts[2] == "event" && parts[4] == "assets" &&
+		parts[3] != "" && parts[3] != "cron" && parts[5] != ""
+}
+
 // downloadAsset is GET /api/event/{uuid}/assets/{asset}: a file of any event
 // type, always as a download, so nothing in it runs in the origin of the UI.
 func downloadAsset(db *sql.DB, files *storage.AttachmentStore) http.HandlerFunc {

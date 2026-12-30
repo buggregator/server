@@ -31,8 +31,6 @@ func RegisterAttachmentAPI(mux *http.ServeMux, db *sql.DB, store *storage.Attach
 	// for backwards compatibility with existing clients).
 	registerAttachmentsForModule(mux, db, store, protect, "/api/http-dump/attachments", "http_dump_attachments")
 	registerAttachmentsForModule(mux, db, store, protect, "/api/http-dumps/attachments", "http_dump_attachments")
-
-	mux.Handle("GET /api/event/{uuid}/assets/{asset}", protect(downloadAsset(db, store)))
 }
 
 func registerAttachmentsForModule(mux *http.ServeMux, db *sql.DB, store *storage.AttachmentStore, protect func(http.Handler) http.Handler, prefix, table string) {

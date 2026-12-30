@@ -42,10 +42,11 @@ func TestEventViews(t *testing.T) {
 	}
 	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, open, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
 	serverhttp.RegisterAttachmentAPI(mux, db, files, open)
+	handler := serverhttp.WithAssets(mux, db, files, open)
 
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		return w
 	}
 	payload := func(uuid string) map[string]any {
@@ -133,6 +134,44 @@ func TestEventViews(t *testing.T) {
 		w := get(path)
 		if w.Code != code || code != 200 && !strings.Contains(w.Body.String(), `"message"`) {
 			t.Errorf("%s: %d %s, want %d", path, w.Code, w.Body, code)
+		}
+	}
+}
+
+// The assets stand in front of the router: they need the sign-in and refuse the
+// pages of other sites as the rest of the API does, and leave a Sentry cron
+// check-in to its own route.
+func TestWithAssets_Guards(t *testing.T) {
+	db, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/{project}/cron/{slug}/{key}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(202) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	closed := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) })
+	}
+	handler := serverhttp.OriginGuard(serverhttp.WithAssets(mux, db, nil, closed), mux, nil, nil)
+	for _, tt := range []struct {
+		method, path, origin string
+		code                 int
+	}{
+		{"GET", "/api/event/e1/assets/a1", "", 401},
+		{"GET", "/api/event/e1/assets/a1", "https://evil.test", 403},
+		{"GET", "/api/event/cron/assets/a1", "", 202},
+		{"POST", "/api/event/e1/assets/a1", "", 204},
+		{"GET", "/api/event/e1/assets/a1/b", "", 204},
+	} {
+		r := httptest.NewRequest(tt.method, tt.path, nil)
+		if tt.origin != "" {
+			r.Header.Set("Origin", tt.origin)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tt.code {
+			t.Errorf("%s %s from %q: %d, want %d", tt.method, tt.path, tt.origin, w.Code, tt.code)
 		}
 	}
 }

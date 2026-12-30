@@ -411,6 +411,148 @@ paths:
           description: Signed out
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/event/{uuid}/text:
+    parameters:
+    - $ref: '#/components/parameters/EventUUID'
+    get:
+      tags:
+      - Events
+      operationId: getEventText
+      summary: One event as text to read
+      description: >-
+        A line with the type, uuid, time, project and state, the summary, then the dumped value, the log record with its
+        context, the exception with its stack trace, the mail with its headers and body, the request or the profile.
+        An event that replaced another by its replace key is also found by its own uuid.
+      security:
+      - authToken: []
+      parameters:
+      - name: max_length
+        in: query
+        description: Characters after which the text is cut, with a notice. Anything but a whole number from 100 is 400.
+        schema:
+          type: integer
+          minimum: 100
+          default: 50000
+      responses:
+        '200':
+          description: The text
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/event/{uuid}/payload:
+    parameters:
+    - $ref: '#/components/parameters/EventUUID'
+    get:
+      tags:
+      - Events
+      operationId: getEventPayload
+      summary: One event as an object for code, with its files
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The event
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uuid, type, project, timestamp, is_pinned, summary]
+                properties:
+                  uuid:
+                    type: string
+                  type:
+                    type: string
+                  project:
+                    type: string
+                  timestamp:
+                    type: number
+                  is_pinned:
+                    type: boolean
+                  is_sticky:
+                    type: boolean
+                    description: Only when true
+                  replace_key:
+                    type: string
+                  summary:
+                    type: string
+                  fields:
+                    type: object
+                    description: As in the lists; left out when the event has none
+                    additionalProperties: {}
+                  payload:
+                    description: The payload the UI gets; its links to the files are those of `assets`
+                  payload_omitted:
+                    type: object
+                    description: Instead of a `payload` over 1 MiB of JSON
+                    properties:
+                      reason:
+                        type: string
+                        enum: [too_large]
+                      size:
+                        type: integer
+                      limit:
+                        type: integer
+                  assets:
+                    type: array
+                    description: Attachments of a mail and uploaded files of a request; left out when there are none
+                    items:
+                      type: object
+                      required: [uri, name, mime_type, size]
+                      properties:
+                        uri:
+                          type: string
+                          description: Path of the bytes, `/api/event/{uuid}/assets/{asset}`
+                        name:
+                          type: string
+                        mime_type:
+                          type: string
+                        size:
+                          type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/event/{uuid}/assets/{asset}:
+    parameters:
+    - $ref: '#/components/parameters/EventUUID'
+    - name: asset
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      tags:
+      - Events
+      operationId: getEventAsset
+      summary: The bytes of a file of an event, whatever its type
+      description: Always a download that runs nothing in the origin of the UI.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/event/{uuid}:
     parameters:
     - $ref: '#/components/parameters/EventUUID'

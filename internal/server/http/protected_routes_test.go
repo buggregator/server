@@ -87,7 +87,6 @@ var uiRoutes = []struct{ method, path string }{
 	{"GET", "/api/logs/wait?timeout=1ms"},
 	{"GET", "/api/event/e1/text"},
 	{"GET", "/api/event/e1/payload"},
-	{"GET", "/api/event/e1/assets/a1"},
 	{"GET", "/api/sms/messages/wait?timeout=1ms"},
 	{"GET", "/api/sms/message/m1/codes"},
 	{"GET", "/api/smtp/cursor"},
