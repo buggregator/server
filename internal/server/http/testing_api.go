@@ -73,7 +73,7 @@ func registerTestingAPI(protect func(string, http.HandlerFunc), store event.Stor
 // checkWaitParams also refuses a tag that is not name:value, which
 // parseFacetFilters skips.
 func checkWaitParams(q url.Values) error {
-	allowed := []string{"type", "project", "since", "q", "timeout", "count"}
+	allowed := []string{"type", "project", "since", "q", "timeout", "count", "order"}
 	for _, key := range append([]string{"tag"}, facetParams...) {
 		allowed = append(allowed, key, "not."+key)
 	}

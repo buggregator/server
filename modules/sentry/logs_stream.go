@@ -1,6 +1,8 @@
 package sentry
 
 import (
+	"cmp"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/storage"
+	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
 // GET /api/logs is one stream of every log the server holds: Monolog
@@ -72,6 +75,7 @@ type logFilter struct {
 
 	since *event.Cursor // added after it (a Monolog record: or replaced)
 	now   event.Cursor  // of the state read, for since
+	ids   []any         // only these lines
 }
 
 func parseLogFilter(r *http.Request) (logFilter, error) {
@@ -130,11 +134,24 @@ func (f logFilter) relation(skip string) (string, []any) {
 
 	var branches []string
 	var args []any
+	only := func(branch, id string) string {
+		if len(f.ids) == 0 {
+			return branch
+		}
+		args = append(args, f.ids...)
+		return branch + " AND " + id + " IN (?" + strings.Repeat(", ?", len(f.ids)-1) + ")"
+	}
 	// Monolog records carry no span, so a span filter skips their branch.
+	few := f.since != nil || len(f.ids) > 0
 	if wants(sourceMonolog) && f.spanID == "" {
-		b := monologBranchSQL
+		b, project := monologBranchSQL, " AND project = ?"
+		if few {
+			// By uuid: the indexes of the type and the project would read all
+			// their records.
+			b, project = strings.Replace(b, "WHERE type =", "WHERE +type =", 1), " AND +project = ?"
+		}
 		if f.project != "" {
-			b += " AND project = ?"
+			b += project
 			args = append(args, f.project)
 		}
 		if !f.from.IsZero() {
@@ -150,13 +167,14 @@ func (f logFilter) relation(skip string) (string, []any) {
 			b += " AND uuid IN (" + cond + ")"
 			args = append(args, condArgs...)
 		}
+		b = only(b, "uuid")
 		branches = append(branches, b)
 	}
 	if wants(sourceSentry, sourceOTel) {
 		b := sentryBranchSQL
 		switch {
-		case f.project != "" && f.traceID != "":
-			b += " AND +project_id = ?" // by the trace index: see traceProjectClause
+		case f.project != "" && (f.traceID != "" || few):
+			b += " AND +project_id = ?" // by the trace or the number: see traceProjectClause
 			args = append(args, f.project)
 		case f.project != "":
 			b += " AND project_id = ?"
@@ -177,6 +195,7 @@ func (f logFilter) relation(skip string) (string, []any) {
 			b += " AND " + cond
 			args = append(args, condArgs...)
 		}
+		b = only(b, "id")
 		branches = append(branches, b)
 	}
 	if len(branches) == 0 {
@@ -272,14 +291,59 @@ func handleLogStream(db *sql.DB) http.HandlerFunc {
 	}
 }
 
-// logStream reads the stream with the request's filters (see logFilter)
-// and page/limit.
+// logColumns are what scanLog reads of a relation.
+const logColumns = `source, id, level, level_name, body, channel, service_name, trace_id, span_id,
+			strftime('%Y-%m-%dT%H:%M:%fZ', ts, 'unixepoch'), ts, project, attributes`
+
+func scanLog(rows *sql.Rows) (map[string]any, error) {
+	var (
+		source, id                                      string
+		level, levelName, body, channel, service, trace sql.NullString
+		span, ts, project, attrs                        sql.NullString
+		at                                              sql.NullFloat64
+	)
+	if err := rows.Scan(&source, &id, &level, &levelName, &body, &channel, &service, &trace, &span, &ts, &at, &project, &attrs); err != nil {
+		return nil, err
+	}
+	var a any
+	if attrs.Valid {
+		_ = json.Unmarshal([]byte(attrs.String), &a)
+	}
+	// When the line was made, in unix seconds; null for none, one before 1970
+	// or past the year 9999.
+	var made any
+	if at.Valid && at.Float64 >= 0 && at.Float64 < 253402300800 {
+		made = at.Float64
+	}
+	return map[string]any{
+		"source":       source,
+		"id":           id,
+		"level":        scanNullString(level),
+		"level_name":   scanNullString(levelName),
+		"body":         scanNullString(body),
+		"channel":      scanNullString(channel),
+		"service_name": scanNullString(service),
+		"trace_id":     scanNullString(trace),
+		"span_id":      scanNullString(span),
+		"timestamp":    scanNullString(ts),
+		"time":         made,
+		"project":      scanNullString(project),
+		"attributes":   a,
+	}, nil
+}
+
+// logStream reads the stream with the request's filters (see logFilter), after
+// ?since, and page/limit; with ?order=oldest in the order the lines were added.
 func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, int, error) {
 	f, err := parseLogFilter(r)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
 	if f.since, err = event.SinceParam(r.URL.Query()); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	oldest, err := waitapi.OldestFirst(r.URL.Query())
+	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
 	limit, offset := pagination(r, defaultLimit)
@@ -298,48 +362,113 @@ func logStream(db *sql.DB, r *http.Request, defaultLimit int) (map[string]any, i
 	if err := tx.QueryRow(`SELECT COUNT(*) `+rel, args...).Scan(&total); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	rows, err := tx.Query(`SELECT source, id, level, level_name, body, channel, service_name, trace_id, span_id,
-			strftime('%Y-%m-%dT%H:%M:%fZ', ts, 'unixepoch'), project, attributes
-		`+rel+`
+	data := []map[string]any{}
+	if oldest {
+		_ = tx.Rollback()
+		at, end, err := walkLogs(r.Context(), db, f, time.Time{}, func(_ string, line map[string]any) bool {
+			if line == nil {
+				return true
+			}
+			if len(data) == limit {
+				return false
+			}
+			data = append(data, line)
+			return true
+		})
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		return map[string]any{"data": data, "meta": map[string]any{
+			"total": total, "limit": limit, "cursor": at.String(), "has_more": !end,
+		}}, http.StatusOK, nil
+	}
+	rows, err := tx.Query(`SELECT `+logColumns+` `+rel+`
 		ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
 	defer rows.Close()
-
-	data := []map[string]any{}
 	for rows.Next() {
-		var (
-			source, id                                      string
-			level, levelName, body, channel, service, trace sql.NullString
-			span, ts, project, attrs                        sql.NullString
-		)
-		if err := rows.Scan(&source, &id, &level, &levelName, &body, &channel, &service, &trace, &span, &ts, &project, &attrs); err != nil {
+		line, err := scanLog(rows)
+		if err != nil {
 			return nil, http.StatusInternalServerError, err
 		}
-		var a any
-		if attrs.Valid {
-			_ = json.Unmarshal([]byte(attrs.String), &a)
-		}
-		data = append(data, map[string]any{
-			"source":       source,
-			"id":           id,
-			"level":        scanNullString(level),
-			"level_name":   scanNullString(levelName),
-			"body":         scanNullString(body),
-			"channel":      scanNullString(channel),
-			"service_name": scanNullString(service),
-			"trace_id":     scanNullString(trace),
-			"span_id":      scanNullString(span),
-			"timestamp":    scanNullString(ts),
-			"project":      scanNullString(project),
-			"attributes":   a,
-		})
+		data = append(data, line)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	return withCursor(listResponse(data, total, currentPage(offset, limit), limit), f.now), http.StatusOK, nil
+	res := withCursor(listResponse(data, total, currentPage(offset, limit), limit), f.now)
+	res["meta"].(map[string]any)["has_more"] = offset+len(data) < total
+	return res, http.StatusOK, nil
+}
+
+// walkLogs visits the lines added after f.since, in the order the server added
+// them; a Monolog record updated in place comes at its last change. See
+// storage.Walker.
+func walkLogs(ctx context.Context, db *sql.DB, f logFilter, stopAt time.Time, visit func(id string, line map[string]any) bool) (event.Cursor, bool, error) {
+	now, err := storage.Now(ctx, db)
+	if err != nil {
+		return event.Cursor{}, false, err
+	}
+	since := f.since
+	f.since = nil // the walk goes by it
+	limit := " LIMIT " + strconv.Itoa(storage.WalkWindow)
+	w := storage.Walker[map[string]any]{
+		Place: func(c *event.Cursor) *event.Place { return &c.Logs },
+		Next: func(ctx context.Context, place event.Place, minAt, upTo int64) ([]storage.Change, error) {
+			var all []storage.Change
+			add := func(query string, args ...any) error {
+				rows, err := db.QueryContext(ctx, query, args...)
+				if err != nil {
+					return err
+				}
+				changes, err := storage.ScanChanges(rows, place.IsOld())
+				all = append(all, changes...)
+				return err
+			}
+			var err error
+			if place.IsOld() {
+				if err = add(storage.OldEventsSQL("0", "x.type = 'monolog'"), storage.OldEventsArgs(place)...); err == nil {
+					err = add(`SELECT 0, `+logStoredSQL+`, id, 0 FROM sentry_logs
+						WHERE seq IS NULL AND (`+logStoredSQL+`, id) > (?, ?) ORDER BY `+logStoredSQL+`, id`+limit, place.OldTime, place.OldID)
+				}
+			} else {
+				if err = add(`SELECT c.seq, c.at, c.uuid, 0 FROM event_changes c CROSS JOIN events e ON e.uuid = c.uuid
+						WHERE c.seq > ? AND c.seq <= ? AND c.at >= ? AND +e.type = 'monolog' ORDER BY c.seq`+limit, place.Seq, upTo, minAt); err == nil {
+					err = add(`SELECT seq, stored_at, id, 0 FROM sentry_logs
+						WHERE seq > ? AND seq <= ? AND stored_at >= ? ORDER BY seq`+limit, place.Seq, upTo, minAt)
+				}
+			}
+			slices.SortFunc(all, func(a, b storage.Change) int {
+				return cmp.Or(cmp.Compare(a.Place.Seq, b.Place.Seq), cmp.Compare(a.Place.OldTime, b.Place.OldTime), cmp.Compare(a.ID, b.ID))
+			})
+			return all[:min(len(all), storage.WalkWindow)], err
+		},
+		Read: func(ctx context.Context, changes []storage.Change) (map[string]map[string]any, error) {
+			f := f
+			f.ids = nil
+			for _, c := range changes {
+				f.ids = append(f.ids, c.ID)
+			}
+			rel, args := f.relation("")
+			rows, err := db.QueryContext(ctx, `SELECT `+logColumns+` `+rel, args...)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			lines := map[string]map[string]any{}
+			for rows.Next() {
+				line, err := scanLog(rows)
+				if err != nil {
+					return nil, err
+				}
+				lines[line["id"].(string)] = line
+			}
+			return lines, rows.Err()
+		},
+	}
+	return w.Walk(ctx, now, since, stopAt, visit)
 }
 
 // handleTraceRelated is GET /api/traces/{traceId}/related: the trace's

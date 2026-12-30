@@ -139,6 +139,13 @@ func (s *SQLiteStore) List(ctx context.Context, opts event.FindOptions) (event.P
 	if page.Cursor, err = Now(ctx, tx); err != nil {
 		return page, err
 	}
+	limit := opts.Limit
+	if limit > 0 {
+		opts.Limit++ // whether more are left
+	}
 	page.Events, err = findAll(ctx, tx, opts)
+	if limit > 0 && len(page.Events) > limit {
+		page.Events, page.HasMore = page.Events[:limit], true
+	}
 	return page, err
 }

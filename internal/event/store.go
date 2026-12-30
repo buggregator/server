@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 // FindOptions configures event listing queries.
@@ -51,7 +52,13 @@ type DeleteOptions struct {
 type Page struct {
 	Events []Event
 	Cursor Cursor
+	// HasMore: more events match than the limit let in.
+	HasMore bool
 }
+
+// VisitFunc takes an event of Store.Walk; ev is nil when it does not pass the
+// options or is gone. It returns false to refuse it: the walk stops before it.
+type VisitFunc func(uuid string, ev *Event) bool
 
 // Store persists and retrieves events.
 type Store interface {
@@ -60,6 +67,13 @@ type Store interface {
 	FindAll(ctx context.Context, opts FindOptions) ([]Event, error)
 	// List is FindAll with the cursor of that moment.
 	List(ctx context.Context, opts FindOptions) (Page, error)
+	// Walk goes through the events stored or changed after opts.Since (all
+	// without it) in the order of their changes, the oldest change first, and
+	// calls visit for each. It ends when none is left (end), when visit
+	// refuses an event, or past stopAt (zero: never), and returns the cursor to
+	// go on from: after the last event visited, also on an error, or of now at
+	// the end. The page, order and UpTo of opts are not read.
+	Walk(ctx context.Context, opts FindOptions, stopAt time.Time, visit VisitFunc) (at Cursor, end bool, err error)
 	// Cursor is the cursor of now.
 	Cursor(ctx context.Context) (Cursor, error)
 	// Delete removes one event; ErrNotFound when there is none.

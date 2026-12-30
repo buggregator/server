@@ -31,11 +31,16 @@ type Waiter interface {
 	// for new ones until ctx ends. Then it returns those found so far with
 	// ctx's error. A nil match accepts every event.
 	WaitEvents(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) ([]event.Event, error)
+	// WaitChanges waits for the first count events changed after opts.Since
+	// that fit, in the order of their changes. The cursor of the page goes on
+	// after the last event checked; with ctx's error too.
+	WaitChanges(ctx context.Context, opts event.FindOptions, count int, match func(event.Event) bool) (event.Page, error)
 }
 
 // Serve answers a long-poll request. opts.Since comes from ?since=. Without
 // ?count= the answer is the event itself, with it {"data": [...]}. On timeout
-// it is 408.
+// it is 408. ?order=oldest waits for the first count changes after since and
+// answers {"data": [...], "meta": {...}} always, on timeout too.
 func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.FindOptions, match func(event.Event) bool) {
 	q := r.URL.Query()
 	var err error
@@ -56,14 +61,28 @@ func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.Fin
 		}
 	}
 
+	oldest, err := OldestFirst(q)
+	if err != nil {
+		Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	if oldest {
+		page, err := waiter.WaitChanges(ctx, opts, count, match)
+		if page.Events == nil {
+			page.Events = []event.Event{}
+		}
+		AnswerPage(ctx, w, r, page.Events, page.Cursor, page.HasMore, timedOut("events", len(page.Events), count, timeout), err)
+		return
+	}
 	events, err := waiter.WaitEvents(ctx, opts, count, match)
 	switch {
 	case r.Context().Err() != nil:
 		// The client has gone: nobody to answer.
 	case ctx.Err() != nil && err != nil:
-		Error(w, fmt.Sprintf("timeout: %d of %d matching events after %s", len(events), count, timeout), http.StatusRequestTimeout)
+		Error(w, timedOut("events", len(events), count, timeout), http.StatusRequestTimeout)
 	case err != nil:
 		Error(w, err.Error(), http.StatusInternalServerError)
 	case q.Get("count") == "":
@@ -71,6 +90,48 @@ func Serve(w http.ResponseWriter, r *http.Request, waiter Waiter, opts event.Fin
 	default:
 		JSON(w, http.StatusOK, map[string]any{"data": events})
 	}
+}
+
+func timedOut(what string, got, count int, timeout time.Duration) string {
+	return fmt.Sprintf("timeout: %d of %d matching %s after %s", got, count, what, timeout)
+}
+
+// AnswerPage writes the answer of a wait with order=oldest: the items with the
+// cursor to go on from, as a 408 with message when ctx ended the wait.
+func AnswerPage(ctx context.Context, w http.ResponseWriter, r *http.Request, data any, at event.Cursor, hasMore bool, message string, err error) {
+	body := map[string]any{"data": data, "meta": map[string]any{"cursor": at.String(), "has_more": hasMore}}
+	switch {
+	case r.Context().Err() != nil:
+	case err != nil && ctx.Err() != nil:
+		body["message"], body["code"] = message, http.StatusRequestTimeout
+		JSON(w, http.StatusRequestTimeout, body)
+	case err != nil:
+		Error(w, err.Error(), http.StatusInternalServerError)
+	default:
+		JSON(w, http.StatusOK, body)
+	}
+}
+
+// OldestFirst reads ?order=: newest (the default) or oldest. Oldest first goes
+// by the cursor, so a page parameter with it is an error.
+func OldestFirst(q url.Values) (bool, error) {
+	values, ok := q["order"]
+	if !ok {
+		return false, nil
+	}
+	if len(values) > 1 {
+		return false, errors.New("order: given twice")
+	}
+	switch values[0] {
+	case "newest":
+		return false, nil
+	case "oldest":
+		if q.Has("offset") || q.Has("page") {
+			return false, errors.New("order: oldest has no pages, go on with meta.cursor as since")
+		}
+		return true, nil
+	}
+	return false, errors.New("order: newest or oldest")
 }
 
 // CheckParams refuses a query parameter that is not in allowed, or is empty

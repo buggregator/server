@@ -215,3 +215,54 @@ func TestSinceOldRows(t *testing.T) {
 		}
 	}
 }
+
+// order=oldest reads the lines in the order they were added, each once, over
+// both sources and over those from before the numbers.
+func TestLogsOldestFirst(t *testing.T) {
+	e := newChangesEnv(t)
+	line := func(body, traceID string) {
+		e.must(storeLogs(e.m.db, []LogRecord{{Level: "info", Body: body, TraceID: traceID}}, ""))
+	}
+	line("b", "x")
+	line("c", "x")
+	e.event("m1", "monolog", monologLine("INFO", "a", "x"))
+	for _, st := range []string{
+		`UPDATE sentry_logs SET seq = NULL, stored_at = 2000500000`,
+		`DELETE FROM event_changes`, // m1 is of 1000
+	} {
+		_, err := e.m.db.Exec(st)
+		e.must(err)
+	}
+	line("d", "x")
+	line("not this one", "y")
+	e.event("m2", "monolog", monologLine("INFO", "e", "x"))
+	e.event("r", "ray", `{}`)
+	line("f", "x")
+	e.must(e.store.UpdatePayload(context.Background(), "m2", json.RawMessage(monologLine("INFO", "g", "x"))))
+
+	for _, limit := range []int{1, 2, 100} {
+		got, since := "", ""
+		for more, left := true, 6; more; left -= limit {
+			q := fmt.Sprintf("/?trace_id=x&order=oldest&limit=%d%s", limit, since)
+			res, code, err := logStream(e.m.db, httptest.NewRequest("GET", q, nil), 100)
+			if err != nil {
+				t.Fatal(q, code, err)
+			}
+			for _, row := range res["data"].([]map[string]any) {
+				got += row["body"].(string)
+			}
+			meta := res["meta"].(map[string]any)
+			if meta["total"] != left && left > 0 {
+				t.Errorf("%s: total %v, want %d", q, meta["total"], left)
+			}
+			more = meta["has_more"].(bool)
+			since = "&since=" + url.QueryEscape(meta["cursor"].(string))
+		}
+		if want := "abcdfg"; got != want && got != "acbdfg" { // b and c are of one microsecond
+			t.Errorf("limit %d: %q, want %q", limit, got, want)
+		}
+	}
+	if _, code, _ := logStream(e.m.db, httptest.NewRequest("GET", "/?order=oldest&page=1", nil), 100); code != 400 {
+		t.Errorf("order=oldest with a page: %d", code)
+	}
+}
