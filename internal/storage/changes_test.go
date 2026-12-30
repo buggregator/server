@@ -22,7 +22,7 @@ func mustCursor(t *testing.T, s *storage.SQLiteStore) event.Cursor {
 
 func TestListSince(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.OpenPooled(filepath.Join(t.TempDir(), "c.db")+"?_pragma=journal_mode(WAL)", 4)
+	db, err := storage.OpenPooled(filepath.Join(t.TempDir(), "c.db")+"?_pragma=journal_mode(WAL)&_pragma=synchronous(OFF)", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +98,6 @@ func TestListSince(t *testing.T) {
 	other.Store = "ffffffff"
 	expect("another store: the time decides", other, "d")
 	ahead := c
-	ahead.Events.Seq += 1000
+	ahead.Events.Seq += 1_000_000
 	expect("a restored backup: the time decides", ahead, "d")
 }
