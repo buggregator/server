@@ -92,3 +92,22 @@ func TestRPC_RefusesMCP(t *testing.T) {
 		}
 	}
 }
+
+// Data that is no JSON object must not reach a handler as {}: DELETE
+// /api/events takes {} as "delete everything".
+func TestHandleRPC_RefusesUnreadableData(t *testing.T) {
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("DELETE /api/events", func(http.ResponseWriter, *http.Request) { calls++ })
+	h := NewMuxRPCHandler(mux)
+	for data, want := range map[string]int{`["e1"]`: 400, `"e1"`: 400, `5`: 400, `true`: 400, `{"type":`: 400, `null`: 200, ``: 200, `{}`: 200} {
+		calls = 0
+		raw, err := h.HandleRPC("DELETE", "api/events", json.RawMessage(data))
+		var resp struct {
+			Code int `json:"code"`
+		}
+		if err != nil || json.Unmarshal(raw, &resp) != nil || resp.Code != want || calls != 0 != (want == 200) {
+			t.Errorf("data %q: %s %v, %d calls, want %d", data, raw, err, calls, want)
+		}
+	}
+}

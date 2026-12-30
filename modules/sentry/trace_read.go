@@ -21,8 +21,10 @@ import (
 // project; answer reads it before the trace is looked for.
 func handleTraceRead(db *sql.DB, own string, answer func(q url.Values) (func(http.ResponseWriter, *traceView), error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		err := waitapi.CheckParams(q, "project", own)
+		q, err := waitapi.Query(r)
+		if err == nil {
+			err = waitapi.CheckParams(q, "project", own)
+		}
 		if err == nil {
 			err = waitapi.CheckOnce(q)
 		}
@@ -111,8 +113,11 @@ func (v *traceView) text(db *sql.DB) string {
 		b.WriteString("\nfindings, the heaviest first:\n")
 		for _, g := range groups {
 			fmt.Fprintf(&b, "- n_plus_one: %s, %.2f ms in total", plural(g["count"].(int), "span"), g["total_ms"])
-			if origin, ok := g["origin"].(string); ok {
-				b.WriteString(", from " + origin)
+			if id, _ := g["transaction_id"].(*string); id != nil && v.transactions[*id] != "" {
+				fmt.Fprintf(&b, ", in transaction \"%s\"", event.Shorten(v.transactions[*id]))
+			}
+			if origin, _ := g["origin"].(*string); origin != nil {
+				b.WriteString(", from " + *origin)
 			}
 			fmt.Fprintf(&b, ", first id:%s\n  %s\n", g["span_ids"].([]string)[0], g["query"])
 		}

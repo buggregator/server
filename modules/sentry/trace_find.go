@@ -121,6 +121,9 @@ func parseTraceFind(q url.Values, now time.Time) (*traceFind, error) {
 			*to = &at
 		}
 	}
+	if f.from != nil && f.to != nil && *f.from > *f.to {
+		return nil, errors.New("from: later than to")
+	}
 	switch {
 	case regex && !q.Has("search"):
 		return nil, errors.New("regex: there is no search to read as a regular expression")
@@ -143,15 +146,30 @@ func changeTime(v string, now time.Time, end bool) (int64, bool) {
 	if f, err := strconv.ParseFloat(v, 64); err == nil {
 		return int64(math.Round(f * 1e6)), f >= 0 && f < 253402300800
 	}
-	if t, err := time.Parse("2006-01-02", v); err == nil {
+	for _, form := range []struct {
+		layout string
+		span   time.Duration
+	}{
+		{"2006-01-02", 24 * time.Hour}, {"2006-01-02T15:04", time.Minute}, {"2006-01-02T15:04Z07:00", time.Minute},
+		{"2006-01-02T15:04:05", time.Second}, {time.RFC3339, time.Second},
+	} {
+		t, err := time.Parse(form.layout, v)
+		if err != nil {
+			continue
+		}
 		if end {
-			t = t.Add(24*time.Hour - time.Microsecond)
+			span := form.span
+			if _, fraction, ok := strings.Cut(v, "."); ok { // its last digit is the unit
+				digits := len(fraction) - len(strings.TrimLeft(fraction, "0123456789"))
+				span = max(time.Microsecond, time.Duration(math.Pow10(9-min(digits, 9))))
+			}
+			t = t.Add(span - time.Microsecond)
 		}
 		return t.UnixMicro(), true
 	}
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04"} {
-		if t, err := time.Parse(layout, v); err == nil {
-			return t.UnixMicro(), true
+	if weeks, ok := strings.CutSuffix(v, "w"); ok {
+		if n, err := strconv.ParseFloat(weeks, 64); err == nil && n > 0 && n <= 5200 {
+			return now.Add(-time.Duration(n * float64(7*24*time.Hour))).UnixMicro(), true
 		}
 	}
 	if d, err := httpserver.ParseWindow(v); err == nil && d > 0 {
@@ -543,7 +561,6 @@ func (f *traceFind) newest(ctx context.Context, db *sql.DB, since *event.Cursor,
 // handleTracesFind is GET /api/traces/find.
 func handleTracesFind(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
 		now, err := storage.Now(r.Context(), db)
 		if err != nil {
 			waitapi.Error(w, err.Error(), http.StatusInternalServerError)
@@ -551,7 +568,11 @@ func handleTracesFind(db *sql.DB) http.HandlerFunc {
 		}
 		var f *traceFind
 		var since *event.Cursor
-		if err = waitapi.CheckParams(q, append([]string{"since", "order", "limit"}, traceFindParams...)...); err == nil {
+		q, err := waitapi.Query(r)
+		if err == nil {
+			err = waitapi.CheckParams(q, append([]string{"since", "order", "limit"}, traceFindParams...)...)
+		}
+		if err == nil {
 			if f, err = parseTraceFind(q, time.Now()); err == nil {
 				since, err = event.SinceParam(q, now)
 			}
@@ -602,7 +623,6 @@ func handleTracesFind(db *sql.DB) http.HandlerFunc {
 // change after since, by default from now on, and match.
 func handleTracesFindWait(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
 		now, err := storage.Now(r.Context(), db)
 		if err != nil {
 			waitapi.Error(w, err.Error(), http.StatusInternalServerError)
@@ -610,7 +630,11 @@ func handleTracesFindWait(db *sql.DB) http.HandlerFunc {
 		}
 		var f *traceFind
 		var p waitapi.Params
-		if err = waitapi.CheckParams(q, append([]string{"since", "count", "timeout"}, traceFindParams...)...); err == nil {
+		q, err := waitapi.Query(r)
+		if err == nil {
+			err = waitapi.CheckParams(q, append([]string{"since", "count", "timeout"}, traceFindParams...)...)
+		}
+		if err == nil {
 			if f, err = parseTraceFind(q, time.Now()); err == nil {
 				p, err = waitapi.ParseParams(q, now)
 			}

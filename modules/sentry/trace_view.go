@@ -28,12 +28,13 @@ type traceNode struct {
 }
 
 type traceView struct {
-	id        string
-	changedAt int64       // unix microseconds
-	nodes     []traceNode // in the order they came; the spans first
-	root      *traceNode  // the root transaction, nil while none has come
-	summary   traceSummary
-	logs      int // of every source
+	id           string
+	changedAt    int64             // unix microseconds
+	nodes        []traceNode       // in the order they came; the spans first
+	root         *traceNode        // the root transaction, nil while none has come
+	transactions map[string]string // their names by id
+	summary      traceSummary
+	logs         int // of every source
 
 	start, end       *int64
 	sources          []string // Sentry first
@@ -58,7 +59,7 @@ func projectsClause(projects []string, column string) (string, []any) {
 // loadTraceView reads the part of a trace that projects have (none: all of it);
 // nil when there is none.
 func loadTraceView(ctx context.Context, db *sql.DB, traceID string, projects []string) (*traceView, error) {
-	v := &traceView{id: traceID, sources: []string{}, services: []string{}, projects: []string{}}
+	v := &traceView{id: traceID, sources: []string{}, services: []string{}, projects: []string{}, transactions: map[string]string{}}
 	v.projectSQL, v.projectArguments = projectsClause(projects, "project_id")
 	args := append([]any{traceID}, v.projectArguments...)
 
@@ -111,6 +112,7 @@ func loadTraceView(ctx context.Context, db *sql.DB, traceID string, projects []s
 			NULL, NULL, status IS NOT NULL AND status IN `+errorStatusSQL+`, id, (SELECT e.uuid FROM events e WHERE e.uuid = t.profile_uuid),
 			COALESCE(json_extract(payload, '$.attributes'), json_extract(payload, '$.data'), json_extract(payload, '$.contexts.trace.data'))
 		FROM sentry_transactions t WHERE trace_id = ?`+v.projectSQL+` ORDER BY rowid`, func(n traceNode) {
+		v.transactions[n.txnID] = n.description
 		if !seen[n.spanID] {
 			v.nodes = append(v.nodes, n)
 		}

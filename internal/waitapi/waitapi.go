@@ -205,6 +205,16 @@ func OldestFirst(q url.Values) (bool, error) {
 	return false, errors.New("order: newest or oldest")
 }
 
+// Query is the query of r. Unlike URL.Query it does not drop what it cannot
+// decode: without that parameter the request would find more than it asks for.
+func Query(r *http.Request) (url.Values, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("the query cannot be read: %w", err)
+	}
+	return q, nil
+}
+
 // CheckParams refuses a query parameter that is not in allowed, or is empty
 // (?since=$CURSOR with the variable unset): ignored, either would widen what
 // the test sees, and it could pass on the wrong event.

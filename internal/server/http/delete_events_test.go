@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
@@ -20,8 +21,9 @@ import (
 )
 
 // deleteAPI is the API over a store of five events: errors e1 (pinned), e2 and
-// e3, i1 of the level info, and r1, a Ray event of the project shop.
-func deleteAPI(t *testing.T) (do func(method, target, body string) (int, map[string]any), left func() string, es *serverhttp.EventService) {
+// e3, i1 of the level info, and r1, a Ray event of the project shop. afterScan
+// runs between the check of the events and their delete.
+func deleteAPI(t *testing.T, afterScan ...func(event.Store)) (do func(method, target, body string) (int, map[string]any), left func() string, es *serverhttp.EventService) {
 	t.Helper()
 	db, err := storage.Open(":memory:")
 	if err != nil {
@@ -42,7 +44,7 @@ func deleteAPI(t *testing.T) (do func(method, target, body string) (int, map[str
 	}
 	store.SetFacetFunc(registry.Previews().Facets)
 	store.SetSearchFunc(registry.Previews().SearchText)
-	es = serverhttp.NewEventService(store, ws.NewHub(), registry, nil, db)
+	es = serverhttp.NewEventService(scanHook{store, afterScan}, ws.NewHub(), registry, nil, db)
 	open := func(h http.Handler) http.Handler { return h }
 	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, open, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
 
@@ -82,6 +84,21 @@ func deleteAPI(t *testing.T) (do func(method, target, body string) (int, map[str
 		return strings.Join(uuids, " ")
 	}
 	return do, left, es
+}
+
+type eventStore = event.Store // its embedded name must not hide the method Store
+
+type scanHook struct {
+	eventStore
+	after []func(event.Store)
+}
+
+func (s scanHook) Scan(ctx context.Context, opts event.FindOptions, stopAt time.Time, visit func(event.Event) bool) (event.Cursor, bool, error) {
+	at, end, err := s.eventStore.Scan(ctx, opts, stopAt, visit)
+	for _, f := range s.after {
+		f(s.eventStore)
+	}
+	return at, end, err
 }
 
 func TestDeleteEvents(t *testing.T) {
@@ -145,6 +162,19 @@ func TestDeleteEvents_Strict(t *testing.T) {
 	}
 	if got := left(); got != "e1 e2 e3 i1 r1" {
 		t.Errorf("left %q", got)
+	}
+}
+
+// An event changed between its check and the delete was not checked: it stays.
+func TestDeleteEvents_ChangedMeanwhile(t *testing.T) {
+	do, left, _ := deleteAPI(t, func(store event.Store) {
+		if err := store.UpdatePayload(context.Background(), "e2", json.RawMessage(`{"message":"paid after all","level_name":"INFO","channel":"app"}`)); err != nil {
+			t.Error(err)
+		}
+	})
+	code, res := do("DELETE", "/api/events?where[level]=error", "")
+	if got := left(); code != 200 || res["removed"] != 2.0 || got != "e2 i1 r1" {
+		t.Errorf("%d %v, left %q", code, res, got)
 	}
 }
 

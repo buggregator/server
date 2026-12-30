@@ -167,6 +167,19 @@ func TestLogsWait_OldestFirst(t *testing.T) {
 	}
 }
 
+// The time of a wait may run out before its first look has read anything: the
+// cursor of its 408 is since then, not one of 1970, from which the next wait
+// would get the old lines again.
+func TestLogsWait_CursorBeforeFirstLook(t *testing.T) {
+	e := newChangesEnv(t)
+	e.log("info", "old", 1000, "")
+	since := e.cursor()
+	a := e.wait("logs", "order=oldest&timeout=1ns&since="+url.QueryEscape(since))
+	if got := a.body["meta"].(map[string]any)["cursor"]; a.code != 408 || got != since {
+		t.Errorf("%d, cursor %v, want %s", a.code, got, since)
+	}
+}
+
 // Whatever a wait cannot read is 400: read as absent, it would widen the wait.
 func TestWait_BadParams(t *testing.T) {
 	e := newChangesEnv(t)
