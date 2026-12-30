@@ -137,7 +137,7 @@ func (s *EventService) HandleIncoming(ctx context.Context, inc *event.Incoming) 
 	return nil
 }
 
-// mergeMu serializes merges and replaces; it also guards replacedUUIDs.
+// mergeMu serializes merges and replaces.
 var mergeMu sync.Mutex
 
 // replace updates the stored event of inc's project, type and replace key
@@ -186,22 +186,27 @@ func (s *EventService) replace(ctx context.Context, inc *event.Incoming) (done b
 }
 
 // replacedUUIDs maps the uuid an event came with to the uuid of the event it
-// replaced by key, for follow-ups (Ray) that name the first one. Guarded by
-// mergeMu, bounded: the oldest entries go first.
+// replaced by key, for follow-ups (Ray) and requests that name the first one.
+// Bounded: the oldest entries go first.
 var replacedUUIDs = &uuidAliases{max: 4096, m: map[string]string{}}
 
 type uuidAliases struct {
+	mu    sync.Mutex
 	max   int
 	m     map[string]string
 	order []string
 }
 
 func (a *uuidAliases) get(uuid string) (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	kept, ok := a.m[uuid]
 	return kept, ok
 }
 
 func (a *uuidAliases) put(uuid, kept string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if _, ok := a.m[uuid]; !ok {
 		a.order = append(a.order, uuid)
 	}
@@ -228,6 +233,19 @@ func (s *EventService) merge(ctx context.Context, stored *event.Event, inc *even
 	preview := s.registry.Previews().BuildPreview(*stored)
 	s.hub.Broadcast("events.project."+stored.Project, "event.received", preview)
 	return nil
+}
+
+// Find returns the event a request names, nil when there is none: by its uuid,
+// or by the uuid of an event that replaced it by key.
+func (s *EventService) Find(ctx context.Context, uuid string) (*event.Event, error) {
+	ev, err := s.store.FindByUUID(ctx, uuid)
+	if ev != nil || err != nil {
+		return ev, err
+	}
+	if kept, ok := replacedUUIDs.get(uuid); ok {
+		return s.store.FindByUUID(ctx, kept)
+	}
+	return nil, nil
 }
 
 // Delete removes one event and tells the open pages. An unknown uuid is

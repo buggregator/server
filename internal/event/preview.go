@@ -44,7 +44,7 @@ func (r *PreviewRegistry) BuildPreview(ev Event) Preview {
 		Timestamp:  ev.Timestamp,
 		Project:    ev.Project,
 		IsPinned:   ev.IsPinned,
-		IsSticky:   payloadIsSticky(ev.Payload),
+		IsSticky:   PayloadIsSticky(ev.Payload),
 		ReplaceKey: ev.ReplaceKey,
 	}
 
@@ -64,9 +64,9 @@ func (r *PreviewRegistry) BuildPreview(ev Event) Preview {
 	return p
 }
 
-// payloadIsSticky reports a top-level "is_sticky": true in a payload. The
+// PayloadIsSticky reports a top-level "is_sticky": true in a payload. The
 // substring check skips decoding payloads that do not mention it.
-func payloadIsSticky(payload json.RawMessage) bool {
+func PayloadIsSticky(payload json.RawMessage) bool {
 	if !bytes.Contains(payload, []byte(`"is_sticky"`)) {
 		return false
 	}
