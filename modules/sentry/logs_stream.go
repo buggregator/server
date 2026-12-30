@@ -83,7 +83,11 @@ type logFilter struct {
 }
 
 func parseLogFilter(r *http.Request) (logFilter, error) {
-	q := r.URL.Query()
+	var f logFilter
+	q, err := waitapi.Query(r)
+	if err != nil {
+		return f, err
+	}
 	list := func(param string, allowed map[string]bool) ([]string, error) {
 		var vals []string
 		for _, v := range strings.Split(q.Get(param), ",") {
@@ -97,8 +101,6 @@ func parseLogFilter(r *http.Request) (logFilter, error) {
 		}
 		return vals, nil
 	}
-	var f logFilter
-	var err error
 	if f.sources, err = list("source", logSources); err != nil {
 		return f, err
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/mcptool"
+	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
 // MessageFilter holds filter criteria for SMTP message queries.
@@ -406,9 +407,13 @@ func extractCodes(email *ParsedEmail, re *regexp.Regexp) []string {
 }
 
 // parseFilter extracts MessageFilter fields from query parameters. A
-// subject_regex that does not compile is an error.
+// subject_regex that does not compile is an error, and so is a query that
+// cannot be decoded: without that parameter any mail could match.
 func parseFilter(r *http.Request) (MessageFilter, error) {
-	q := r.URL.Query()
+	q, err := waitapi.Query(r)
+	if err != nil {
+		return MessageFilter{}, err
+	}
 	f := MessageFilter{
 		To:              q.Get("to"),
 		From:            q.Get("from"),

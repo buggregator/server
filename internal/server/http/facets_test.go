@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -132,6 +133,26 @@ func TestAPI_FeedFilters(t *testing.T) {
 	}
 	if !reflect.DeepEqual(facets.Keys, []string{"env", "host", "level", "tag:feature"}) {
 		t.Errorf("keys = %v", facets.Keys)
+	}
+}
+
+func TestAPI_UnreadableQuery(t *testing.T) {
+	mux, _ := setupFacetAPI(t)
+	get := func(path string) (int, string) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w.Code, w.Body.String()
+	}
+	for _, path := range []string{"/api/events", "/api/events/preview", "/api/events/facets", "/api/events/histogram"} {
+		for _, query := range []string{"project=%zz", "q=a;b"} {
+			if code, body := get(path + "?" + query); code != http.StatusBadRequest || !strings.Contains(body, "cannot be read") {
+				t.Errorf("%s?%s: %d %s, want 400", path, query, code, body)
+			}
+		}
+		// As the web UI writes them (URLSearchParams).
+		if code, body := get(path + "?type=sentry&project=a%3Bb&q=100%25+a%3Bb%26c&tag=k%3Av&window=24h&limit=50"); code != http.StatusOK {
+			t.Errorf("%s: %d %s, want 200", path, code, body)
+		}
 	}
 }
 
