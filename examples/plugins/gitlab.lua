@@ -45,7 +45,9 @@ return {
       local more = #rows < #event.builds and ": " .. #rows .. " of " .. #event.builds or ""
       blocks[2] = { type = "table", title = "Jobs" .. more, columns = { "Stage", "Job", "Status", "Time" }, rows = rows }
     else
-      blocks[2] = { type = "code", title = "Everything", language = "json", code = cut(json.encode(event), 100000) }
+      local ok, all = pcall(json.encode, event)
+      blocks[2] = ok and { type = "code", title = "Everything", language = "json", code = cut(all, 100000) }
+        or { type = "text", title = "Everything", text = "Too large to show here, the request below has it all." }
     end
 
     local labels = { "gitlab" }

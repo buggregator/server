@@ -35,42 +35,47 @@ local function runName(suite)
   if #suite.suites == 1 and not suite.tests then return runName(suite.suites[1]) end
 end
 
--- Go reports a test with subtests beside them, and one failed subtest fails it
--- too. Such a test only holds others: it is not counted, and what it printed
--- goes to its failed subtest. It stays when it failed with no failed subtest.
-local function withoutGoParents(tests)
-  local byName, inside = {}, {}
-  for _, t in ipairs(tests) do
-    if t.go then
-      byName[t.name] = t
-      local _, depth = string.gsub(t.go, "/", "")
-      if depth > 0 then inside[#inside + 1] = { t, depth } end
-    end
+-- What a Go test printed itself, without the lines about how it ran.
+local function ownLines(details)
+  local own = {}
+  for line in string.gmatch(details or "", "[^\n]+") do
+    if line ~= "Failed" and not find(line, "^%s*[=-][=-][=-] ") and find(line, "%S") then own[#own + 1] = line end
   end
-  if #inside == 0 then return tests end
-  table.sort(inside, function(a, b) return a[2] > b[2] end) -- the deepest first
+  return #own > 0 and table.concat(own, "\n") or nil
+end
+
+-- Go reports a test with subtests beside them, and one failed subtest fails it
+-- too. The top test only holds others: it is not counted, and what it printed
+-- goes to its first failed subtest; it stays when it failed with none.
+-- Of a/b beside a nobody can tell whether a holds b or both are names with a
+-- slash, so a in the middle is left out only when it failed without a word.
+-- tops: the names of tests with subtests. inside: the failed subtests, each { test, its top }.
+local function withoutGoParents(tests, tops, inside)
+  local failedInside = {}
   for _, entry in ipairs(inside) do
-    local t = entry[1]
-    local bad, name = (t.result == "failed" or t.result == "error") and not t.failedInside, t.name
-    for _ = 1, entry[2] do
+    local t, top = entry[1], entry[2]
+    failedInside[top] = failedInside[top] or t
+    local name = not find(t.name, "//", #top, true) and t.name -- "//": names that are paths, like "/users/1"
+    while name do
       name = match(name, "^(.*)/[^/]*$")
-      local parent = byName[name]
-      if parent then
-        parent.holds = true
-        if bad then parent.failedInside = parent.failedInside or t end
-      end
+      if not name or #name <= #top then break end
+      failedInside[name] = failedInside[name] or t
     end
   end
   local out = {}
+  if #inside == 0 then
+    for _, t in ipairs(tests) do
+      if t.result ~= "passed" or not tops[t.name] then out[#out + 1] = t end
+    end
+    return out
+  end
   for _, t in ipairs(tests) do
-    local child = t.failedInside
-    if child then
-      local own = {}
-      for line in string.gmatch(t.details or "", "[^\n]+") do
-        if line ~= "Failed" and not find(line, "^%s*[=-][=-][=-] ") and find(line, "%S") then own[#own + 1] = line end
-      end
-      if #own > 0 then child.details = (child.details or "") .. "\n\n" .. t.name .. ":\n" .. table.concat(own, "\n") end
-    elseif not t.holds or t.result ~= "passed" then
+    local top, child = tops[t.name], failedInside[t.name]
+    local bad = t.result == "failed" or t.result == "error"
+    if top and bad and child then
+      local own = ownLines(t.details)
+      if own then child.details = (child.details or "") .. "\n\n" .. t.name .. ":\n" .. own end
+    elseif not (top and t.result == "passed" or bad and child and not ownLines(t.details)) then
       out[#out + 1] = t
     end
   end
@@ -80,6 +85,8 @@ end
 -- run.tests: { name, where, time, result = "passed" | "failed" | "error" | "skipped", details }
 local function junit(root)
   local run = { tests = {} }
+  local tops, inside = nil, {} -- of Go
+  local top, lastClass, lastSlash, lastTop
   local function suite(e)
     local this = { name = e.attributes.name, time = tonumber(e.attributes.time), suites = {} }
     for _, child in ipairs(e.children) do
@@ -92,7 +99,6 @@ local function junit(root)
           name = (class and class .. "::" or "") .. (c.name or "?"),
           where = c.file and c.file .. (c.line and ":" .. c.line or "") or "",
           time = tonumber(c.time) or 0, result = "passed",
-          go = c.name and (find(c.name, "^Test") or find(c.name, "^Fuzz") or find(c.name, "^Example")) and c.name,
         }
         for _, r in ipairs(child.children) do
           if r.name == "failure" or r.name == "error" or r.name == "skipped" then
@@ -105,6 +111,19 @@ local function junit(root)
           end
         end
         run.tests[#run.tests + 1], this.tests = test, true
+        local slash = c.name and find(c.name, "/", 2, true)
+        if slash then
+          -- Subtests of one test mostly stand together: its name is cut out once.
+          if class ~= lastClass or slash ~= lastSlash or find(c.name, lastTop, 1, true) ~= 1 then
+            lastClass, lastSlash, lastTop = class, slash, sub(c.name, 1, slash)
+            top = (find(lastTop, "^Test") or find(lastTop, "^Fuzz")) and sub(test.name, 1, #test.name - #c.name + slash - 1)
+            if top then
+              tops = tops or {}
+              tops[top] = true
+            end
+          end
+          if top and #child.children > 0 and (test.result == "failed" or test.result == "error") then inside[#inside + 1] = { test, top } end
+        end
       end
     end
     if not this.time and not this.tests and #this.suites > 0 then
@@ -113,8 +132,9 @@ local function junit(root)
     end
     return this
   end
-  local top = suite(root)
-  run.name, run.time, run.tests = runName(top), top.time, withoutGoParents(run.tests)
+  local all = suite(root)
+  run.name, run.time = runName(all), all.time
+  if tops then run.tests = withoutGoParents(run.tests, tops, inside) end
   return run
 end
 

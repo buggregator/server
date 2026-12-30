@@ -297,14 +297,21 @@ func TestGoSubtests(t *testing.T) {
 		return s + "</testsuite>"
 	}
 	for in, want := range map[string]string{
-		tests("TestA", "TestA/b", "TestA/c"):                                    "2 tests passed",
-		tests("TestA/b/c <failure/>", "TestA/b <failure/>", "TestA <failure/>"): "1 of 1 test failed",
-		tests("TestA <failure/>", "TestA/b <failure/>", "TestA/c <failure/>"):   "2 of 2 tests failed",
-		tests("TestA <failure/>", "TestA/b"):                                    "1 of 2 tests failed", // it failed by itself
-		tests("TestA <failure/>", "TestA/b <failure/>", "TestA/b/c"):            "1 of 2 tests failed", // so did the middle one
-		tests("TestA/b <failure/>"):                                             "1 of 1 test failed",  // no parent in the report
-		tests("TestA <skipped/>", "TestA/b"):                                    "1 test passed",
-		tests("total <failure/>", "total/b <failure/>"):                         "2 of 2 tests failed", // not Go
+		tests("TestA", "TestA/b", "TestA/c"):                                                            "2 tests passed",
+		tests("TestA/b/c <failure/>", "TestA/b <failure/>", "TestA <failure/>"):                         "1 of 1 test failed",
+		tests("TestA <failure/>", "TestA/b <failure/>", "TestA/c <failure/>"):                           "2 of 2 tests failed",
+		tests("TestA <failure/>", "TestA/b"):                                                            "1 of 2 tests failed", // it failed by itself
+		tests("TestA <failure/>", "TestA/b <failure/>", "TestA/b/c"):                                    "1 of 2 tests failed", // so did the middle one
+		tests("TestA/b <failure/>"):                                                                     "1 of 1 test failed",  // no parent in the report
+		tests("TestA <skipped/>", "TestA/b"):                                                            "1 test passed",
+		tests("total <failure/>", "total/b <failure/>"):                                                 "2 of 2 tests failed", // not Go
+		tests("TestA/x <failure/>", "TestA <failure/>", "TestB/TestA/x <failure/>", "TestB <failure/>"): "2 of 2 tests failed",
+		// -count=2: the same names twice.
+		tests("TestA/b <failure/>", "TestA <failure/>", "TestA/b <failure/>", "TestA <failure/>"): "2 of 2 tests failed",
+		// Names with a slash are no parents: nothing that failed or passed is lost.
+		tests("TestA//u <failure>x</failure>", "TestA//u/1 <failure>y</failure>", "TestA <failure/>", "TestB//u", "TestB//u/1", "TestB"): "2 of 4 tests failed",
+		tests("TestA//u <failure/>", "TestA//u/1 <failure/>", "TestA <failure/>"):                                                        "2 of 2 tests failed",
+		tests("TestA/u <failure>x</failure>", "TestA/u/1 <failure>y</failure>", "TestA <failure/>"):                                      "2 of 2 tests failed",
 	} {
 		if p := sendTo(t, m, "/reports/x", in); p.Title != want {
 			t.Errorf("%s: %s, want %s", in, p.Title, want)
@@ -364,6 +371,8 @@ func TestReadyReports(t *testing.T) {
 		{"/jobs/a", `{"ok":"yes","seconds":"soon","items":[],"output":""}`, "a: failed", "failed red, job gray, soon gray", 0, "", nil},
 		{"/jobs/a", `{"ok":true,"seconds":0.25,"items":[` + many(600, "1") + `],"output":{"a":1}}`, "a: done", "ok green, job gray, 0.25 s gray", 1, "1 = 1\n", nil},
 
+		{"/jobs/a", `{"ok":true,"seconds":1e300}`, "a: done", "ok green, job gray, 1e+300 s gray", 0, "", nil},
+
 		{"/agent-report", exampleRequest(t, "agent-report.json"), "Fix the rounding of refunds", "waits for you yellow, claude gray", 3, "src/Refund.php | one rounding instead of two", nil},
 		{"/agent-report", `{"task":"` + long + `","result":["r"],"question":" ","files":"a.php","checks":["go test",{"command":"x","ok":false}]}`,
 			strings.Repeat("я", 280) + "…", "done green, agent gray, a check failed red", 3, "go test | not said\nx | failed", nil},
@@ -376,6 +385,9 @@ func TestReadyReports(t *testing.T) {
 		{"/coverage/a", `<coverage line-rate="0"/>`, "Coverage a: no lines in the report", "no lines yellow, coverage gray", 0, "", nil},
 
 		{"/k6/shop", exampleRequest(t, "k6.json"), "k6 shop: 1 of 2 limits crossed", "failed red, load test gray", 2, "http_req_duration | p(95)<0.01 | crossed\nhttp_req_failed | rate<0.01 | kept", nil},
+		{"/k6/a", `{"metrics":{"http_req_failed":{"value":0.5},"http_req_duration":{"med":2,"thresholds":{"p(95)<1":true,"p(95)<9":false}}}}`,
+			"k6 a: 1 of 2 limits crossed", "failed red, load test gray", 1, "Median = 2.0 ms\nFailed = 50.0 %", nil}, // --summary-export
+		{"/k6/" + strings.Repeat("%D1%8F", 300), `{"metrics":{}}`, "k6 " + strings.Repeat("я", 200) + "…: no limits set", "no limits gray, load test gray", 0, "", nil},
 		{"/k6/a", `{"metrics":{"iterations":{"values":{"count":3}}}}`, "k6 a: no limits set", "no limits gray, load test gray", 0, "", nil},
 		{"/k6/a", `{"metrics":{"x":{"thresholds":{"rate<1":{"ok":true}}}}}`, "k6 a: all limits kept", "passed green, load test gray", 0, "", nil},
 
@@ -383,6 +395,7 @@ func TestReadyReports(t *testing.T) {
 		{"/any", `{"object_kind":"pipeline","builds":[` + many(600, `{"name":"a"}`) + `]}`, "Pipeline #nil: ?", "gitlab gray", 0, "", pipeline},
 		{"/any", `{"object_kind":"merge_request","user":{"name":"A"},"object_attributes":{"iid":7,"title":"` + long + `","state":"merged","source_branch":"f","target_branch":"main"}}`,
 			"Merge request !7: " + strings.Repeat("я", 262) + "…", "gitlab gray, merged green", 1, "Branch = f\nInto = main\nAuthor = A", []string{"X-Gitlab-Event", "Merge Request Hook"}},
+		{"/any", `{"object_kind":"push","ref":"r","list":[` + many(60000, `[1]`) + `]}`, "Push Hook", "gitlab gray", 1, "Branch = r", []string{"X-Gitlab-Event", "Push Hook"}},
 		{"/any", `{"object_kind":"push","ref":"refs/heads/main","user_name":"A"}`, "Push Hook", "gitlab gray", 1, "Branch = refs/heads/main\nAuthor = A", []string{"X-Gitlab-Event", "Push Hook"}},
 	} {
 		p := sendTo(t, m, c.path, c.body, c.headers...)

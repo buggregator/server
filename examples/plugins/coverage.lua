@@ -6,6 +6,10 @@ local function percent(rate)
   return p == 100 and rate < 1 and 99.9 or p -- 100 only when it is all
 end
 
+local function cut(s, limit) -- never in the middle of a letter
+  return utf8.len(s) > limit and string.sub(s, 1, utf8.offset(s, limit + 1) - 1) .. "…" or s
+end
+
 local function show(p) return string.format("%g %%", p) end
 
 -- { 3, 4, 5, 9 } becomes "3-5, 9"
@@ -65,7 +69,7 @@ return {
         all, ran = all + count, ran + count - #missed
       end
     end
-    local name = string.sub(string.match(req.path, "[^/]+$"), 1, 200)
+    local name = cut(string.match(req.path, "[^/]+$"), 200)
     if all == 0 then
       return { title = "Coverage " .. name .. ": no lines in the report", labels = { { text = "no lines", color = "yellow" }, "coverage" } }
     end

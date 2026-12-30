@@ -1,7 +1,11 @@
 -- The result of a cron job, a migration or a deploy, one card a run.
 -- Only ok is required, true or false. The last part of the path is a name of yours:
 --   curl -m 2 http://127.0.0.1:8000/jobs/export --json '{"ok": true, "seconds": 42, "items": {"orders sent": 1211}, "output": "the end of the log"}'
-local function text(v) return type(v) == "table" and json.encode(v) or tostring(v) end
+local function text(v)
+  if type(v) ~= "table" then return tostring(v) end
+  local ok, s = pcall(json.encode, v)
+  return ok and s or "(too large to show)"
+end
 
 local function cut(s, limit) -- never in the middle of a letter
   return utf8.len(s) > limit and string.sub(s, 1, utf8.offset(s, limit + 1) - 1) .. "…" or s
@@ -10,7 +14,7 @@ end
 local function duration(v)
   local t = tonumber(v)
   if not t then return cut(text(v), 90) end
-  if t < 60 then return string.format("%.4g s", t) end
+  if t < 60 or t > 1e9 then return string.format("%.4g s", t) end
   if t < 3600 then return string.format("%d min %d s", math.floor(t / 60), math.floor(t % 60)) end
   return string.format("%d h %d min", math.floor(t / 3600), math.floor(t % 3600 / 60))
 end

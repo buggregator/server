@@ -1,7 +1,18 @@
 -- The summary of a k6 load test, one card a run: did the app keep the limits.
 -- k6 sends it by itself from the end of your script; the last part of the path is a name of yours:
 --   export function handleSummary(data) { http.post('http://127.0.0.1:8000/k6/shop', JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } }); return {} }
-local function values(metric) return metric and metric.values or {} end
+-- A file of k6 run --summary-export has the values in the metric itself, and
+-- true for a threshold that was crossed.
+local function values(metric) return metric and (metric.values or metric) or {} end
+
+local function kept(threshold)
+  if type(threshold) == "table" then return threshold.ok == true end
+  return threshold == false
+end
+
+local function cut(s, limit) -- never in the middle of a letter
+  return utf8.len(s) > limit and string.sub(s, 1, utf8.offset(s, limit + 1) - 1) .. "…" or s
+end
 
 return {
   api = 1,
@@ -12,8 +23,8 @@ return {
     local rows, crossed = {}, 0
     for name, metric in pairs(metrics) do
       for rule, threshold in pairs(metric.thresholds or {}) do
-        rows[#rows + 1] = { name, rule, threshold.ok and "kept" or "crossed" }
-        if not threshold.ok then crossed = crossed + 1 end
+        rows[#rows + 1] = { name, rule, kept(threshold) and "kept" or "crossed" }
+        if not kept(threshold) then crossed = crossed + 1 end
       end
     end
     -- What went wrong first.
@@ -29,7 +40,8 @@ return {
       if type(value) == "number" then items[#items + 1] = { key, string.format(layout, value) } end
     end
     local requests, times, checks = values(metrics.http_reqs), values(metrics.http_req_duration), values(metrics.checks)
-    local failed, ran = values(metrics.http_req_failed).rate, req.body.state and req.body.state.testRunDurationMs
+    local failures = values(metrics.http_req_failed)
+    local failed, ran = failures.rate or failures.value, req.body.state and req.body.state.testRunDurationMs
     add("Requests", "%.0f", requests.count)
     add("Per second", "%.1f", requests.rate)
     add("Median", "%.1f ms", times.med)
@@ -47,7 +59,7 @@ return {
       blocks[2] = { type = "table", title = "Limits", columns = { "Metric", "Limit", "Result" }, rows = rows }
     end
     return {
-      title = "k6 " .. string.sub(string.match(req.path, "[^/]+$"), 1, 200) .. ": " .. verdict,
+      title = "k6 " .. cut(string.match(req.path, "[^/]+$"), 200) .. ": " .. verdict,
       labels = {
         limits == 0 and "no limits" or crossed == 0 and { text = "passed", color = "green" } or { text = "failed", color = "red" },
         "load test",

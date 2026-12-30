@@ -4,7 +4,9 @@
 -- The rule for CLAUDE.md or AGENTS.md: https://docs.buggregator.dev/plugins/agent-report
 local function text(v)
   if v == nil then return "" end
-  return type(v) == "table" and json.encode(v) or tostring(v)
+  if type(v) ~= "table" then return tostring(v) end
+  local ok, s = pcall(json.encode, v)
+  return ok and s or "(too large to show)"
 end
 
 local function cut(v, limit) -- never in the middle of a letter
