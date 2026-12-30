@@ -25,8 +25,10 @@ var pcreSets = map[byte]string{'h': `\t \x{a0}`, 'v': verticalSpace}
 // pcreEscapes are the other escapes PCRE has outside of a class.
 var pcreEscapes = map[byte]string{
 	'H': `[^` + pcreSets['h'] + `]`, 'V': `[^` + verticalSpace + `]`, 'N': `[^\n]`,
-	'R': `(?:\r\n|[` + verticalSpace + `])`,
 }
+
+// lineBreak is \R. PCRE takes \r\n whole and does not give the \n back.
+const lineBreak = `\r\n|[` + verticalSpace + `]`
 
 // fromPCRE writes a PCRE pattern for Go's regular expressions and for the
 // backtracking engine. linear is "" when only the second can have the meaning.
@@ -38,10 +40,11 @@ func fromPCRE(source string) (linear, backtracking string, err error) {
 	// $ and \Z match at the very end and before a last line break. Go has no
 	// such anchor: taking the line break in is the same when nothing follows.
 	depth := 0
+	followed := func(rest string) bool {
+		return strings.Trim(rest, ")") != "" && (depth > 0 || rest[0] != '|')
+	}
 	anchor := func(rest string) {
-		if strings.Trim(rest, ")") != "" && (depth > 0 || rest[0] != '|') {
-			onlySlow = true
-		}
+		onlySlow = onlySlow || followed(rest)
 		fast.WriteString(`(?:\n?\z)`)
 		slow.WriteString(`(?=\n?\z)`)
 	}
@@ -87,6 +90,11 @@ func fromPCRE(source string) (linear, backtracking string, err error) {
 				both(source[i-2 : i])
 			case !class && isOther:
 				both(other)
+			case !class && e == 'R':
+				// Go has no atomic group: the same when nothing follows.
+				onlySlow = onlySlow || followed(rest)
+				fast.WriteString("(?:" + lineBreak + ")")
+				slow.WriteString("(?>" + lineBreak + ")")
 			case !class && e == 'Z':
 				anchor(rest)
 			case !class && (e == 'g' || e == 'k'):

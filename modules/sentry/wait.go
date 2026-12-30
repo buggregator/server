@@ -83,7 +83,11 @@ func waitParams(r *http.Request, db *sql.DB) (p waitapi.Params, code int, err er
 	if err != nil {
 		return p, http.StatusInternalServerError, err
 	}
-	p, err = waitapi.ParseParams(r.URL.Query(), now)
+	q, err := waitapi.Query(r)
+	if err != nil {
+		return p, http.StatusBadRequest, err
+	}
+	p, err = waitapi.ParseParams(q, now)
 	return p, http.StatusBadRequest, err
 }
 
