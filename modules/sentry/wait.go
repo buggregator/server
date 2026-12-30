@@ -165,6 +165,9 @@ func handleLogsWait(db *sql.DB) http.HandlerFunc {
 		if p.Oldest {
 			found := waitapi.Collector[map[string]any]{Count: p.Count}
 			var at event.Cursor
+			if p.Since != nil {
+				at = *p.Since // until a look has read something
+			}
 			end := false
 			f.since = p.Since
 			err = waitLooks(ctx, db, func() (bool, error) {
