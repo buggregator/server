@@ -70,7 +70,7 @@ func loadTraceView(ctx context.Context, db *sql.DB, traceID string, projects []s
 		return nil, err
 	}
 	seen := map[string]bool{}
-	read := func(query string, add func(n traceNode, attributes string)) error {
+	read := func(query string, add func(n traceNode)) error {
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -91,19 +91,16 @@ func loadTraceView(ctx context.Context, db *sql.DB, traceID string, projects []s
 				after := *n.start + duration.Int64*1000
 				n.end = &after
 			}
-			add(n, attributes.String)
+			_ = json.Unmarshal([]byte(attributes.String), &n.attributes)
+			add(n)
 		}
 		return rows.Err()
 	}
-	add := func(n traceNode, attributes string) {
-		_ = json.Unmarshal([]byte(attributes), &n.attributes)
-		v.nodes = append(v.nodes, n)
-	}
 	if err := read(`SELECT span_id, parent_span_id, op, description, status, start_ts, end_ts, duration_ms, source, service_name, project_id,
 			peer_type, peer_address, is_error <> 0, '', NULL, attributes
-		FROM sentry_spans WHERE trace_id = ?`+v.projectSQL+` ORDER BY rowid`, func(n traceNode, attributes string) {
+		FROM sentry_spans WHERE trace_id = ?`+v.projectSQL+` ORDER BY rowid`, func(n traceNode) {
 		seen[n.spanID] = true
-		add(n, attributes)
+		v.nodes = append(v.nodes, n)
 	}); err != nil {
 		return nil, err
 	}
@@ -113,11 +110,9 @@ func loadTraceView(ctx context.Context, db *sql.DB, traceID string, projects []s
 	if err := read(`SELECT `+txnSpanIDSQL+`, parent_span_id, op, transaction_name, status, start_ts, end_ts, duration_ms, source, service_name, project_id,
 			NULL, NULL, status IS NOT NULL AND status IN `+errorStatusSQL+`, id, (SELECT e.uuid FROM events e WHERE e.uuid = t.profile_uuid),
 			COALESCE(json_extract(payload, '$.attributes'), json_extract(payload, '$.data'), json_extract(payload, '$.contexts.trace.data'))
-		FROM sentry_transactions t WHERE trace_id = ?`+v.projectSQL+` ORDER BY rowid`, func(n traceNode, attributes string) {
+		FROM sentry_transactions t WHERE trace_id = ?`+v.projectSQL+` ORDER BY rowid`, func(n traceNode) {
 		if !seen[n.spanID] {
-			add(n, attributes)
-		} else {
-			_ = json.Unmarshal([]byte(attributes), &n.attributes)
+			v.nodes = append(v.nodes, n)
 		}
 		if root == nil || rootBefore(n, *root) {
 			r := n
@@ -212,7 +207,7 @@ func (v *traceView) count(ctx context.Context, db *sql.DB) error {
 		args = append(append(args, v.id), v.projectArguments...)
 	}
 	args = append(append(args, v.id), monologArgs...)
-	var monologErrors int
+	var monologLines, monologErrors int
 	err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM sentry_error_events WHERE trace_id = ?`+v.projectSQL+`),
 			l.n, l.errors, m.n, m.errors
 		FROM (SELECT COUNT(*) AS n, COALESCE(SUM(level IN `+errorLogLevelsSQL+`), 0) AS errors FROM sentry_logs WHERE trace_id = ?`+v.projectSQL+`) l,
@@ -220,10 +215,11 @@ func (v *traceView) count(ctx context.Context, db *sql.DB) error {
 					IN ('error', 'critical', 'alert', 'emergency', 'fatal')), 0) AS errors
 				FROM event_facets f CROSS JOIN events e ON e.uuid = f.uuid
 				WHERE f.key = 'trace' AND f.value = ? AND +e.type = 'monolog'`+monolog+`) m`, args...).
-		Scan(&v.summary.Exceptions, &v.logs, &v.summary.ErrorLogs, new(int), &monologErrors)
+		Scan(&v.summary.Exceptions, &v.logs, &v.summary.ErrorLogs, &monologLines, &monologErrors)
 	if err != nil {
 		return err
 	}
+	v.logs += monologLines
 	v.summary.ErrorLogs += monologErrors
 	return nil
 }
