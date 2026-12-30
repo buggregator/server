@@ -5025,6 +5025,12 @@ paths:
                       has_more:
                         type: boolean
                         description: The page or the limit left more out.
+                      incomplete:
+                        type: boolean
+                        description: >-
+                          Only when true: the check of `match` stopped after 5 s, so `total` counts only the lines it
+                          reached; newest first, older lines that match may be missing from `data` too. With
+                          `order=oldest` `cursor` goes on from there.
         '400':
           $ref: '#/components/responses/Error'
         '401':

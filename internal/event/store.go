@@ -84,8 +84,9 @@ type Store interface {
 	Walk(ctx context.Context, opts FindOptions, stopAt time.Time, visit VisitFunc) (at Cursor, end bool, err error)
 	// Scan calls visit for the events of opts in the order of List, until it
 	// refuses one or past stopAt (zero: never). It returns the cursor of the
-	// moment it read and whether none was left out. visit must not use the
-	// store: an in-memory one has a single connection.
+	// moment it began and whether none was left out: an event stored or changed
+	// after it is not visited. No query is open while visit runs, so events are
+	// stored meanwhile. The page of opts is not read.
 	Scan(ctx context.Context, opts FindOptions, stopAt time.Time, visit func(Event) bool) (now Cursor, end bool, err error)
 	// Cursor is the cursor of now.
 	Cursor(ctx context.Context) (Cursor, error)

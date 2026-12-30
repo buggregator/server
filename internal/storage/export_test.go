@@ -24,3 +24,10 @@ func SetFindFew(n int) (restore func()) {
 func FindAllQuery(opts event.FindOptions) (string, []any) {
 	return findAllQuery(opts, sinceQuery{}, sinceQuery{}, asPlanned)
 }
+
+// SetScanWindow lets tests end the windows of Scan anywhere.
+func SetScanWindow(n int) (restore func()) {
+	old := scanWindow
+	scanWindow = n
+	return func() { scanWindow = old }
+}

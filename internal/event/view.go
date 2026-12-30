@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -114,18 +113,93 @@ func Shorten(s string) string {
 	return s
 }
 
-var (
-	codeTags = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>`)
-	anyTag   = regexp.MustCompile(`(?s)<!--.*?-->|</?[a-zA-Z!][^>]*>`)
-)
-
 // StripTags is HTML without its tags, scripts and styles, with the line breaks
-// it has. A text that is no HTML stays as it is, but for its entities.
+// it has. A text that is no HTML stays as it is, but for its entities. It takes
+// one pass for each: a message may have any number of tags that never close.
 func StripTags(s string) string {
 	if strings.Contains(s, "<") {
-		s = anyTag.ReplaceAllString(codeTags.ReplaceAllString(s, ""), "")
+		s = withoutTags(withoutCode(s))
 	}
 	return html.UnescapeString(s)
+}
+
+// withoutCode cuts out <script …>…</script> and <style …>…</style>.
+func withoutCode(s string) string {
+	low := lowerASCII(s)
+	var b strings.Builder
+	kept := 0
+	open := map[string]bool{"script": true, "style": true} // false: none closes any more
+	for i := 0; ; {
+		at := strings.Index(low[i:], "<s")
+		if at < 0 {
+			break
+		}
+		at += i
+		i = at + 1
+		for name, closes := range open {
+			after := at + 1 + len(name)
+			if !closes || !strings.HasPrefix(low[at+1:], name) || (after < len(low) && isWordByte(low[after])) {
+				continue
+			}
+			end := strings.Index(low[after:], "</"+name+">")
+			if end < 0 {
+				open[name] = false
+				continue
+			}
+			b.WriteString(s[kept:at])
+			kept = after + end + len(name) + 3
+			i = kept
+			break
+		}
+	}
+	return b.String() + s[kept:]
+}
+
+// withoutTags cuts out the comments and the tags.
+func withoutTags(s string) string {
+	var b strings.Builder
+	comments := true // false: none closes any more
+	for {
+		at := strings.IndexByte(s, '<')
+		if at < 0 {
+			return b.String() + s
+		}
+		b.WriteString(s[:at])
+		s = s[at:]
+		if comments && strings.HasPrefix(s, "<!--") {
+			if end := strings.Index(s[4:], "-->"); end >= 0 {
+				s = s[4+end+3:]
+				continue
+			}
+			comments = false
+		}
+		name := strings.TrimPrefix(s[1:], "/")
+		if name == "" || !(name[0] == '!' || 'a' <= name[0]|0x20 && name[0]|0x20 <= 'z') {
+			b.WriteByte('<')
+			s = s[1:]
+			continue
+		}
+		end := strings.IndexByte(s, '>')
+		if end < 0 {
+			return b.String() + s // no tag closes any more
+		}
+		s = s[end+1:]
+	}
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+// lowerASCII keeps the length of s, unlike strings.ToLower.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // Plain is a value of a payload on one line: a string without HTML tags, else

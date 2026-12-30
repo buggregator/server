@@ -105,6 +105,11 @@ func checkWaitParams(q url.Values) error {
 	if err := waitapi.CheckParams(q, allowed...); err != nil {
 		return err
 	}
+	for _, name := range []string{"q", "timeout", "count"} {
+		if len(q[name]) > 1 {
+			return fmt.Errorf("%s: given twice", name)
+		}
+	}
 	for _, name := range []string{"from", "to"} {
 		if values := q[name]; len(values) > 1 || (len(values) == 1 && parseTimeParam(values[0]) == 0) {
 			return fmt.Errorf("%s: once, as unix seconds or an RFC 3339 time", name)
