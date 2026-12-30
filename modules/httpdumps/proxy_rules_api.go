@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // registerProxyRuleAPI adds the proxy rule CRUD behind the API auth.
@@ -30,7 +32,7 @@ func registerProxyRuleAPI(mux *http.ServeMux, rules *proxyRuleStore, protect fun
 			IDs []string `json:"ids"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+			mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 			return
 		}
 		if err := rules.reorder(in.IDs); err != nil {
@@ -73,7 +75,7 @@ func registerProxyRuleAPI(mux *http.ServeMux, rules *proxyRuleStore, protect fun
 func readProxyRule(w http.ResponseWriter, r *http.Request) (ProxyRule, bool) {
 	rule := ProxyRule{Enabled: true, Probability: 100}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*MaxMockBody)).Decode(&rule); err != nil {
-		mockJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+		mockJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 		return ProxyRule{}, false
 	}
 	return rule, true
@@ -84,12 +86,12 @@ func proxyRuleFail(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	switch {
 	case errors.As(err, &verr):
-		mockJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": err.Error(), "code": 422, "errors": verr})
+		mockJSON(w, http.StatusUnprocessableEntity, apierror.With(err.Error(), 422, "errors", verr))
 		return
 	case errors.Is(err, errProxyRuleNotFound):
 		code = http.StatusNotFound
 	case errors.Is(err, errProxyRuleReadOnly):
 		code = http.StatusConflict
 	}
-	mockJSON(w, code, map[string]any{"message": err.Error(), "code": code})
+	mockJSON(w, code, apierror.Body(err.Error(), code))
 }

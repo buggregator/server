@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // registerRuleAPI adds the SMTP mock rule CRUD (#531), shaped like /api/mocks.
@@ -32,7 +34,7 @@ func registerRuleAPI(mux *http.ServeMux, rules *ruleStore, protect func(http.Han
 			IDs []string `json:"ids"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			ruleJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+			ruleJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 			return
 		}
 		if err := rules.reorder(in.IDs); err != nil {
@@ -80,7 +82,7 @@ func readSMTPRule(w http.ResponseWriter, r *http.Request) (Rule, bool) {
 		Enabled *bool `json:"enabled"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-		ruleJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid JSON body", "code": 400})
+		ruleJSON(w, http.StatusBadRequest, apierror.Body("invalid JSON body", 400))
 		return Rule{}, false
 	}
 	in.Rule.Enabled = in.Enabled == nil || *in.Enabled
@@ -97,12 +99,12 @@ func ruleError(w http.ResponseWriter, err error) {
 	var verr RuleError
 	switch {
 	case errors.As(err, &verr):
-		ruleJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": err.Error(), "code": 422, "errors": verr})
+		ruleJSON(w, http.StatusUnprocessableEntity, apierror.With(err.Error(), 422, "errors", verr))
 	case errors.Is(err, errRuleNotFound):
-		ruleJSON(w, http.StatusNotFound, map[string]any{"message": err.Error(), "code": 404})
+		ruleJSON(w, http.StatusNotFound, apierror.Body(err.Error(), 404))
 	case errors.Is(err, errRuleReadOnly):
-		ruleJSON(w, http.StatusConflict, map[string]any{"message": err.Error(), "code": 409})
+		ruleJSON(w, http.StatusConflict, apierror.Body(err.Error(), 409))
 	default:
-		ruleJSON(w, http.StatusInternalServerError, map[string]any{"message": err.Error(), "code": 500})
+		ruleJSON(w, http.StatusInternalServerError, apierror.Body(err.Error(), 500))
 	}
 }

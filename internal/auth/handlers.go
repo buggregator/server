@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 // stateCookie carries the OAuth state from login to callback; a callback
@@ -117,14 +119,14 @@ func (h *Handlers) handleCallback(w http.ResponseWriter, r *http.Request) {
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
-		http.Error(w, `{"message":"missing code parameter","code":400}`, http.StatusBadRequest)
+		apierror.Write(w, "missing code parameter", http.StatusBadRequest)
 		return
 	}
 
 	user, err := h.oauth.Exchange(code)
 	if err != nil {
 		slog.Error("OAuth exchange failed", "err", err)
-		http.Error(w, `{"message":"authentication failed","code":500}`, http.StatusInternalServerError)
+		apierror.Write(w, "authentication failed", http.StatusInternalServerError)
 		return
 	}
 
@@ -142,7 +144,7 @@ func (h *Handlers) handleCallback(w http.ResponseWriter, r *http.Request) {
 	if h.store != nil {
 		if err := h.openSession(r, user); err != nil {
 			slog.Error("SSO: save user and session", "err", err)
-			http.Error(w, `{"message":"sign-in failed","code":500}`, http.StatusInternalServerError)
+			apierror.Write(w, "sign-in failed", http.StatusInternalServerError)
 			return
 		}
 		h.audit(r, AuditEntry{UserID: user.ID, UserLabel: labelOf(user), Action: "login", Status: http.StatusOK})
@@ -151,7 +153,7 @@ func (h *Handlers) handleCallback(w http.ResponseWriter, r *http.Request) {
 	token, err := h.tokens.Create(*user)
 	if err != nil {
 		slog.Error("failed to create JWT", "err", err)
-		http.Error(w, `{"message":"token creation failed","code":500}`, http.StatusInternalServerError)
+		apierror.Write(w, "token creation failed", http.StatusInternalServerError)
 		return
 	}
 

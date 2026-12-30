@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"net/http"
+
+	"github.com/buggregator/server/v2/internal/apierror"
 )
 
 type contextKey string
@@ -20,13 +22,13 @@ func Middleware(tokens *TokenStore, enabled bool) func(http.Handler) http.Handle
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenStr := r.Header.Get("X-Auth-Token")
 			if tokenStr == "" {
-				http.Error(w, `{"message":"unauthorized","code":401}`, http.StatusUnauthorized)
+				apierror.Write(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
 
 			user, err := tokens.Validate(tokenStr)
 			if err != nil {
-				http.Error(w, `{"message":"unauthorized","code":401}`, http.StatusUnauthorized)
+				apierror.Write(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
 

@@ -73,7 +73,7 @@ func TestEvents_Conditions(t *testing.T) {
 	wait("a b", "where[level]", "error", "count", "2", "order", "oldest", "since", cursor)
 	wait("b", "match", "(?<=no-)b", "q", "order")
 	wait("s", "project", "crm", "project", "nope")
-	if code, body := a.get("/api/events/wait", "type", "sms", "where[to]", "+200", "timeout", "50ms"); code != http.StatusRequestTimeout {
+	if code, body := a.get("/api/events/wait", "type", "sms", "where[to]", "+200", "timeout", "50ms"); code != http.StatusRequestTimeout || body["kind"] != "timeout" {
 		t.Errorf("no match: %d %v", code, body)
 	}
 
@@ -81,11 +81,11 @@ func TestEvents_Conditions(t *testing.T) {
 	a.send("sms", "crm", `{"message":"`+strings.Repeat("a", 60)+`!"}`)
 	for path, order := range map[string]string{"/api/events": "newest", "/api/events/wait": "oldest"} {
 		code, body := a.get(path, "type", "sms", "match", `(?=a)(a+)+$`, "order", order)
-		if m, _ := body["message"].(string); code != 400 || !strings.Contains(m, "takes too long") {
+		if m, _ := body["message"].(string); code != 400 || !strings.Contains(m, "takes too long") || body["kind"] != "limit_exceeded" {
 			t.Errorf("%s %s, a slow pattern: %d %v", path, order, code, body)
 		}
 		for _, bad := range [][]string{{"where", "x"}, {"where[nope]", "x"}, {"where[level]", ""}, {"search", `""`}, {"match", "("}, {"search", "a", "match", "b"}} {
-			if code, body := a.get(path, append(bad, "type", "sms")...); code != 400 {
+			if code, body := a.get(path, append(bad, "type", "sms")...); code != 400 || body["kind"] != "invalid_argument" {
 				t.Errorf("%s %v: %d %v, want 400", path, bad, code, body)
 			}
 		}

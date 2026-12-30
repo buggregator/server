@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/server/sameorigin"
 )
 
@@ -23,13 +24,8 @@ func (u *Updater) Register(mux *http.ServeMux, protect func(http.Handler) http.H
 		}
 		wait, err := u.CheckNow(r.Context())
 		if wait > 0 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"message":     "checked less than a minute ago",
-				"code":        http.StatusTooManyRequests,
-				"retry_after": int(math.Ceil(wait.Seconds())),
-			})
+			writeJSON(w, http.StatusTooManyRequests, apierror.With("checked less than a minute ago", http.StatusTooManyRequests,
+				"retry_after", int(math.Ceil(wait.Seconds()))))
 			return
 		}
 		if err != nil {
@@ -93,5 +89,5 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]any{"message": msg, "code": code})
+	apierror.Write(w, msg, code)
 }

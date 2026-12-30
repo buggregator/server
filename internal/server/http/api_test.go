@@ -87,6 +87,9 @@ func TestAPI_Settings(t *testing.T) {
 	if resp["version"] != "test-version" {
 		t.Errorf("version = %q", resp["version"])
 	}
+	if api, _ := resp["api"].(map[string]any); api["version"] != "1" {
+		t.Errorf("api = %v", resp["api"])
+	}
 	events, ok := resp["events"].([]any)
 	if !ok || len(events) != 2 {
 		t.Errorf("events = %v", resp["events"])

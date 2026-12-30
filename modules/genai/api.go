@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
 )
 
@@ -86,7 +87,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 			code = http.StatusBadRequest
 		}
 		w.WriteHeader(code)
-		v = map[string]any{"message": err.Error(), "code": code}
+		v = apierror.Body(err.Error(), code)
 	}
 	json.NewEncoder(w).Encode(v)
 }
