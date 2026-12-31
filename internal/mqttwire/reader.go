@@ -8,7 +8,9 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // MaxHeld is how much of one packet is in memory at most. The rest of a longer
@@ -51,6 +53,7 @@ type Reader struct {
 
 	begun      bool
 	guarded    bool              // the last packet had a secret: with a wrong length the rest of it comes next
+	secret     bool              // this packet has one
 	spoiled    bool              // a sign-in packet was faulty: its length may be wrong, and the rest of it comes next
 	aliases    map[uint16]string // 5.0: numbers instead of topics, own ones for each direction
 	aliasBytes int
@@ -115,10 +118,12 @@ func (r *Reader) Next() (*Packet, error) {
 		r.rest = missing
 	}
 	r.read(p, first, header, missing > 0)
-	if r.guarded && p.Err != nil {
+	// MQTT has no such topics, but the rest of a password that swallows the
+	// packets after it does.
+	if r.guarded && (p.Err != nil || !utf8.ValidString(p.Topic) || strings.Contains(p.Topic, "\x00")) {
 		return r.giveUp(), nil
 	}
-	r.guarded = len(p.Hidden) > 0
+	r.guarded = r.secret
 	return p, nil
 }
 
