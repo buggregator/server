@@ -31,6 +31,8 @@ func TestSenders(t *testing.T) {
 
 	polite := s.app(4, "polite", options{willTopic: "polite/state", will: "gone"})
 	polite.bye()
+	// Until its goodbye is recorded, its will could still be the one that is sent.
+	s.until([]string{"app"}, `SELECT l.ended_by FROM mqtt_links l JOIN mqtt_clients c ON c.id = l.client_id WHERE c.name = 'polite'`)
 	// Published past us, the same twice: two messages, each heard by both.
 	for range 2 {
 		s.broker.mu.Lock()
