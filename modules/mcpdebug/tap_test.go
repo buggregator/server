@@ -214,6 +214,29 @@ func TestTap_Silent(t *testing.T) {
 	check(t, s.starts("files")[0], nil, "ended_at")
 }
 
+// Hiding makes an answer shorter than it was. That is not one cut on its way:
+// what it says about the call still counts.
+func TestTap_HiddenIsNotCut(t *testing.T) {
+	for _, content := range []string{"", "names"} {
+		s := newStand(t, Config{})
+		f := s.tap("files")
+		f.head.Content = content
+		short := func(ms int, text string) mcpwire.Frame {
+			m := f.msg(ms, "out", text)
+			m.Size += 100
+			return m
+		}
+		f.send(f.msg(1, "in", hello), short(2, helloA), f.msg(3, "in", read),
+			short(5, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"no *** here"}]}}`))
+		c := s.call()
+		check(t, c, "tool_error", "call", "state")
+		check(t, c, "2025-06-18", "protocol")
+		if content == "" {
+			check(t, c, "no *** here", "call", "answer_start")
+		}
+	}
+}
+
 func TestTap_NamesOnly(t *testing.T) {
 	code := 1
 	run := func(cfg Config, content string) {

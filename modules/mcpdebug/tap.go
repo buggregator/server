@@ -254,7 +254,7 @@ func (t *tap) message(f *mcpwire.Frame) {
 			t.row.FirstAnswerMs = &ms
 		}
 		if f.Msg != nil {
-			l.fromServer(kept{body: f.Msg, size: f.Size})
+			l.fromServer(kept{body: f.Msg, size: f.Size, whole: true})
 		} else {
 			l.tooLong(f.Size)
 		}
