@@ -27,6 +27,7 @@ import (
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/inspector"
 	"github.com/buggregator/server/v2/modules/luaplugins"
+	"github.com/buggregator/server/v2/modules/mcpdebug"
 	"github.com/buggregator/server/v2/modules/monolog"
 	"github.com/buggregator/server/v2/modules/profiler"
 	"github.com/buggregator/server/v2/modules/proxy"
@@ -275,6 +276,12 @@ func run() bool {
 		hub.AddServerChannel(xdebug.Channel)
 		registry.Register(xdebugMod)
 	}
+	// MCP debugger: agents reach their MCP servers through /mcp/{name}.
+	if enabled.IsEnabled("mcp-debug") {
+		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug))
+		defer mcpDebugMod.Close()
+		registry.Register(mcpDebugMod)
+	}
 	// Explain this error: a Sentry error to a harnsy project's agents over
 	// h2a, their answers on the event's channel. Off without url + token.
 	if cfg.Explain.On() {
@@ -364,6 +371,15 @@ func run() bool {
 
 	application := app.New(cfg, db, registry, hub, store, attachments, collector)
 	return application.Run()
+}
+
+// mcpDebugConfig converts the mcp_debug section of buggregator.yaml.
+func mcpDebugConfig(c app.MCPDebugConfig) mcpdebug.Config {
+	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs}
+	for _, s := range c.Servers {
+		out.Servers = append(out.Servers, mcpdebug.ServerConfig{Name: s.Name, URL: s.URL, Project: s.Project, Names: s.Content == "names"})
+	}
+	return out
 }
 
 // genaiPrices converts the genai.prices section of buggregator.yaml.

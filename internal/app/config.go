@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -115,8 +116,11 @@ type Config struct {
 	// Plugins are Lua files that turn unknown JSON into event cards.
 	Plugins PluginsConfig `yaml:"plugins"`
 	// GenAI sets the prices of models the built-in list lacks or has wrong.
-	GenAI   GenAIConfig `yaml:"genai"`
-	Version string      `yaml:"-"`
+	GenAI GenAIConfig `yaml:"genai"`
+	// MCPDebug are the MCP servers behind /mcp/{name} and what is kept of the
+	// talks with them (module mcp-debug).
+	MCPDebug MCPDebugConfig `yaml:"mcp_debug"`
+	Version  string         `yaml:"-"`
 
 	// Shortcuts.
 	HTTPAddr      string `yaml:"-"`
@@ -134,6 +138,26 @@ type PluginsConfig struct {
 	// user's configuration directory. LoadConfig leaves it empty when
 	// plugins are off.
 	Dir string `yaml:"dir"`
+}
+
+// MCPDebugConfig configures the debugger of MCP servers.
+type MCPDebugConfig struct {
+	// Forward: where the servers may be: "any" (default) local and public
+	// hosts, "public" public hosts only, "off" nothing is passed on.
+	Forward string `yaml:"forward"`
+	// Content: "keep" (default), or "names" for names, sizes and times only.
+	Content string `yaml:"content"`
+	// SlowMs: a call that took longer is slow; default 5000.
+	SlowMs  int                 `yaml:"slow_ms"`
+	Servers []MCPDebugServerDef `yaml:"servers"`
+}
+
+// MCPDebugServerDef is an MCP server: agents reach it at /mcp/{name}.
+type MCPDebugServerDef struct {
+	Name    string `yaml:"name"`
+	URL     string `yaml:"url"`
+	Project string `yaml:"project"` // default: "default"
+	Content string `yaml:"content"` // default: that of mcp_debug
 }
 
 // GenAIConfig configures the LLM inspector (module genai).
@@ -486,6 +510,9 @@ type ModulesConfig struct {
 	// GenAI is the LLM inspector: model calls from the HTTP proxy and gen_ai
 	// spans. It is no event type of its own.
 	GenAI *bool `yaml:"genai"`
+	// MCPDebug is the debugger of MCP servers. Its calls are no events, so it is
+	// not in EnabledTypes.
+	MCPDebug *bool `yaml:"mcp-debug"`
 	// Proxy is the HTTP proxy listener. Its events are http-dump, so it is no
 	// type of its own and not in EnabledTypes.
 	Proxy *bool `yaml:"proxy"`
@@ -522,6 +549,8 @@ func (m *ModulesConfig) field(moduleType string) **bool {
 		return &m.XdebugTrace
 	case "genai":
 		return &m.GenAI
+	case "mcp-debug":
+		return &m.MCPDebug
 	case "proxy":
 		return &m.Proxy
 	}
@@ -814,6 +843,8 @@ func LoadConfig() Config {
 	// Model prices from config file.
 	cfg.GenAI = fileCfg.GenAI
 
+	cfg.MCPDebug = mcpDebugConfig(fileCfg.MCPDebug)
+
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
 	cfg.DatabaseDSN = cfg.Database.DSN
@@ -893,6 +924,31 @@ func netMode(option, v string) string {
 		slog.Warn(option+" must be any, public or off; using public", "value", v)
 		return "public"
 	}
+}
+
+// mcpDebugConfig fills the section from the environment and the defaults.
+func mcpDebugConfig(c MCPDebugConfig) MCPDebugConfig {
+	c.Forward = netMode("mcp_debug.forward", coalesce(os.Getenv("MCP_DEBUG_FORWARD"), c.Forward, "any"))
+	c.Content = contentMode("mcp_debug.content", coalesce(os.Getenv("MCP_DEBUG_CONTENT"), c.Content, "keep"))
+	if c.SlowMs <= 0 {
+		c.SlowMs = 5000
+	}
+	c.Servers = slices.Clone(c.Servers)
+	for i := range c.Servers {
+		s := &c.Servers[i]
+		s.Content = contentMode("mcp_debug.servers."+s.Name+".content", coalesce(s.Content, c.Content))
+	}
+	return c
+}
+
+// contentMode reads keep or names; an unknown value is the safer names.
+func contentMode(option, v string) string {
+	switch m := strings.ToLower(strings.TrimSpace(v)); m {
+	case "keep", "names":
+		return m
+	}
+	slog.Warn(option+" must be keep or names; using names", "value", v)
+	return "names"
 }
 
 // proxyCADir picks where the HTTP proxy keeps its CA; "" = memory only.
@@ -1032,6 +1088,7 @@ func modulesFromCSV(csv string, fileProxy *bool) ModulesConfig {
 
 		XdebugTrace: boolPtr(enabled["xdebug-trace"], t, f),
 		GenAI:       boolPtr(enabled["genai"], t, f),
+		MCPDebug:    boolPtr(enabled["mcp-debug"], t, f),
 		Proxy:       boolPtr(proxyOn, t, f),
 	}
 }

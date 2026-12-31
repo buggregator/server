@@ -1,0 +1,920 @@
+package mcpdebug
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/buggregator/server/v2/internal/secrets"
+	"github.com/google/uuid"
+)
+
+// States of a call.
+const (
+	stateRunning   = "running"
+	stateWaiting   = "waiting"   // for a person's answer
+	stateListening = "listening" // an open subscription
+	stateOK        = "ok"
+	stateTool      = "tool_error"
+	stateProtocol  = "protocol_error"
+	stateCancelled = "cancelled"
+	stateLost      = "lost" // no answer came
+)
+
+// failedStates are the ends that went wrong, as SQL and as the filter
+// state=failed takes them.
+const failedStates = `('tool_error', 'protocol_error', 'lost')`
+
+func isFailed(state string) bool {
+	return state == stateTool || state == stateProtocol || state == stateLost
+}
+
+const (
+	maxBody       = 1 << 20 // stored of one request or answer
+	startLen      = 500     // characters of arguments and answer for lists
+	errorLen      = 300
+	runGap        = 60 * time.Second // a longer silence starts another run
+	askedFor      = 10 * time.Minute // a question to a person keeps its run open so long
+	resumeFor     = 5 * time.Minute  // an answer may come on another stream so long
+	progressEvery = 250 * time.Millisecond
+	maxRemembered = 1000 // sessions, waiting calls, runs
+	keptEnds      = 100  // progress and log parts: the first and the last of them
+)
+
+// Places of the parts of a call. Progress and log have a ring each: a part
+// over the cap takes the place of the oldest after the first keptEnds.
+const (
+	seqHeaders  = 1
+	seqRounds   = 10
+	seqProgress = 1000
+	seqLog      = 2000
+)
+
+type part struct {
+	call string
+	seq  int
+	at   time.Time
+	kind string
+	size int
+	cut  bool
+	body string
+}
+
+type serverRow struct {
+	ID, Project, Name, Transport, Source, Target string
+	Title, Version, Protocol, Instructions       string
+	Capabilities                                 string
+	Seen                                         time.Time
+}
+
+type runRow struct {
+	ID, Project, By, Title             string
+	Client, ClientTitle, ClientVersion string
+	TraceID, ChatID                    string
+	Servers                            []string
+	Started, Last                      time.Time
+	Calls, Failed                      int
+}
+
+type callRow struct {
+	ID, Project, RunID                 string
+	ServerID, ServerName, Transport    string
+	Service                            bool
+	Source, Method, Name, State        string
+	ErrorCode                          *int
+	Error                              string
+	HTTPStatus                         *int
+	Started                            time.Time
+	DurationMs                         *int64
+	BytesIn, BytesOut, Rounds          int
+	Progress, ProgressTotal            *float64
+	ProgressText                       string
+	Client, ClientTitle, ClientVersion string
+	Protocol                           string
+	TraceID, SpanID, TraceBy           string
+	ToolUseID, ArgsHash                string
+	Content                            bool
+	ArgsStart, AnswerStart             string
+}
+
+// write is one step for the writer: rows as they are now, and new parts.
+type write struct {
+	server *serverRow
+	run    *runRow
+	call   *callRow
+	parts  []part
+	notify bool // tell the pages about the call
+	clear  *string
+}
+
+// recorder turns the messages seen on the way into calls. What it stores has
+// its secrets hidden before. Both ways in, HTTP and later the tap, use it.
+type recorder struct {
+	queue *queue[write]
+	now   func() time.Time
+
+	mu       sync.Mutex
+	sessions map[string]session
+	open     map[*call]bool
+	waiting  []*call // for a person's answer, oldest first
+	broken   []*call // legacy: the stream ended, the answer may come on another
+	runs     []*run  // oldest first
+}
+
+// session is what initialize said, for the calls after it.
+type session struct {
+	client   clientInfo
+	protocol string
+	at       time.Time
+}
+
+type server struct {
+	row  serverRow
+	keep bool // the contents, not only the names
+	url  *url.URL
+}
+
+type run struct {
+	runRow
+	names     []string // of its calls, for the title
+	open      int
+	lastEnd   time.Time
+	askedTill time.Time
+}
+
+type call struct {
+	callRow
+	rec        *recorder
+	srv        *server
+	run        *run
+	id         string // of the request, on this exchange
+	session    string // sessionKey
+	token      string // of its progress
+	stateHash  string // of the server's requestState
+	roundStart time.Time
+	workedMs   int64
+	rounds     int // parts of rounds stored so far
+	progresses int
+	logs       int
+	shown      time.Time // progress was
+	ended      time.Time
+}
+
+func (c *call) done() bool { return !c.ended.IsZero() }
+
+func newID() string { return uuid.Must(uuid.NewV7()).String() }
+
+// isCall: what an agent does with a server, as against the talk around it.
+func isCall(method string) bool {
+	return method == "tools/call" || method == "resources/read" || method == "prompts/get"
+}
+
+// link is one connection between an agent and a server: an HTTP exchange. The
+// ids of JSON-RPC are unique on it only, every client counts from 0.
+type link struct {
+	rec     *recorder
+	srv     *server
+	session string // Mcp-Session-Id, "" in the modern protocol
+	agent   string // stands for the session where there is none
+	version string
+	headers http.Header
+	status  int
+	calls   []*call
+}
+
+func (r *recorder) link(srv *server, h http.Header) *link {
+	return &link{rec: r, srv: srv, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h}
+}
+
+func (l *link) sessionKey() string {
+	if l.session == "" {
+		return l.srv.row.ID + "\nagent\n" + l.agent
+	}
+	return l.srv.row.ID + "\nsession\n" + l.session
+}
+
+// fromAgent records what the agent sent. size is that of the body.
+func (l *link) fromAgent(raw []byte, size int) {
+	messages := readMessages(raw)
+	for _, m := range messages {
+		if len(messages) == 1 {
+			m.size = size
+		}
+		var p params
+		if m.isRequest() || m.Method == "notifications/cancelled" {
+			_ = json.Unmarshal(m.Params, &p)
+		}
+		switch {
+		case m.isRequest():
+			l.request(m, &p)
+		case m.Method == "notifications/cancelled":
+			l.cancelled(&p)
+		}
+	}
+}
+
+// request begins a call, or goes on with one that waited for a person.
+func (l *link) request(m *message, p *params) {
+	srv, now := l.srv, l.rec.now()
+	c := &call{rec: l.rec, srv: srv, id: string(m.ID), session: l.sessionKey(), token: string(p.Meta.ProgressToken), roundStart: now}
+	c.callRow = callRow{ID: newID(), Project: srv.row.Project, ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
+		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
+		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: srv.keep}
+	if m.Method == "subscriptions/listen" {
+		c.State = stateListening
+	}
+	if p.Meta.Version != "" {
+		c.Protocol = p.Meta.Version
+	}
+	if c.TraceID, c.SpanID = readTraceparent(p.Meta.TraceParent); c.TraceID != "" {
+		c.TraceBy = "agent"
+	}
+
+	args := p.Arguments
+	switch {
+	case m.Method == "resources/read":
+		c.Name = secrets.URL(p.URI)
+		args = marshal(map[string]string{"uri": p.URI})
+	case !c.Service:
+		c.Name = p.Name
+	default:
+		args = serviceArguments(m.Params)
+	}
+	c.Name = start(c.Name, startLen)
+	if len(args) == 0 {
+		args = json.RawMessage("null")
+	}
+	clean, hidden := secrets.JSON(args)
+	hash := sha256.Sum256(clean)
+	argsHash := hex.EncodeToString(hash[:16])
+
+	var parts []part
+	if srv.keep {
+		c.ArgsHash = argsHash
+		if string(clean) != "null" {
+			c.ArgsStart = start(string(clean), startLen)
+		}
+		body, cut := fit(clean, maxBody)
+		parts = append(parts, part{at: now, kind: "request", size: m.size, cut: cut, body: string(body)})
+		headers, hiddenHeaders := keptHeaders(l.headers)
+		for i, name := range hidden {
+			hidden[i] = "arguments." + name
+		}
+		parts = append(parts, part{seq: seqHeaders, at: now, kind: "headers",
+			body: string(marshal(headerPart{Headers: headers, Hidden: append(hiddenHeaders, hidden...)}))})
+	}
+
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	srv.row.Seen = now
+	client := p.Meta.Client
+	if m.Method == "initialize" {
+		client, c.Protocol = p.ClientInfo, p.ProtocolVer
+	} else if client == nil {
+		if s, ok := r.sessions[l.sessionKey()]; ok {
+			client = &s.client
+			if c.Protocol == "" {
+				c.Protocol = s.protocol
+			}
+		}
+	}
+	if client != nil {
+		c.Client, c.ClientTitle, c.ClientVersion = start(client.Name, 100), start(client.Title, 100), start(client.Version, 100)
+	}
+
+	if len(p.InputResponses) > 0 {
+		if old := r.takeWaiting(c, argsHash, stateHash(p.RequestState)); old != nil {
+			old.goOn(c)
+			if srv.keep {
+				body, _ := secrets.JSON(p.InputResponses)
+				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
+			} else {
+				old.save(nil, true)
+			}
+			l.calls = append(l.calls, old)
+			r.open[old] = true
+			return
+		}
+	}
+	c.stateHash = argsHash // of the request, until the server asks
+	if !c.Service {
+		r.assignRun(c)
+	}
+	l.calls = append(l.calls, c)
+	r.open[c] = true
+	c.save(parts, true)
+}
+
+// headerPart is the body of the part «headers».
+type headerPart struct {
+	Headers map[string]string `json:"headers"`
+	Hidden  []string          `json:"hidden"`
+}
+
+// serviceArguments are the params of a service message without _meta: that is
+// about the agent and the same in every message.
+func serviceArguments(raw json.RawMessage) json.RawMessage {
+	var p map[string]json.RawMessage
+	if json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	delete(p, "_meta")
+	delete(p, "requestState")
+	if len(p) == 0 {
+		return nil
+	}
+	return marshal(p)
+}
+
+// plainHeaders are the headers kept as they are. Any other is named without
+// its value: it may be a key nobody could tell by its name.
+var plainHeaders = map[string]bool{
+	"Accept": true, "Accept-Encoding": true, "Accept-Language": true, "Cache-Control": true, "Connection": true, "Content-Length": true, "Content-Type": true,
+	"Last-Event-Id": true, "Mcp-Method": true, "Mcp-Name": true, "Mcp-Protocol-Version": true, "Origin": true, "Traceparent": true,
+	"Tracestate": true, "User-Agent": true,
+}
+
+func keptHeaders(h http.Header) (kept map[string]string, hidden []string) {
+	kept = make(map[string]string, len(h))
+	for _, name := range slices.Sorted(maps.Keys(h)) {
+		value := strings.Join(h[name], ", ")
+		if !secrets.Header(name) && (plainHeaders[name] || strings.HasPrefix(name, "Mcp-Param-")) {
+			kept[name] = start(secrets.Text(value), startLen)
+			continue
+		}
+		kept[name] = secrets.Mark
+		hidden = append(hidden, "headers."+name)
+	}
+	return kept, hidden
+}
+
+func stateHash(state json.RawMessage) string {
+	if len(state) == 0 || string(state) == "null" {
+		return ""
+	}
+	sum := sha256.Sum256(state)
+	return hex.EncodeToString(sum[:])
+}
+
+// takeWaiting finds the call that c answers the question of: the newest with
+// the same server, name and arguments, and the same state of the server.
+func (r *recorder) takeWaiting(c *call, argsHash, state string) *call {
+	for i, old := range slices.Backward(r.waiting) {
+		if old.srv == c.srv && old.Method == c.Method && old.Name == c.Name && old.stateHash == argsHash+state {
+			r.waiting = slices.Delete(r.waiting, i, i+1)
+			return old
+		}
+	}
+	return nil
+}
+
+// goOn is the next round of a call: c is the retry with the person's answer.
+func (c *call) goOn(next *call) {
+	c.id, c.token, c.roundStart = next.id, next.token, next.roundStart
+	c.State, c.BytesIn, c.Rounds = stateRunning, c.BytesIn+next.BytesIn, c.Rounds+1
+	c.stateHash = c.stateHash[:32] // the arguments' part
+	if c.run != nil {
+		c.run.askedTill = time.Time{}
+		c.run.open++
+	}
+}
+
+// round is the next part of a question, a reply or an answer.
+func (c *call) round(kind string, size int, body []byte) part {
+	fitted, cut := fit(body, maxBody)
+	c.rounds++
+	return part{seq: seqRounds + min(c.rounds, seqProgress-seqRounds-1), at: c.rec.now(), kind: kind, size: size, cut: cut, body: string(fitted)}
+}
+
+// assignRun puts a call into a run: that of the agent's trace, else the last
+// one of the same agent with no long silence since.
+func (r *recorder) assignRun(c *call) {
+	now := c.Started
+	var found *run
+	for _, old := range slices.Backward(r.runs) {
+		if old.Project != c.Project {
+			continue
+		}
+		if c.TraceID != "" {
+			if old.TraceID == c.TraceID {
+				found = old
+				break
+			}
+			continue
+		}
+		if old.By == "time" && old.Client == c.Client && old.ClientVersion == c.ClientVersion &&
+			(old.open > 0 || now.Sub(old.lastEnd) < runGap || now.Before(old.askedTill)) {
+			found = old
+			break
+		}
+	}
+	if found == nil {
+		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.TraceID, Started: now,
+			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
+		if c.TraceID != "" {
+			found.By = "trace"
+		}
+		r.runs = append(r.runs, found)
+		if len(r.runs) > maxRemembered {
+			r.runs = slices.Delete(r.runs, 0, 1)
+		}
+	}
+	found.add(c)
+}
+
+func (r *run) add(c *call) {
+	c.run, c.RunID = r, r.ID
+	r.Calls++
+	r.open++
+	r.Last = c.Started
+	if !slices.Contains(r.Servers, c.ServerName) {
+		r.Servers = append(slices.Clone(r.Servers), c.ServerName) // stored rows share the old one
+	}
+	if !slices.Contains(r.names, c.Name) {
+		r.names = append(r.names, c.Name)
+		r.Title = runTitle(r.names)
+	}
+}
+
+// runTitle names a run nobody told the question of.
+func runTitle(names []string) string {
+	const most = 4
+	if len(names) <= most {
+		return start(strings.Join(names, ", "), errorLen)
+	}
+	return start(strings.Join(names[:most], ", "), errorLen) + ", …"
+}
+
+// save hands the call as it is now to the writer. r.mu is held: the order of
+// the writes is that of the changes.
+func (c *call) save(parts []part, notify bool) {
+	row, srv := c.callRow, c.srv.row
+	w := write{server: &srv, call: &row, notify: notify}
+	if c.run != nil {
+		run := c.run.runRow
+		w.run = &run
+	}
+	// The rows must arrive. The contents are dropped when the writer cannot
+	// keep up.
+	c.rec.queue.put(w, 0, true)
+	size := 0
+	for i := range parts {
+		parts[i].call = c.ID
+		size += len(parts[i].body)
+	}
+	if len(parts) > 0 {
+		c.rec.queue.put(write{parts: parts}, size, false)
+	}
+}
+
+// cancelled: the agent does not want the answer any more.
+func (l *link) cancelled(p *params) {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for c := range r.open {
+		if c.session == l.sessionKey() && c.id == string(p.RequestID) {
+			c.end(stateCancelled)
+			c.save(nil, true)
+			return
+		}
+	}
+}
+
+// head takes the head of the server's answer.
+func (l *link) head(status int, h http.Header) {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l.status = status
+	if s := h.Get("Mcp-Session-Id"); s != "" {
+		l.session = s
+	}
+	for _, c := range l.calls {
+		c.HTTPStatus = &status
+	}
+}
+
+// fromServer records what the server sent: the answer, progress, a log line.
+func (l *link) fromServer(k kept) {
+	if k.cut() {
+		l.unreadable(k)
+		return
+	}
+	messages := readMessages(k.body)
+	for _, m := range messages {
+		if len(messages) == 1 {
+			m.size = k.size
+		}
+		switch {
+		case m.isAnswer():
+			if c := l.callOf(string(m.ID)); c != nil {
+				l.answer(c, m)
+			}
+		case m.Method == "notifications/progress":
+			l.progress(m)
+		case m.Method == "notifications/message":
+			l.log(m)
+		}
+	}
+}
+
+// callOf finds the open call an answer belongs to. In the legacy protocol it
+// may come on another stream of the session than the one it was asked on.
+func (l *link) callOf(id string) *call {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.id == id && !c.done() && c.State != stateWaiting {
+			return c
+		}
+	}
+	// An error about a request the server could not read has no id.
+	if (id == "" || id == "null") && len(l.calls) == 1 && !l.calls[0].done() && l.calls[0].State != stateWaiting {
+		return l.calls[0]
+	}
+	key := l.sessionKey()
+	for i, c := range slices.Backward(r.broken) {
+		if c.session == key && c.id == id && r.now().Sub(c.ended) < resumeFor {
+			r.broken = slices.Delete(r.broken, i, i+1)
+			return c
+		}
+	}
+	return nil
+}
+
+// unreadable is an answer too long to be read: it is kept by its beginning.
+func (l *link) unreadable(k kept) {
+	text := cutBytes(strings.ToValidUTF8(string(k.body[:min(len(k.body), 2*maxBody)]), "\uFFFD"), 2*maxBody)
+	text = cutBytes(secrets.Text(text), maxBody)
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.done() || c.State == stateWaiting {
+			continue
+		}
+		c.BytesOut += k.size
+		c.end(stateOK)
+		var parts []part
+		if c.Content {
+			c.AnswerStart = start(text, startLen)
+			p := c.round("answer", k.size, nil)
+			p.body, p.cut = text, true
+			parts = append(parts, p)
+		}
+		c.save(parts, true)
+		return
+	}
+}
+
+// answer ends a call, or makes it wait when the server asks a person first.
+func (l *link) answer(c *call, m *message) {
+	var res result
+	state, body := stateOK, m.Result
+	if m.Error != nil {
+		state = stateProtocol
+		body = marshal(m.Error)
+	} else {
+		_ = json.Unmarshal(m.Result, &res)
+		switch {
+		case res.Type == "input_required":
+			state, body = stateWaiting, marshal(res.InputRequests)
+		case res.IsError:
+			state = stateTool
+		}
+	}
+	var text string
+	var parts []part
+	kind := "answer"
+	if c.Content {
+		if c.Method != "tools/list" { // there «password» is the name of a field
+			body, _ = secrets.JSON(body)
+		}
+		switch state {
+		case stateProtocol:
+			text = secrets.Text(m.Error.Message)
+		case stateWaiting:
+			kind = "question"
+		default:
+			if len(res.RequestState) > 0 {
+				body = without(body, "requestState")
+			}
+			var clean result
+			_ = json.Unmarshal(body, &clean)
+			text = clean.text()
+			if text == "" {
+				text = string(clean.Structured)
+			}
+			if text == "" && c.Service {
+				text = string(body)
+			}
+			if len(body) > maxBody {
+				sizes, _ := json.Marshal(sizesOf(&clean))
+				parts = append(parts, part{kind: "sizes", body: string(sizes)})
+			}
+		}
+	}
+
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.done() && c.State != stateLost {
+		return // cancelled meanwhile
+	}
+	c.BytesOut += m.size
+	if m.Error != nil {
+		code := m.Error.Code
+		c.ErrorCode = &code
+	}
+	if c.Content {
+		p := c.round(kind, m.size, body)
+		for i := range parts {
+			parts[i].seq, parts[i].at = p.seq, p.at
+			p.seq++
+			c.rounds++
+		}
+		parts = append(parts, p)
+		c.AnswerStart = start(text, startLen)
+		c.Error = ""
+		if state == stateTool || state == stateProtocol {
+			c.Error = start(text, errorLen)
+		}
+	}
+	if state == stateWaiting {
+		c.ask(stateHash(res.RequestState))
+	} else {
+		c.end(state)
+		l.learn(c, &res)
+	}
+	c.save(parts, true)
+}
+
+func without(raw []byte, field string) []byte {
+	var v map[string]json.RawMessage
+	if json.Unmarshal(raw, &v) != nil {
+		return raw
+	}
+	delete(v, field)
+	return marshal(v)
+}
+
+// sizes are those of an answer that is stored cut.
+type sizes struct {
+	Chars  int         `json:"chars"`
+	Blocks []blockSize `json:"blocks"`
+}
+
+type blockSize struct {
+	Type string `json:"type"`
+	Size int    `json:"size"`
+}
+
+func sizesOf(r *result) sizes {
+	s := sizes{Chars: utf8.RuneCountInString(r.text()), Blocks: []blockSize{}}
+	for _, b := range r.blocks() {
+		s.Blocks = append(s.Blocks, blockSize{b.kind(), b.size()})
+	}
+	return s
+}
+
+// ask makes the call wait for a person.
+func (c *call) ask(state string) {
+	r := c.rec
+	delete(r.open, c)
+	now := r.now()
+	c.workedMs += now.Sub(c.roundStart).Milliseconds()
+	worked := c.workedMs
+	c.State, c.DurationMs = stateWaiting, &worked
+	c.stateHash += state
+	if c.run != nil {
+		c.run.open--
+		c.run.lastEnd, c.run.Last, c.run.askedTill = now, now, now.Add(askedFor)
+	}
+	r.waiting = append(r.waiting, c)
+	if len(r.waiting) > maxRemembered {
+		r.waiting = slices.Delete(r.waiting, 0, 1)
+	}
+}
+
+// end gives the call its last state. An answer may still replace «lost».
+func (c *call) end(state string) {
+	r, now := c.rec, c.rec.now()
+	delete(r.open, c)
+	was := c.State
+	first := c.ended.IsZero()
+	c.State, c.ended = state, now
+	c.workedMs += now.Sub(c.roundStart).Milliseconds()
+	c.roundStart = now
+	worked := c.workedMs
+	c.DurationMs = &worked
+	if c.run == nil {
+		return
+	}
+	if first {
+		c.run.open--
+	}
+	if isFailed(was) {
+		c.run.Failed--
+	}
+	if isFailed(state) {
+		c.run.Failed++
+	}
+	c.run.lastEnd, c.run.Last = now, now
+}
+
+// learn keeps what an answer says about the server and the session.
+func (l *link) learn(c *call, res *result) {
+	row := &c.srv.row
+	info := res.ServerInfo
+	if info == nil {
+		info = res.Meta.ServerInfo
+	}
+	if info != nil {
+		row.Title, row.Version = start(info.Title, 200), start(info.Version, 100)
+		if row.Title == "" {
+			row.Title = start(info.Name, 200)
+		}
+	}
+	if c.Protocol != "" {
+		row.Protocol = c.Protocol
+	}
+	if c.Method != "initialize" && c.Method != "server/discover" || c.State != stateOK {
+		return
+	}
+	if res.Protocol != "" {
+		c.Protocol, row.Protocol = res.Protocol, res.Protocol
+	}
+	row.Capabilities = cutBytes(string(res.Capabilities), 64<<10)
+	row.Instructions = ""
+	if c.Content {
+		row.Instructions = cutBytes(secrets.Text(res.Instructions), 64<<10)
+	}
+	if c.Method == "initialize" {
+		r := l.rec
+		s := session{client: clientInfo{c.Client, c.ClientTitle, c.ClientVersion}, protocol: c.Protocol, at: r.now()}
+		key := l.sessionKey()
+		c.session = key
+		r.sessions[key] = s
+		if len(r.sessions) > maxRemembered {
+			oldest := key
+			for k, old := range r.sessions {
+				if old.at.Before(r.sessions[oldest].at) {
+					oldest = k
+				}
+			}
+			delete(r.sessions, oldest)
+		}
+	}
+}
+
+func (l *link) progress(m *message) {
+	var p struct {
+		Token    json.RawMessage `json:"progressToken"`
+		Progress *float64        `json:"progress"`
+		Total    *float64        `json:"total"`
+		Message  string          `json:"message"`
+	}
+	if json.Unmarshal(m.Params, &p) != nil || p.Progress == nil {
+		return
+	}
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.done() || c.token == "" || c.token != string(p.Token) {
+			continue
+		}
+		now := r.now()
+		c.Progress, c.ProgressTotal, c.ProgressText = p.Progress, p.Total, ""
+		if c.Content {
+			c.ProgressText = start(secrets.Text(p.Message), errorLen)
+		}
+		body := marshal(map[string]any{"done": p.Progress, "total": p.Total, "message": c.ProgressText})
+		parts := []part{{call: c.ID, seq: seqProgress + ring(c.progresses), at: now, kind: "progress", size: m.size, body: string(body)}}
+		c.progresses++
+		if now.Sub(c.shown) >= progressEvery {
+			c.shown = now
+			c.save(parts, true)
+		} else {
+			r.queue.put(write{parts: parts}, len(body), false)
+		}
+		return
+	}
+}
+
+// ring is the place of the n-th progress or log part.
+func ring(n int) int {
+	if n < keptEnds {
+		return n
+	}
+	return keptEnds + (n-keptEnds)%keptEnds
+}
+
+// log records a line the server logged during a call.
+func (l *link) log(m *message) {
+	var p struct {
+		Level  string          `json:"level"`
+		Logger string          `json:"logger"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(m.Params, &p) != nil {
+		return
+	}
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.done() || !c.Content {
+			continue
+		}
+		data, _ := secrets.JSON(p.Data)
+		var text string
+		if json.Unmarshal(data, &text) != nil {
+			text = string(data)
+		}
+		body := marshal(map[string]string{"level": start(p.Level, 20), "logger": start(p.Logger, 100), "text": cutBytes(text, 8<<10)})
+		r.queue.put(write{parts: []part{{call: c.ID, seq: seqLog + ring(c.logs), at: r.now(), kind: "log", size: m.size, body: string(body)}}}, len(body), false)
+		c.logs++
+		return
+	}
+}
+
+// ending says who ended an exchange.
+type ending int
+
+const (
+	byServer ending = iota // it closed, or could not be reached
+	byAgent
+	byStop // Buggregator stops
+)
+
+// end ends the calls an exchange leaves without an answer. why is the reason or
+// what the server said instead.
+func (l *link) end(by ending, why string) {
+	why = secrets.Text(cutBytes(strings.ToValidUTF8(why, "\uFFFD"), maxBody))
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.done() || c.State == stateWaiting {
+			continue
+		}
+		state := stateLost
+		var parts []part
+		switch {
+		case c.State == stateListening && l.status < 400 && by != byStop:
+			state = stateOK
+		case by == byAgent && c.Protocol >= modern:
+			state = stateCancelled
+		case by == byServer && l.status >= 400:
+			state = stateProtocol
+			if c.Content && why != "" {
+				parts = []part{c.round("answer", len(why), nil)}
+				parts[0].body = why
+			}
+		}
+		c.end(state)
+		if c.Content && isFailed(state) {
+			c.Error = start(why, errorLen)
+			if state == stateProtocol {
+				c.AnswerStart = start(why, startLen)
+			}
+		}
+		if state == stateLost && by != byStop && c.Protocol < modern {
+			r.broken = append(r.broken, c)
+			if len(r.broken) > maxRemembered {
+				r.broken = slices.Delete(r.broken, 0, 1)
+			}
+		}
+		c.save(parts, true)
+	}
+}
+
+// forget drops the runs of a project, "" for all, that are being deleted. A
+// call still open begins its run anew.
+func (r *recorder) forget(project string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	gone := func(p string) bool { return project == "" || p == project }
+	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool { return gone(run.Project) })
+	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return gone(c.Project) })
+	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return gone(c.Project) })
+	r.queue.put(write{clear: &project}, 0, true)
+	for c := range r.open {
+		if gone(c.Project) && c.run != nil {
+			r.assignRun(c)
+			c.save(nil, false)
+		}
+	}
+}

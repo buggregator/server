@@ -1,0 +1,284 @@
+package mcpdebug
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/netguard"
+	"github.com/buggregator/server/v2/internal/secrets"
+	"github.com/buggregator/server/v2/modules/proxy"
+)
+
+const (
+	maxRequest   = 32 << 20
+	dialTimeout  = 10 * time.Second
+	maxRedirects = 5
+	// loopHeader names the Buggregators a request went through.
+	loopHeader = "X-Buggregator-Mcp-Via"
+	// serverError is the JSON-RPC code of our own answers.
+	serverError = -32000
+)
+
+// newClient is the client for a mode of mcp_debug.forward, nil when off. Only
+// dialling has a time limit: a slow tool is what one wants to see.
+func newClient(mode string) *http.Client {
+	policy := netguard.PublicOnly
+	switch mode {
+	case "off":
+		return nil
+	case "any", "":
+		policy = netguard.AnyAddress
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout, Control: policy.Control}
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:               nil, // the check must see the real target
+			DialContext:         dialer.DialContext,
+			TLSHandshakeTimeout: dialTimeout,
+			DisableCompression:  true, // the agent gets the bytes of the server
+			ForceAttemptHTTP2:   true,
+			MaxIdleConnsPerHost: 20,
+			IdleConnTimeout:     90 * time.Second,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// forward passes one exchange between an agent and the server name on: bytes
+// first, the record after. The record can fail, the talk goes on.
+func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			refuse(w, http.StatusRequestEntityTooLarge, nil, "Buggregator passes on requests of up to 32 MB")
+		} else {
+			refuse(w, http.StatusBadRequest, nil, "the request cannot be read")
+		}
+		return
+	}
+	name := r.PathValue("name")
+	srv := m.servers[name]
+	switch {
+	case srv == nil || r.PathValue("rest") != "":
+		refuse(w, http.StatusNotFound, body, fmt.Sprintf("Buggregator knows no MCP server at %s: add it to mcp_debug.servers in buggregator.yaml, {name: shop, url: \"http://127.0.0.1:3000/mcp\"} is /mcp/shop", r.URL.Path))
+		return
+	case m.client == nil:
+		refuse(w, http.StatusForbidden, body, "passing on to MCP servers is off in Buggregator (mcp_debug.forward)")
+		return
+	case strings.Contains(strings.Join(r.Header.Values(loopHeader), ","), m.instance):
+		refuse(w, http.StatusLoopDetected, body, fmt.Sprintf("the address of the MCP server «%s» leads back to Buggregator", name))
+		return
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(m.stopped, cancel)()
+
+	l := m.rec.link(srv, r.Header)
+	// Beside the talk: hiding the secrets of a long request takes its time.
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		safely(func() { l.fromAgent(body, len(body)) })
+	}()
+	by, why := byServer, ""
+	defer func() { safely(func() { l.end(by, why) }) }()
+	// whoEnded: a broken exchange with the server is often the agent leaving.
+	whoEnded := func() ending {
+		switch {
+		case r.Context().Err() != nil:
+			return byAgent
+		case m.stopped.Err() != nil:
+			return byStop
+		}
+		return byServer
+	}
+
+	resp, err := m.send(ctx, r, srv, body)
+	<-recorded
+	if err != nil {
+		by = whoEnded()
+		why = reason(err)
+		if by != byAgent {
+			refuse(w, http.StatusBadGateway, body, fmt.Sprintf("Buggregator got no answer from the MCP server «%s» at %s: %s", name, srv.row.Target, why))
+		}
+		return
+	}
+	defer resp.Body.Close()
+	safely(func() { l.head(resp.StatusCode, resp.Header) })
+
+	dropHopHeaders(resp.Header)
+	for k, v := range resp.Header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(resp.StatusCode)
+	out := http.NewResponseController(w)
+	_ = out.Flush() // an open stream may say nothing for long
+
+	events := &sseReader{event: func(data kept) { safely(func() { l.fromServer(data) }) }}
+	isStream := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	var whole kept
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, err := w.Write(buf[:n]); err != nil {
+				by = byAgent
+				return
+			}
+			_ = out.Flush()
+			if isStream {
+				events.write(buf[:n])
+			} else {
+				whole.add(buf[:n])
+			}
+		}
+		if readErr == nil {
+			continue
+		}
+		if !isStream && whole.size > 0 {
+			whole = unpacked(whole, resp.Header.Get("Content-Encoding"))
+			safely(func() { l.fromServer(whole) })
+		}
+		by = whoEnded()
+		if readErr != io.EOF {
+			why = reason(readErr)
+			if by == byServer {
+				safely(func() { l.end(by, why) })
+				panic(http.ErrAbortHandler) // the agent sees it broken, too
+			}
+			return
+		}
+		if resp.StatusCode >= 400 {
+			why = strings.TrimSpace(string(whole.body[:min(len(whole.body), maxBody)]))
+			if why == "" {
+				why = resp.Status
+			}
+		}
+		return
+	}
+}
+
+// send asks the server. It follows a redirect within the same origin: passed
+// back, the agent would leave Buggregator without a word.
+func (m *Module) send(ctx context.Context, r *http.Request, srv *server, body []byte) (*http.Response, error) {
+	target := *srv.url
+	if r.URL.RawQuery != "" {
+		if target.RawQuery != "" {
+			target.RawQuery += "&"
+		}
+		target.RawQuery += r.URL.RawQuery
+	}
+	headers := r.Header.Clone()
+	dropHopHeaders(headers)
+	via := headers.Values(loopHeader)
+	for k := range headers {
+		if strings.HasPrefix(k, "X-Buggregator-") {
+			delete(headers, k)
+		}
+	}
+	headers.Set(loopHeader, strings.Join(append(via, m.instance), ", "))
+	headers.Set("Accept-Encoding", "identity") // or the answer comes packed
+	if len(headers["User-Agent"]) == 0 {
+		headers["User-Agent"] = []string{""} // else Go puts its own
+	}
+	for range maxRedirects {
+		req, err := http.NewRequestWithContext(ctx, r.Method, target.String(), bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header = headers
+		resp, err := m.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		location := resp.Header.Get("Location")
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		default:
+			return resp, nil
+		}
+		if location == "" {
+			return resp, nil
+		}
+		resp.Body.Close()
+		next, err := target.Parse(location)
+		if err != nil || resp.StatusCode == http.StatusSeeOther && r.Method != http.MethodGet ||
+			next.Scheme != target.Scheme || !strings.EqualFold(next.Host, target.Host) {
+			return nil, fmt.Errorf("it redirects to %s: give Buggregator the address the server is really at", secrets.URL(location))
+		}
+		next.User = target.User
+		target = *next
+	}
+	return nil, errors.New("it redirects in a circle")
+}
+
+// dropHopHeaders drops the headers that are about one connection only.
+func dropHopHeaders(h http.Header) {
+	for _, line := range h["Connection"] {
+		for name := range strings.SplitSeq(line, ",") {
+			h.Del(textproto.TrimString(name))
+		}
+	}
+	proxy.RemoveHopHeaders(h)
+}
+
+// reason is an error without the address, which may hold a key.
+func reason(err error) string {
+	var u *url.Error
+	if errors.As(err, &u) {
+		err = u.Err
+	}
+	return err.Error()
+}
+
+// unpacked opens an answer that came packed though nobody asked for it.
+func unpacked(k kept, encoding string) kept {
+	if !strings.EqualFold(encoding, "gzip") || k.cut() {
+		return k
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(k.body))
+	if err != nil {
+		return k
+	}
+	plain, err := io.ReadAll(io.LimitReader(zr, maxKept))
+	if err != nil {
+		return k
+	}
+	return kept{body: plain, size: len(plain)}
+}
+
+// refuse answers in the server's place, as JSON-RPC: that is what an agent
+// shows. body is the request, for its id.
+func refuse(w http.ResponseWriter, status int, body []byte, text string) {
+	id := json.RawMessage("null")
+	if list := readMessages(body); len(list) == 1 && list[0].hasID() {
+		id = list[0].ID
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": serverError, "message": text}}))
+}
+
+// safely keeps a fault of the record away from the talk.
+func safely(f func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("mcp-debug: cannot record a message", "panic", p)
+		}
+	}()
+	f()
+}

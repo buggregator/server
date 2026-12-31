@@ -10,7 +10,7 @@ import (
 )
 
 // OriginGuard is the one Origin policy of the UI and management API
-// (/api/…), the WebSocket, /auth/… and /mcp: a page of another site must not read,
+// (/api/…), the WebSocket, /auth/…, /mcp and /mcp/{name}: a page of another site must not read,
 // change or delete events, whatever cors_origins says. Ingestion (the
 // pipeline's catch-all, Sentry cron check-ins) keeps its CORS, so browser
 // SDKs on any page (and file:// pages) still send events.
@@ -59,7 +59,7 @@ func OriginGuard(next http.Handler, mux *http.ServeMux, origins, hosts []string)
 			refuse(w, "origin_null", "not available to pages without an origin (sandboxed frames, file://)")
 			return
 		case r.Header.Get("Sec-Fetch-Site") == "same-origin", allowed[NormalizeOrigin(origin)], sameOrLoopbackOrigin(origin, r.Host):
-		case r.URL.Path == "/mcp":
+		case mcpPath(r.URL.Path):
 			refuse(w, "cross_origin", "MCP is not available to pages of other sites")
 			return
 		default:
@@ -180,8 +180,12 @@ func sameOrLoopbackOrigin(origin, host string) bool {
 func guardedPath(p string) bool {
 	return strings.HasPrefix(p, "/api/") || p == "/api" ||
 		p == "/connection/websocket" || p == "/ws" ||
-		strings.HasPrefix(p, "/auth/") || p == "/mcp"
+		strings.HasPrefix(p, "/auth/") || mcpPath(p)
 }
+
+// mcpPath: our own MCP server, or one of the person's behind the MCP debugger. A
+// page that reached those would act with the tools of an agent.
+func mcpPath(p string) bool { return p == "/mcp" || strings.HasPrefix(p, "/mcp/") }
 
 // isIngestion: the route the mux picks for the request (for a preflight,
 // for the method it asks about) is the ingestion pipeline's catch-all or a
