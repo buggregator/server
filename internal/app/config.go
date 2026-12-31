@@ -120,7 +120,10 @@ type Config struct {
 	// MCPDebug are the MCP servers behind /mcp/{name} and what is kept of the
 	// talks with them (module mcp-debug).
 	MCPDebug MCPDebugConfig `yaml:"mcp_debug"`
-	Version  string         `yaml:"-"`
+	// MQTT is the port MQTT apps connect to, and the broker behind it (module
+	// mqtt).
+	MQTT    MQTTConfig `yaml:"mqtt"`
+	Version string     `yaml:"-"`
 
 	// Shortcuts.
 	HTTPAddr      string `yaml:"-"`
@@ -139,6 +142,21 @@ type PluginsConfig struct {
 	// plugins are off.
 	Dir string `yaml:"dir"`
 }
+
+// MQTTConfig configures the module mqtt.
+type MQTTConfig struct {
+	// Addr: where apps connect, default ":1883"; "off" for nowhere (then empty
+	// after LoadConfig).
+	Addr string `yaml:"addr"`
+	// Upstream: the broker everything is passed on to, host:port or
+	// mqtt://host:port. The port stays closed without it.
+	Upstream    string `yaml:"upstream"`
+	Project     string `yaml:"project"`      // default: "default"
+	MaxMessages int    `yaml:"max_messages"` // kept of one topic, default 1000
+}
+
+// On reports whether there is anything to listen for.
+func (c MQTTConfig) On() bool { return c.Addr != "" && c.Upstream != "" }
 
 // MCPDebugConfig configures the debugger of MCP servers.
 type MCPDebugConfig struct {
@@ -513,6 +531,8 @@ type ModulesConfig struct {
 	// MCPDebug is the debugger of MCP servers. Its calls are no events, so it is
 	// not in EnabledTypes.
 	MCPDebug *bool `yaml:"mcp-debug"`
+	// MQTT keeps what apps and an MQTT broker say. It has no events either.
+	MQTT *bool `yaml:"mqtt"`
 	// Proxy is the HTTP proxy listener. Its events are http-dump, so it is no
 	// type of its own and not in EnabledTypes.
 	Proxy *bool `yaml:"proxy"`
@@ -551,6 +571,8 @@ func (m *ModulesConfig) field(moduleType string) **bool {
 		return &m.GenAI
 	case "mcp-debug":
 		return &m.MCPDebug
+	case "mqtt":
+		return &m.MQTT
 	case "proxy":
 		return &m.Proxy
 	}
@@ -622,6 +644,7 @@ func (c Config) ListenPorts() map[string]int {
 	add("proxy", c.TCP.Proxy.Addr, c.Modules.IsEnabled("proxy"))
 	add("otlp_grpc", c.OTLP.GRPCAddr, c.Modules.IsEnabled("sentry"))
 	add("otlp_http", c.OTLP.HTTPAddr, c.Modules.IsEnabled("sentry"))
+	add("mqtt", c.MQTT.Addr, c.Modules.IsEnabled("mqtt") && c.MQTT.On())
 	add("xdebug", c.Xdebug.Addr, c.Xdebug.Enabled)
 	add("mcp", c.MCP.Addr, c.MCP.Listens() && c.MCP.Transport == "http")
 	return ports
@@ -844,6 +867,14 @@ func LoadConfig() Config {
 	cfg.GenAI = fileCfg.GenAI
 
 	cfg.MCPDebug = mcpDebugConfig(fileCfg.MCPDebug)
+
+	cfg.MQTT = fileCfg.MQTT
+	cfg.MQTT.Addr = addrOrOff(coalesce(os.Getenv("MQTT_ADDR"), fileCfg.MQTT.Addr, ":1883"))
+	cfg.MQTT.Upstream = strings.TrimSpace(coalesce(os.Getenv("MQTT_UPSTREAM"), fileCfg.MQTT.Upstream))
+	cfg.MQTT.Project = coalesce(cfg.MQTT.Project, "default")
+	if cfg.MQTT.MaxMessages <= 0 {
+		cfg.MQTT.MaxMessages = 1000
+	}
 
 	// Set shortcuts.
 	cfg.HTTPAddr = cfg.Server.Addr
@@ -1088,6 +1119,7 @@ func modulesFromCSV(csv string, fileProxy *bool) ModulesConfig {
 
 		XdebugTrace: boolPtr(enabled["xdebug-trace"], t, f),
 		GenAI:       boolPtr(enabled["genai"], t, f),
+		MQTT:        boolPtr(enabled["mqtt"], t, f),
 		MCPDebug:    boolPtr(enabled["mcp-debug"], t, f),
 		Proxy:       boolPtr(proxyOn, t, f),
 	}
