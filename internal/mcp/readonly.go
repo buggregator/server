@@ -20,7 +20,7 @@ var WriteTools = []string{
 // ReadTools are the tools a read-only server keeps. Every tool is in one of
 // the two lists (a test checks), so a new tool is classified on purpose.
 var ReadTools = []string{
-	"events_list", "events_facets", "event_get", "sentry_event", "vardump_get", "queue_jobs", "sentry_traces_list", "sentry_trace_get", "traces_list", "trace_get", "logs_list",
+	"events_list", "events_facets", "event_get", "sentry_event", "vardump_get", "queue_jobs", "sentry_traces_list", "sentry_trace_get", "traces_list", "traces_wait", "trace_get", "logs_list",
 	"service_map_get", "debug_correlate",
 	"smtp_list", "smtp_get", "smtp_wait", "smtp_extract",
 	"http_list", "http_get", "ray_list", "sms_list",

@@ -98,7 +98,7 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 
 	calls := map[string]func(){
 		"MCP traces": func() {
-			if res, err := TracesForAgent(rec, TracesQuery{Project: "default"}); err != nil || len(res["data"].([]map[string]any)) != 1 {
+			if res, err := TracesForAgent(t.Context(), rec, TracesQuery{Project: "default"}); err != nil || len(res["data"].([]map[string]any)) != 1 {
 				t.Errorf("TracesForAgent: %v %v", res, err)
 			}
 		},

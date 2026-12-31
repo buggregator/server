@@ -40,7 +40,7 @@ func checkTraceCounts(t *testing.T, db *sql.DB, traceID string, spans, errs int,
 		t.Errorf("detail lists %d spans with the root, summary says %d", n, spans)
 	}
 
-	agentList, err := TracesForAgent(db, TracesQuery{})
+	agentList, err := TracesForAgent(t.Context(), db, TracesQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
