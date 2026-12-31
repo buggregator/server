@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/batch"
 	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/secrets"
@@ -107,7 +108,7 @@ func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
 func (m *Module) OnInit(db *sql.DB) error {
 	m.db = db
 	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
-	m.rec.queue = newQueue(2000, 64<<20, 200, 100*time.Millisecond, m.store)
+	m.rec.queue = batch.New(2000, 64<<20, 200, 100*time.Millisecond, m.store)
 	if err := m.restore(context.Background()); err != nil {
 		return fmt.Errorf("mcp-debug: %w", err)
 	}
@@ -125,7 +126,7 @@ func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
 func (m *Module) Close() {
 	m.taps.close()
 	if m.rec != nil {
-		m.rec.queue.close()
+		m.rec.queue.Close()
 	}
 }
 

@@ -42,7 +42,7 @@ func (m *Module) storeRows(items []write) {
 		return
 	}
 	if err := m.insert(context.Background(), items); err != nil {
-		m.rec.queue.lost(len(items))
+		m.rec.queue.Lost(len(items))
 		slog.Warn("mcp-debug: calls are not stored", "err", err)
 		return
 	}

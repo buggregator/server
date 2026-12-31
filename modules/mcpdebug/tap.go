@@ -275,7 +275,7 @@ func hasAnswer(raw []byte) bool {
 
 func (t *tap) save() {
 	row := t.row
-	t.m.rec.queue.put(write{server: t.link.serverNow(), start: &row}, len(row.Stderr), true)
+	t.m.rec.queue.Put(write{server: t.link.serverNow(), start: &row}, len(row.Stderr), true)
 }
 
 // gone: the tap was not heard for long. Its end was not seen, so how the
