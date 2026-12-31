@@ -23,13 +23,20 @@ return {
       end
     end
     local all = errors + warnings
-    if all == 0 then return { title = "ESLint: no problems", labels = { { text = "clean", color = "green" }, "linter" } } end
+    local numbers = { { "problems", all }, { "errors", errors }, { "warnings", warnings }, { "files", files } }
+    if all == 0 then
+      return { title = "ESLint: no problems", labels = { { text = "clean", color = "green" }, "linter" }, series = "ESLint", numbers = numbers }
+    end
     local kinds = {}
     for rule, n in pairs(rules) do kinds[#kinds + 1] = { n, rule } end
     table.sort(kinds, function(a, b) return a[1] > b[1] or a[1] == b[1] and a[2] < b[2] end)
+    local labels = {}
+    if errors > 0 then labels[1] = { text = errors .. " error", color = "red" } end
+    if warnings > 0 then labels[#labels + 1] = { text = warnings .. " warning", color = "yellow" } end
+    labels[#labels + 1] = "linter"
     return {
       title = "ESLint: " .. all .. (all == 1 and " problem in " or " problems in ") .. files .. (files == 1 and " file" or " files"),
-      labels = { { text = errors .. " error", color = "red" }, { text = warnings .. " warning", color = "yellow" }, "linter" },
+      labels = labels, series = "ESLint", numbers = numbers,
       blocks = {
         { type = "table", title = "By kind", columns = { "Count", "Rule" }, rows = kinds },
         { type = "table", title = "Problems: " .. #rows .. " of " .. all, columns = { "Place", "Level", "Message", "Rule" }, rows = rows },

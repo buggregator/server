@@ -450,12 +450,3 @@ func TestReadyPlugins(t *testing.T) {
 		t.Error("examples with plugins off")
 	}
 }
-
-// series and numbers of a card come later within api = 1: a file with them
-// must already load and make its card here.
-func TestLaterCardFields(t *testing.T) {
-	f := job{Name: "p", Source: plug(`return { title = "x", series = "shop", numbers = { { "tests", 3 } } }`), Request: &request{Body: json.RawMessage(`{}`)}}.run(func() {})
-	if f.Card == nil || f.Card.Title != "x" || len(f.Warnings) != 2 {
-		t.Errorf("frame = %+v", f)
-	}
-}

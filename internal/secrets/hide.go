@@ -66,8 +66,9 @@ const secretName = `[\w.-]*(?:token|passwords?|passwd|pwd|passphrase|secrets?|(?
 var (
 	pemKey = regexp.MustCompile(`(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic|digest)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
-	// name=, name: , "name": , \"name\": , 'name' =>
-	named = regexp.MustCompile(`(?i)(` + secretName + `)(\\*["']?[ \t]*(?:=>|[=:])[ \t]*)`)
+	// name=, name: , "name": , \"name\": , 'name' =>, name := , and PHP's
+	// [name] => and ["name"]=> string(7)
+	named = regexp.MustCompile(`(?i)(` + secretName + `)(\\*["']?\]?[ \t]*(?:=>|:=|[=:])[ \t]*(?:\s*string\(\d+\)[ \t]*)?)`)
 	// --name value
 	flag = regexp.MustCompile(`(?i)(?:^|[\s"'])--?` + secretName + `[ \t]+`)
 	// Beginnings of known keys that tokenShape lacks.
@@ -125,22 +126,16 @@ func hasAny(s string, words ...string) bool {
 // hideNamed hides what a name before it gives away.
 func hideNamed(s string) string {
 	s = pemKey.ReplaceAllString(s, "-----BEGIN ${1}-----"+Mark+"-----END ${1}-----")
-	s = hideAfter(named, s, func(m []string, rest string) int {
-		name, sep := strings.ToLower(m[1]), m[2]
-		if !Field(name) {
+	s = hideAfter(named, s, func(m []string, before, rest string) int {
+		if !Field(m[1]) {
 			return 0
 		}
-		// A header takes its whole line, or the quotes it stands in: the scheme
-		// before the key, every cookie.
-		if (strings.HasSuffix(name, "authorization") || strings.HasSuffix(name, "cookie")) && strings.TrimSpace(sep) == ":" && rest != "" && !strings.ContainsRune(`"'\[{`, rune(rest[0])) {
-			if end := strings.IndexAny(rest, "\"'\\\r\n"); end >= 0 {
-				return end
-			}
-			return len(rest)
+		if isHeader(m[1], m[2], rest) {
+			return headerLen(before, rest)
 		}
 		return valueLen(rest)
 	})
-	return hideAfter(flag, s, func(m []string, rest string) int {
+	return hideAfter(flag, s, func(m []string, _, rest string) int {
 		n := valueLen(rest)
 		if strings.HasPrefix(rest, "-") || proseWords[strings.ToLower(rest[:n])] || !Field(strings.Trim(m[0], " \t\r\n\"'-")) {
 			return 0
@@ -149,13 +144,59 @@ func hideNamed(s string) string {
 	})
 }
 
+// isHeader reports whether rest is the value of a header, which goes on after a
+// space or a quote: a scheme before the key, many cookies.
+func isHeader(name, sep, rest string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), "s")
+	if !strings.HasSuffix(name, "authorization") && !strings.HasSuffix(name, "cookie") || rest == "" {
+		return false
+	}
+	switch {
+	case rest[0] == '[' || rest[0] == '{':
+		return false
+	case openingQuote(rest) != "": // "Cookie": "a=b" is a string, Cookie: "a"; b=c is not
+		return !strings.ContainsAny(sep, `"'`)
+	}
+	return valueLen(rest) > 0 || strings.IndexByte(",;&<>", rest[0]) >= 0
+}
+
+// headerLen is the length of a header's value: to the end of the line, or to
+// the quote that closes the one right before the header's name. Its own quotes
+// do not end it. In doubt it is too long: a key must not stay.
+func headerLen(before, rest string) int {
+	line := strings.IndexAny(rest, "\r\n")
+	if line < 0 {
+		line = len(rest)
+	}
+	if before == "" || !isQuote(before[len(before)-1]) {
+		return line
+	}
+	slashes := len(before) - 1 - len(strings.TrimRight(before[:len(before)-1], `\`))
+	q := before[len(before)-1-slashes:]
+	for from := 0; from < line; {
+		end := closingQuote(rest[from:line], q)
+		if end < 0 {
+			break
+		}
+		end += from
+		// "… username="bob", …": a quote with more behind it is the header's.
+		if after := end + len(q); after == line || rest[after] == ' ' || rest[after] == '\t' {
+			return end
+		}
+		from = end + len(q)
+	}
+	return line
+}
+
+func isQuote(c byte) bool { return c == '"' || c == '\'' }
+
 // proseWords follow a flag in a sentence: «use --token or --password to log in».
 var proseWords = map[string]bool{"or": true, "and": true, "to": true, "is": true, "for": true, "in": true, "with": true, "must": true, "was": true, "flag": true, "option": true}
 
 // hideAfter puts Mark in place of what follows each match of re; length tells
 // how much of rest that is, 0 to leave it. Quotes around it stay, and a list or
 // an object in JSON becomes a string, so that JSON stays JSON.
-func hideAfter(re *regexp.Regexp, s string, length func(m []string, rest string) int) string {
+func hideAfter(re *regexp.Regexp, s string, length func(m []string, before, rest string) int) string {
 	var b strings.Builder
 	copied := 0
 	for _, at := range re.FindAllStringSubmatchIndex(s, -1) {
@@ -166,7 +207,7 @@ func hideAfter(re *regexp.Regexp, s string, length func(m []string, rest string)
 		for i := 0; i < len(at); i += 2 {
 			m = append(m, s[at[i]:at[i+1]])
 		}
-		n := length(m, s[at[1]:])
+		n := length(m, s[:at[0]], s[at[1]:])
 		if n == 0 {
 			continue
 		}
@@ -190,7 +231,7 @@ func openingQuote(s string) string {
 	for i < len(s) && i < 7 && s[i] == '\\' {
 		i++
 	}
-	if i < len(s) && (s[i] == '"' || s[i] == '\'') {
+	if i < len(s) && isQuote(s[i]) {
 		return s[:i+1]
 	}
 	return ""
@@ -243,15 +284,29 @@ func valueLen(s string) int {
 
 // stringLen is the length of the string at the start of s, in quotes of q.
 func stringLen(s, q string) int {
-	for i := len(q); i < len(s); i++ {
-		if strings.HasPrefix(s[i:], q) {
-			return i + len(q)
-		}
-		if s[i] == '\\' && len(q) == 1 {
-			i++
-		}
+	if end := closingQuote(s[len(q):], q); end >= 0 {
+		return len(q) + end + len(q)
 	}
 	return len(s)
+}
+
+// closingQuote is where the quote q closes what stands in s, -1 when it does
+// not. q has 0, 1, 3 or 7 backslashes, by how often the text was put into JSON;
+// with more of them before it the quote is a part of the string, or it closes
+// one that ends with a backslash.
+func closingQuote(s, q string) int {
+	slashes := 0
+	for i := range len(s) {
+		if s[i] == '\\' {
+			slashes++
+			continue
+		}
+		if own := len(q) - 1; s[i] == q[own] && slashes >= own && (slashes-own)%(2*len(q)) == 0 {
+			return i - own
+		}
+		slashes = 0
+	}
+	return -1
 }
 
 func replace(re *regexp.Regexp, s string, f func(groups []string) string) string {
@@ -314,7 +369,8 @@ type level struct {
 	path   string // where the level stands
 	secret bool   // it is the value of a secret field
 	schema bool   // a secret field's schema, not its value
-	below  int    // how deep under the secret field
+	under  bool   // it stands under a secret field, be it in its schema
+	below  int    // how deep under the outermost secret field
 }
 
 const (
@@ -366,9 +422,9 @@ func hideJSON(raw []byte) (out []byte, hidden []string, ok bool) {
 			top.isName = false
 			continue
 		}
-		path, secret, below := "", false, 0
+		path, secret, under, below := "", false, false, 0
 		if top != nil {
-			path, secret, below = top.path, top.secret, top.below+1
+			path, secret, under, below = top.path, top.secret, top.under, top.below+1
 			if top.array {
 				if len(stack) <= maxPath {
 					path += "[" + strconv.Itoa(top.index) + "]"
@@ -379,7 +435,10 @@ func hideJSON(raw []byte) (out []byte, hidden []string, ok bool) {
 					path = strings.TrimPrefix(path+"."+top.name, ".")
 				}
 				if !secret && Field(top.name) {
-					secret, below = true, 0
+					secret = true
+					if !under {
+						under, below = true, 0
+					}
 				} else if top.schema && schemaWords[top.name] {
 					secret = false
 				}
@@ -401,7 +460,7 @@ func hideJSON(raw []byte) (out []byte, hidden []string, ok bool) {
 		case json.Delim:
 			// {"password": {"type": "string"}} says what the field is.
 			schema := secret && v == '{' && below < schemaDepth && isSchema(raw[start:])
-			stack = append(stack, level{array: v == '[', isName: v == '{', path: path, secret: secret, schema: schema, below: below})
+			stack = append(stack, level{array: v == '[', isName: v == '{', path: path, secret: secret, schema: schema, under: under, below: below})
 		case json.Number:
 			if secret {
 				hide()

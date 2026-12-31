@@ -136,6 +136,7 @@ func TestJSON_Deep(t *testing.T) {
 	start := time.Now()
 	Text("token: [" + strings.Repeat(`\\`, 1<<17))
 	Text(strings.Repeat("token: [", 1<<14))
+	JSON([]byte(strings.Repeat(`{"password":{"type":"string","description":`, 4000) + `"x"` + strings.Repeat("}}", 4000)))
 	out, _ := JSON([]byte(in))
 	if want := strings.Replace(in, `"x"`, `"***"`, 1); string(out) != want {
 		t.Error("the value at the bottom stays")
@@ -201,5 +202,56 @@ func TestJSON_TypedValueIsNoSchema(t *testing.T) {
 	in = `{"password":{"type":"string","default":"hunter2"}}`
 	if out, _ := JSON([]byte(in)); strings.Contains(string(out), "hunter2") {
 		t.Errorf("survived: %s", out)
+	}
+}
+
+// A header goes on after a quote of its own, wherever it starts.
+func TestText_QuotesInsideHeader(t *testing.T) {
+	const key = "6629fae49393"
+	for _, in := range []string{
+		`Authorization: Digest username="bob", realm="x", response="6629fae49393"`,
+		`Authorization: OAuth oauth_consumer_key="ck1", oauth_signature="6629fae49393"`,
+		"Host: x\nCookie: theme=\"dark\"; sid=6629fae49393\nAccept: */*",
+		`curl -H 'Cookie: theme="dark"; sid=6629fae49393' https://x/`,
+		`curl -H 'Authorization: Digest username="bob", response="6629fae49393"' https://x/`,
+		`> Cookie: a="b"; sid=6629fae49393`,
+		`< Set-Cookie: "a"; sid=6629fae49393`,
+		`sent "Authorization: Digest username="bob", response="6629fae49393""`,
+		`{\"h\":\"Cookie: a=\\\"b\\\"; sid=6629fae49393\"}`,
+		`curl -H Authorization:\ Bearer\ 6629fae49393`,
+		`AUTHORIZATION=ApiKey 6629fae49393`,
+		`"Authorization": ApiKey 6629fae49393`,
+		`Cookies: a=1; sid=6629fae49393`,
+	} {
+		if got := Text(in); strings.Contains(got, key) {
+			t.Errorf("survived: %s", got)
+		}
+		doc := []byte(quote(in))
+		if out, _ := JSON(doc); strings.Contains(string(out), key) || !json.Valid(out) {
+			t.Errorf("survived in JSON: %s", out)
+		}
+	}
+	for in, want := range map[string]string{
+		"Host: x\nCookie: a=\"b\"; c=d\nAccept: */*":  "Host: x\nCookie: ***\nAccept: */*",
+		`curl -H 'Cookie: a="b"; c=d' https://x/`:     `curl -H 'Cookie: ***' https://x/`,
+		`{"Authorization":"Bearer x y","page":2} cut`: `{"Authorization":"***","page":2} cut`,
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestText_OtherSpellings(t *testing.T) {
+	for in, want := range map[string]string{
+		`x {\"password\":\"hun\\\"ter2\",\"b\":1}`:  `x {\"password\":\"***\",\"b\":1}`,
+		`password := "hunter2"`:                     `password := "***"`,
+		`[password] => hunter2`:                     `[password] => ***`,
+		"[\"password\"]=>\n  string(7) \"hunter2\"": "[\"password\"]=>\n  string(7) \"***\"",
+		`password="ends with \\" and more`:          `password="***" and more`,
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
