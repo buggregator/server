@@ -1,8 +1,11 @@
 package luaplugins
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/buggregator/server/v2/examples/plugins"
@@ -42,8 +45,7 @@ func readExample(name string) (example, error) {
 	if err != nil {
 		return example{}, refuse(http.StatusNotFound, "no ready plugin %q", name)
 	}
-	// Git may check the files out with Windows line ends.
-	e := example{Name: name, Source: strings.ReplaceAll(string(b), "\r\n", "\n")}
+	e := example{Name: name, Source: unixLines(string(b))}
 	var about []string
 	for line := range strings.Lines(e.Source) {
 		text, ok := strings.CutPrefix(line, "--")
@@ -55,4 +57,30 @@ func readExample(name string) (example, error) {
 	e.About = strings.Join(about, "\n")
 	e.Title, _, _ = strings.Cut(e.About, "\n")
 	return e, nil
+}
+
+// unixLines: git may check the files out with Windows line ends.
+func unixLines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
+// outdated tells that a plugin has an earlier text of the ready plugin of its
+// name, unchanged. One the person edited is theirs and never is.
+func outdated(name, source string) bool {
+	now, err := readExample(name)
+	source = unixLines(source)
+	return err == nil && source != now.Source && slices.Contains(shipped(name), textHash(source))
+}
+
+func textHash(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
+}
+
+// shipped lists the hashes of all texts a ready plugin has had.
+func shipped(name string) (hashes []string) {
+	for line := range strings.Lines(plugins.Shipped) {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == name {
+			hashes = append(hashes, f[0])
+		}
+	}
+	return hashes
 }

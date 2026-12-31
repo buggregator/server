@@ -82,6 +82,7 @@ return {
     return {
       title = "Coverage " .. name .. ": " .. show(total),
       labels = { { text = show(total), color = total >= 80 and "green" or total >= 50 and "yellow" or "red" }, "coverage" },
+      series = cut(name, 80) .. ": Coverage", numbers = { { "percent", total } },
       blocks = { {
         type = "table", title = "Least covered first: " .. #rows .. " of " .. count .. (count == 1 and " file" or " files"),
         columns = { "File", "Lines", "Not run" }, rows = rows,
