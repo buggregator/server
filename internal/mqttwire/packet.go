@@ -49,8 +49,8 @@ type Packet struct {
 	Type Type
 	Size int64 // on the wire, all of it
 
-	// Head is the first 512 bytes with every secret overwritten by «*», and
-	// Hidden names what was overwritten.
+	// Head is the first 512 bytes with every secret overwritten by «*», in a
+	// faulty 5.0 packet all from the fault on. Hidden names what was overwritten.
 	Head   []byte
 	Hidden []string
 
@@ -128,8 +128,9 @@ func (r *Reader) read(p *Packet, first byte, header int, partly bool) {
 	c := &cursor{b: r.raw, at: header}
 	r.fields(p, c, first)
 	if c.err == nil && c.at < len(c.b) {
-		c.err = errLeft
+		c.fail(errLeft)
 	}
+	unread := c.err != nil && r.link.version.Load() == 5
 	switch {
 	case partly && r.err != nil:
 		c.err = ErrCut
@@ -147,6 +148,11 @@ func (r *Reader) read(p *Packet, first byte, header int, partly bool) {
 			s.to = len(r.raw)
 		}
 		p.hide(s.from, s.to, s.name)
+	}
+	r.secret = len(p.Hidden) > 0 || p.Connect != nil && p.Connect.HasPassword
+	if unread {
+		// A user property with a secret may stand in what was not read.
+		p.hide(c.fault, len(r.raw), "unreadable rest")
 	}
 	if p.Err == nil {
 		return
@@ -345,6 +351,7 @@ type cursor struct {
 	b       []byte
 	at      int
 	err     error
+	fault   int  // where err was found
 	more    bool // a list was longer than what is kept
 	public  int  // up to here nothing can be a secret
 	secrets []span
@@ -360,7 +367,7 @@ type span struct {
 
 func (c *cursor) fail(err error) {
 	if c.err == nil {
-		c.err = err
+		c.err, c.fault = err, c.at
 	}
 }
 
@@ -372,7 +379,7 @@ func (c *cursor) room(n int) bool {
 
 func (c *cursor) take(n int) []byte {
 	if c.err == nil && len(c.b)-c.at < n {
-		c.err = errShort
+		c.fail(errShort)
 	}
 	if c.err != nil {
 		return nil
@@ -502,7 +509,7 @@ func (c *cursor) props() Props {
 		default:
 			c.fail(errProp)
 		}
-		if p.ID == TopicAlias && !c.aliased {
+		if p.ID == TopicAlias && !c.aliased && c.err == nil {
 			c.alias, c.aliased = uint16(p.Num), true
 		}
 		if c.err == nil && c.room(len(out)) {
