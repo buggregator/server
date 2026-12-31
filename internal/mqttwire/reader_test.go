@@ -641,10 +641,60 @@ func TestAliasOfAFaultyPacket(t *testing.T) {
 	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect5,
 		say("a", 0x23, 0, 1), say("k", 0x23, 0, 2), say("b", 0x23, 0, 1, 0x7f), say("", 0x23, 0, 1), say("", 0x23, 0, 2),
 		// Here the fault stands before the number.
-		say("b", 0x7f, 0x23, 0, 2), say("", 0x23, 0, 2))))
-	for i, want := range map[int]string{4: "", 5: "k", 7: ""} {
+		say("b", 0x7f, 0x23, 0, 2), say("", 0x23, 0, 2),
+		// And here in the number itself.
+		say("d", 0x23, 0, 4), packet(0x30, str("b"), []byte{2, 0x23, 0}), say("", 0x23, 0, 4))))
+	for i, want := range map[int]string{4: "", 5: "k", 7: "", 10: ""} {
 		if p := packets[i]; p.Topic != want || (p.Err == errAlias) != (want == "") {
 			t.Errorf("%d: topic %q, %v; want %q", i, p.Topic, p.Err, want)
+		}
+	}
+}
+
+// A user property behind the fault was not read, so its name is not known.
+func TestSecretBehindAFault(t *testing.T) {
+	sized := func(parts ...[]byte) []byte { b := bytes.Join(parts, nil); return append([]byte{byte(len(b))}, b...) }
+	key := slices.Concat([]byte{0x26}, str("api_key"), str(secret))
+	short := slices.Concat([]byte{0x03, 0, 4}, []byte("тест")) // its length counted in characters
+	noID := packet(0x32, str("a"), []byte{0, 0, 0}, []byte("x"))
+	for name, in := range map[string][]byte{
+		"unknown property":        packet(0x30, str("a"), sized([]byte{0x7f}, key), []byte("x")),
+		"short content type":      packet(0x30, str("a"), sized(short, key), []byte("x")),
+		"PUBLISH, no number":      packet(0x32, str("a"), []byte{0, 0}, sized(key), []byte("x")),
+		"SUBSCRIBE, no number":    packet(0x82, []byte{0, 0}, sized(key), str("a"), []byte{0}),
+		"PUBACK, no number":       packet(0x40, []byte{0, 0, 0}, sized(key)),
+		"DISCONNECT, unknown one": packet(0xe0, []byte{0}, sized([]byte{0x7f}, key)),
+	} {
+		packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect5, in, noID, noID, []byte{0xc0, 0})))
+		if p := packets[1]; p.Err == nil || !slices.Equal(p.Hidden, []string{"unreadable rest"}) {
+			t.Errorf("%s: %v, hidden %v", name, p.Err, p.Hidden)
+		}
+		leaks(t, packets, secret)
+		// Faults without a secret in sight do not end the reading.
+		if len(packets) != 5 || packets[3].Err != errNoID || packets[4].Type != Pingreq {
+			t.Errorf("%s: %d packets", name, len(packets))
+		}
+	}
+}
+
+// What comes after a sign-in whose password was longer than its length.
+func TestRestOfAPassword(t *testing.T) {
+	const long = "магазинная1я23456789" // its rest is a PUBLISH of 821 205 bytes
+	hello := func(length int, password string) []byte {
+		return packet(0x10, str("MQTT"), []byte{4, 0xc2, 0, 60}, str("c"), str("shop"), []byte{0, byte(length)}, []byte(password)[:length])
+	}
+	n := utf8.RuneCountInString(long)
+	traffic := bytes.Repeat(packet(0x30, str("shop/orders"), []byte("order 1 paid")), 40_000)
+	for name, in := range map[string][]byte{
+		"filled up by traffic": slices.Concat(hello(n, long), []byte(long)[n:], traffic),
+		"no length at all":     slices.Concat(hello(0, ""), []byte("0815-geheim-0815-geheim")),
+	} {
+		packets, passed := readAll(t, &Link{}, Up, bytes.NewReader(in))
+		if !bytes.Equal(passed, in) {
+			t.Fatalf("%s: other bytes went on", name)
+		}
+		if p := packets[1]; p.Type != Unreadable || p.Head != nil {
+			t.Errorf("%s: then %s, head %.30q, topic %.30q", name, p.Type, p.Head, p.Topic)
 		}
 	}
 }
