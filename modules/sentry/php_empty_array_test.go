@@ -21,6 +21,9 @@ func TestEnvelope_PHPEmptyArrays(t *testing.T) {
 		{"log, attributes", "log", `{"items":[{"timestamp":1,"trace_id":"t1","level":"info","body":"x","attributes":[]}]}`, "sentry_logs"},
 		{"metric, attributes", "trace_metric", `{"items":[{"timestamp":1,"trace_id":"t1","name":"m","type":"counter","value":1,"attributes":[]}]}`, "sentry_metrics"},
 		{"check-in, contexts", "check_in", `{"check_in_id":"c1","monitor_slug":"job","status":"ok","contexts":[]}`, "cron_checkins"},
+		{"check-in, monitor config", "check_in", `{"check_in_id":"c1","monitor_slug":"job","status":"ok","monitor_config":[]}`, "cron_checkins"},
+		{"check-in, schedule", "check_in", `{"check_in_id":"c1","monitor_slug":"job","status":"ok","monitor_config":{"schedule":[]}}`, "cron_checkins"},
+		{"feedback, user", "feedback", `{"contexts":{"feedback":{"message":"x"}},"user":[]}`, "sentry_feedback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupTestDB(t)
@@ -49,5 +52,34 @@ func TestEnvelopeHeader_PHPEmptyTrace(t *testing.T) {
 	h, _, err := parseEnvelopeItems([]byte(`{"event_id":"e1","trace":[]}` + "\n"))
 	if err != nil || h.EventID != "e1" {
 		t.Errorf("event_id %q, %v", h.EventID, err)
+	}
+}
+
+// An empty schedule stores the rest of the config and keeps the monitor's schedule.
+func TestCheckIn_PHPEmptySchedule(t *testing.T) {
+	db := setupTestDB(t)
+	h := &handler{db: db}
+	for _, cfg := range []string{
+		`{"schedule":{"type":"interval","value":2,"unit":"hour"},"checkin_margin":3}`,
+		`{"schedule":[],"checkin_margin":5}`,
+		`[]`,
+	} {
+		item := EnvelopeItem{Payload: json.RawMessage(`{"monitor_slug":"job","status":"ok","monitor_config":` + cfg + `}`)}
+		if !h.handleCheckInItem(item, EnvelopeHeader{}, "p") {
+			t.Fatalf("%s: check-in dropped", cfg)
+		}
+	}
+	m := mustMonitor(t, db, "p", "job")
+	if m.Schedule != (cronSchedule{Type: "interval", Value: "2", Unit: "hour"}) || m.CheckinMargin != 5 {
+		t.Errorf("monitor = %+v", m)
+	}
+}
+
+// A profile without its transaction is still a profile.
+func TestProfile_PHPEmptyTransaction(t *testing.T) {
+	ev := profileEvent([]byte(`{"transaction":[],"profile":{"frames":[{"function":"a"}],"stacks":[[0]],
+		"samples":[{"stack_id":0,"elapsed_since_start_ns":0},{"stack_id":0,"elapsed_since_start_ns":1000}]}}`), "p")
+	if ev == nil || ev.Type != "profiler" {
+		t.Errorf("got %+v, want a profiler event", ev)
 	}
 }

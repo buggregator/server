@@ -76,10 +76,7 @@ func readDump(payload json.RawMessage) dump {
 		Payloads []struct {
 			Type    string          `json:"type"`
 			Content json.RawMessage `json:"content"`
-			Origin  struct {
-				File string `json:"file"`
-				Line int    `json:"line_number"`
-			} `json:"origin"`
+			Origin  json.RawMessage `json:"origin"`
 		} `json:"payloads"`
 	}
 	d := dump{payloads: []map[string]string{}}
@@ -87,8 +84,13 @@ func readDump(payload json.RawMessage) dump {
 		return d
 	}
 	for _, p := range data.Payloads {
-		if d.origin == "" && p.Origin.File != "" {
-			d.origin = fmt.Sprintf("%s:%d", p.Origin.File, p.Origin.Line)
+		// Read apart: an odd origin (PHP's []) must not lose the payloads.
+		var origin struct {
+			File string `json:"file"`
+			Line int    `json:"line_number"`
+		}
+		if d.origin == "" && json.Unmarshal(p.Origin, &origin) == nil && origin.File != "" {
+			d.origin = fmt.Sprintf("%s:%d", origin.File, origin.Line)
 		}
 		content := event.Object(p.Content)
 		if s := event.ScalarString(content["label"]); s != "" {

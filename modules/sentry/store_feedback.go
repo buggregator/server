@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/phpjson"
 	"time"
 )
 
@@ -50,6 +51,18 @@ func parseUserReport(payload json.RawMessage) (*Feedback, error) {
 	}, nil
 }
 
+type feedbackUser struct {
+	Email    string `json:"email"`
+	Username string `json:"username"`
+	Name     string `json:"name"`
+}
+
+// UnmarshalJSON takes [] (an empty PHP array) as no user.
+func (u *feedbackUser) UnmarshalJSON(data []byte) error {
+	type plain feedbackUser
+	return phpjson.Unmarshal(data, (*plain)(u))
+}
+
 // parseFeedbackItem reads the "feedback" item: an event whose
 // contexts.feedback carries message, contact_email, name, url and
 // associated_event_id. envelopeEventID fills a missing event_id.
@@ -65,11 +78,7 @@ func parseFeedbackItem(payload json.RawMessage, envelopeEventID string) (*Feedba
 				AssociatedEventID string `json:"associated_event_id"`
 			} `json:"feedback"`
 		} `json:"contexts"`
-		User struct {
-			Email    string `json:"email"`
-			Username string `json:"username"`
-			Name     string `json:"name"`
-		} `json:"user"`
+		User feedbackUser `json:"user"`
 	}
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return nil, err

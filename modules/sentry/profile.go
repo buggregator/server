@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/phpjson"
 	"github.com/buggregator/server/v2/modules/profiler"
 )
 
@@ -16,18 +17,13 @@ import (
 // sentry-php sends it with Excimer, in the envelope of its transaction.
 // Stacks list frame indexes leaf first.
 type sentryProfile struct {
-	EventID     string `json:"event_id"`
-	Platform    string `json:"platform"`
-	Release     string `json:"release"`
-	Environment string `json:"environment"`
-	Timestamp   string `json:"timestamp"`
-	Transaction struct {
-		ID             string     `json:"id"`
-		Name           string     `json:"name"`
-		TraceID        string     `json:"trace_id"`
-		ActiveThreadID flexString `json:"active_thread_id"`
-	} `json:"transaction"`
-	Profile struct {
+	EventID     string             `json:"event_id"`
+	Platform    string             `json:"platform"`
+	Release     string             `json:"release"`
+	Environment string             `json:"environment"`
+	Timestamp   string             `json:"timestamp"`
+	Transaction profileTransaction `json:"transaction"`
+	Profile     struct {
 		Frames []struct {
 			Function string `json:"function"`
 			Filename string `json:"filename"`
@@ -41,6 +37,19 @@ type sentryProfile struct {
 			Elapsed  flexString `json:"elapsed_since_start_ns"`
 		} `json:"samples"`
 	} `json:"profile"`
+}
+
+type profileTransaction struct {
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	TraceID        string     `json:"trace_id"`
+	ActiveThreadID flexString `json:"active_thread_id"`
+}
+
+// UnmarshalJSON takes [] (an empty PHP array) as no transaction.
+func (t *profileTransaction) UnmarshalJSON(data []byte) error {
+	type plain profileTransaction
+	return phpjson.Unmarshal(data, (*plain)(t))
 }
 
 // flexString takes a JSON string or number as its text: SDKs send

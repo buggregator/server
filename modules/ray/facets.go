@@ -10,9 +10,7 @@ import (
 func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	var data struct {
 		Payloads []struct {
-			Origin struct {
-				Hostname string `json:"hostname"`
-			} `json:"origin"`
+			Origin json.RawMessage `json:"origin"`
 		} `json:"payloads"`
 	}
 	if json.Unmarshal(payload, &data) != nil {
@@ -20,7 +18,7 @@ func (p *previewMapper) Facets(payload json.RawMessage) []event.Facet {
 	}
 	var s event.FacetSet
 	for _, pl := range data.Payloads {
-		s.Add(event.FacetHost, pl.Origin.Hostname)
+		s.Add(event.FacetHost, event.ScalarString(event.Object(pl.Origin)["hostname"]))
 	}
 	return s.List()
 }
