@@ -35,6 +35,10 @@ func (m *Module) store(frames []frame) {
 		defer tx.Rollback()
 		m.rec.tx = tx
 		for _, f := range frames {
+			if f.clear != nil {
+				m.rec.clear(f.clear.project)
+				continue
+			}
 			m.take(f)
 		}
 		m.rec.forget(frames[len(frames)-1].at)
@@ -43,6 +47,14 @@ func (m *Module) store(frames []frame) {
 		}
 		return tx.Commit()
 	}()
+	for _, f := range frames {
+		if f.clear != nil {
+			f.clear.err = err
+		}
+	}
+	if err == nil {
+		m.live.stored(m.rec)
+	}
 	m.rec.saved(err == nil)
 	if err != nil {
 		m.queue.Lost(len(frames))
@@ -76,7 +88,7 @@ func (r *recorder) saved(ok bool) {
 		clear(c.dirtyLinks)
 		clear(c.dirtyTopics)
 	} else {
-		c.goneClients, c.goneTopics = r.goneClients, r.goneTopics
+		c.goneClients, c.goneTopics, c.cleared = r.goneClients, r.goneTopics, r.cleared
 	}
 	r.changes = c
 }
@@ -136,6 +148,9 @@ func (s *statements) close() {
 func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 	s := &statements{ctx: ctx, tx: tx, list: map[string]*sql.Stmt{}}
 	defer s.close()
+	for _, project := range r.cleared {
+		r.wipe(s, project)
+	}
 	// Left from a batch that failed: their names may be taken again by now.
 	r.deleteGone(s)
 	for c := range r.dirtyClients {
@@ -197,10 +212,34 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 			s.exec(`DELETE FROM mqtt_subs WHERE link_id = ? AND filter = ?`, b.link.id, b.filter)
 			continue
 		}
-		s.exec(`INSERT OR REPLACE INTO mqtt_subs (link_id, filter, qos, granted, at) VALUES (?, ?, ?, ?, ?)`, b.link.id, b.filter, b.qos, orNil(b.granted), millis(b.at))
+		s.sub(b)
 	}
 	r.trim(s)
 	return s.err
+}
+
+func (s *statements) sub(b sub) {
+	s.exec(`INSERT OR REPLACE INTO mqtt_subs (link_id, filter, qos, granted, at) VALUES (?, ?, ?, ?, ?)`, b.link.id, b.filter, b.qos, orNil(b.granted), millis(b.at))
+}
+
+// wipe deletes the rows of a project. Those of open connections are written
+// again: clear has marked them, but for the subscriptions.
+func (r *recorder) wipe(s *statements, project string) {
+	const clients, topics = `(SELECT id FROM mqtt_clients WHERE ? IN ('', project))`, `(SELECT id FROM mqtt_topics WHERE ? IN ('', project))`
+	s.exec(`DELETE FROM mqtt_messages WHERE topic_id IN `+topics, project)
+	s.exec(`DELETE FROM mqtt_topics WHERE ? IN ('', project)`, project)
+	s.exec(`DELETE FROM mqtt_packets WHERE client_id IN `+clients, project)
+	s.exec(`DELETE FROM mqtt_subs WHERE link_id IN (SELECT id FROM mqtt_links WHERE client_id IN `+clients+`)`, project)
+	s.exec(`DELETE FROM mqtt_links WHERE client_id IN `+clients, project)
+	s.exec(`DELETE FROM mqtt_clients WHERE ? IN ('', project)`, project)
+	if project != "" && project != r.project {
+		return
+	}
+	for l := range r.online {
+		for _, b := range l.filters {
+			s.sub(b)
+		}
+	}
 }
 
 // trim deletes what is over the caps, in the transaction that adds: the tables

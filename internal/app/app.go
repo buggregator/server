@@ -242,6 +242,13 @@ func (a *App) Run() bool {
 		})))
 	}
 
+	if !a.cfg.Modules.IsEnabled("mqtt") {
+		mux.Handle("GET /api/mqtt/status", authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"enabled": false})
+		})))
+	}
+
 	// Register attachment API endpoints.
 	httpserver.RegisterAttachmentAPI(mux, a.db, a.attachments, authMiddleware)
 
