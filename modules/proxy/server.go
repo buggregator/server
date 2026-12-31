@@ -310,6 +310,10 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	var cut *Cut
 	if writeErr != nil {
 		cut = cutOf(writeErr, upstream, upload) // before abort: it fails the upload too
+		if cut == nil && resp.ContentLength == 0 {
+			// An empty body is read before the headers are written: they are what failed.
+			cut = &Cut{By: CutByClient, Error: writeErr.Error()}
+		}
 		slog.Debug("proxy: the response did not reach the client whole", "err", writeErr)
 		if c, ok := w.(*clientConn); ok {
 			// Before the exchange is stored: the client must not wait for it.
@@ -377,10 +381,12 @@ func (e *errReader) Read(p []byte) (int, error) {
 	n, err := e.r.Read(p)
 	switch {
 	case err == io.EOF:
-		// n > 0: these bytes are not written to the client yet.
-		if n == 0 {
-			e.whole.Store(true)
+		// n > 0: these bytes are not written to the client yet; the end is
+		// told by the next read, after they are.
+		if n > 0 {
+			return n, nil
 		}
+		e.whole.Store(true)
 	case err != nil:
 		e.err.Store(&err)
 	}

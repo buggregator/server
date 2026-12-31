@@ -285,6 +285,87 @@ func TestProxy_WhoCutTheAnswer(t *testing.T) {
 	}
 }
 
+// cutBy sends GET path through a new proxy, lets leave decide
+// when the app is gone, and returns who cut the stored answer ("" = nobody).
+func cutBy(t *testing.T, url string, leave func(net.Conn)) string {
+	t.Helper()
+	spy := &spyStorer{}
+	s := newProxyServer("127.0.0.1:0", spy)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	conn, err := net.Dial("tcp", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", url)
+	leave(conn)
+	conn.Close()
+	for i := 0; i < 800; i++ {
+		time.Sleep(10 * time.Millisecond)
+		spy.mu.Lock()
+		var p []byte
+		if len(spy.got) > 0 {
+			p = spy.got[0].Payload
+		}
+		spy.mu.Unlock()
+		if p != nil {
+			if c := storedCut(t, p); c != nil {
+				return c.By
+			}
+			return ""
+		}
+	}
+	t.Fatal("not stored")
+	return ""
+}
+
+// The app gives up (its timeout) before the API answers with an empty body.
+func TestProxy_AppGoneBeforeEmptyAnswer(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		if r.URL.Path == "/204" {
+			w.WriteHeader(204)
+		}
+	}))
+	defer up.Close()
+	for _, path := range []string{"/200", "/204"} {
+		got := cutBy(t, up.URL+path, func(net.Conn) { time.Sleep(50 * time.Millisecond) })
+		if got != CutByClient {
+			t.Errorf("%s: cut by %q, want %q", path, got, CutByClient)
+		}
+	}
+}
+
+// The API sends the last event and the end of the stream together; the app
+// closes as soon as it has the event.
+func TestProxy_LastEventWithTheEnd(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "started\n")
+		w.(http.Flusher).Flush()
+	}))
+	defer up.Close()
+	cut := 0
+	for i := 0; i < 100; i++ {
+		if cutBy(t, up.URL+"/", func(c net.Conn) {
+			br := bufio.NewReader(c)
+			for {
+				if l, err := br.ReadString('\n'); err != nil || l == "started\n" {
+					return
+				}
+			}
+		}) != "" {
+			cut++
+		}
+	}
+	if cut > 0 {
+		t.Errorf("%d of 100 whole answers stored as cut", cut)
+	}
+}
+
 // On plain HTTP the proxy ends the connection after each answer and says so:
 // else a keep-alive client sends its next request into a closed connection.
 func TestProxy_PlainHTTPSaysClose(t *testing.T) {
