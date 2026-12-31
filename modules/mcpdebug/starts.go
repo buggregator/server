@@ -99,7 +99,7 @@ func scanStart(row interface{ Scan(...any) error }) (*startRow, error) {
 
 func saveStart(ctx context.Context, tx *sql.Tx, s *startRow) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_starts (`+startColumns+`) VALUES (?`+strings.Repeat(", ?", strings.Count(startColumns, ","))+`)
-		ON CONFLICT (id) DO UPDATE SET client = excluded.client, last_at = excluded.last_at, first_answer_ms = excluded.first_answer_ms,
+		ON CONFLICT (id) DO UPDATE SET client = excluded.client, started_at = excluded.started_at, last_at = excluded.last_at, first_answer_ms = excluded.first_answer_ms,
 			last_method = excluded.last_method, ended_at = excluded.ended_at, exit_code = excluded.exit_code, signal = excluded.signal, error = excluded.error,
 			dropped = excluded.dropped, stray = excluded.stray, stray_count = excluded.stray_count, stderr_size = excluded.stderr_size, stderr = excluded.stderr`,
 		s.ID, s.ServerID, s.Project, s.Client, s.Command, s.Content, millis(s.Started), millis(s.Last), s.FirstAnswerMs, s.LastMethod, millis(s.Ended), s.ExitCode,

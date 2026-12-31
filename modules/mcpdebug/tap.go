@@ -46,10 +46,15 @@ type tap struct {
 	seq    int // the last one seen
 	at     time.Time
 	silent *time.Timer
+
+	heard  bool          // offset is known
+	offset time.Duration // of our clock from that of the tap: the smallest seen, the rest was the way
+	add    time.Duration // to the times of the tap
 }
 
 // takeFrames answers POST /mcp/_tap: a line per frame, the first is the start.
 func (m *Module) takeFrames(w http.ResponseWriter, r *http.Request) {
+	arrived := time.Now() // before the body: a long one is on its way for a while
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpwire.MaxBatch))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -75,7 +80,7 @@ func (m *Module) takeFrames(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	safely(func() { t.take(&head, rest) })
+	safely(func() { t.take(&head, rest, arrived) })
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
 }
@@ -119,7 +124,7 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 		t.row = *old
 		t.row.Ended, t.row.ExitCode, t.row.Signal = time.Time{}, nil, ""
 	case errors.Is(err, sql.ErrNoRows):
-		t.row = startRow{ID: head.Start, Started: head.At.Add(skew(head)), Stray: []string{}}
+		t.row = startRow{ID: head.Start, Started: head.At, Stray: []string{}}
 	default:
 		return nil, err
 	}
@@ -172,22 +177,30 @@ func (m *Module) findTapServer(ctx context.Context, row *serverRow) error {
 	}
 }
 
-// skew is what to add to the times of a tap whose clock differs from ours.
-func skew(head *mcpwire.Frame) time.Duration {
-	if head.Now == nil {
-		return 0
+// setClock learns from a batch how the clock of the tap differs from ours. What
+// is open moves along, so that a call keeps its length.
+func (t *tap) setClock(head *mcpwire.Frame, arrived time.Time) {
+	if head.Now != nil {
+		if d := arrived.Sub(*head.Now); !t.heard || d < t.offset {
+			t.heard, t.offset = true, d
+		}
 	}
-	if d := time.Since(*head.Now); d > clockSkew || d < -clockSkew {
-		return d
+	add := t.offset
+	if add.Abs() <= clockSkew {
+		add = 0
 	}
-	return 0
+	if add != t.add {
+		t.link.shift(add - t.add)
+		t.add = add
+	}
+	t.row.Started = head.At.Add(add)
 }
 
 // take records the frames of a batch. One sent again is ignored.
-func (t *tap) take(head *mcpwire.Frame, rest []byte) {
+func (t *tap) take(head *mcpwire.Frame, rest []byte, arrived time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	add := skew(head)
+	t.setClock(head, arrived)
 	t.silent.Reset(silentFor)
 	t.row.Last = time.Now()
 	t.row.Dropped = head.Dropped
@@ -202,7 +215,7 @@ func (t *tap) take(head *mcpwire.Frame, rest []byte) {
 			continue
 		}
 		t.seq = f.Seq
-		t.at = f.At.Add(add)
+		t.at = f.At.Add(t.add)
 		t.frame(&f)
 	}
 	t.save()

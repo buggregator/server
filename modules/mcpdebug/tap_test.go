@@ -214,6 +214,43 @@ func TestTap_Silent(t *testing.T) {
 	check(t, s.starts("files")[0], nil, "ended_at")
 }
 
+// A batch long on its way is no clock that differs: a call keeps its length and
+// its time.
+func TestTap_SlowBatch(t *testing.T) {
+	s := newStand(t, Config{})
+	f := s.tap("files")
+	late, now := time.Now().Add(-3*time.Second), time.Now()
+	f.head.Now = &late
+	f.send(f.msg(1000, "in", read))
+	f.head.Now = &now
+	f.send(f.msg(1100, "out", readA))
+	c := s.call()
+	check(t, c, 100, "call", "duration_ms")
+	check(t, c, stamp(f.began.Add(time.Second)), "call", "started_at")
+	check(t, s.starts("files")[0], stamp(f.began), "started_at")
+
+	f.send(f.msg(2000, "in", strings.Replace(read, `"id":1`, `"id":2`, 1)))
+	f.head.Now = &late
+	f.send(f.msg(2100, "out", strings.Replace(readA, `"id":1`, `"id":2`, 1)))
+	check(t, s.call(), 100, "call", "duration_ms")
+}
+
+// With -trace each call has an id of its own. That makes no run.
+func TestTap_TraceIsNoRun(t *testing.T) {
+	s := newStand(t, Config{})
+	f := s.tap("files")
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf(`"id":%d`, i)
+		in := f.msg(i*100, "in", strings.NewReplacer(`"id":1`, id, `"progressToken":1`, fmt.Sprintf(`"traceparent":"00-%032d-%016d-01"`, i, i)).Replace(read))
+		in.Traced = true
+		f.send(in, f.msg(i*100+50, "out", strings.Replace(readA, `"id":1`, id, 1)))
+	}
+	s.call()
+	if n := len(s.list("runs")); n != 1 {
+		t.Errorf("%d runs, want 1", n)
+	}
+}
+
 // Hiding makes an answer shorter than it was. That is not one cut on its way:
 // what it says about the call still counts.
 func TestTap_HiddenIsNotCut(t *testing.T) {

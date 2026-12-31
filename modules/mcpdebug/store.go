@@ -99,7 +99,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_runs (id, project, by, title, client, client_title, client_version, trace_id, chat_id, servers, started_at, last_at, calls, failed)
 			VALUES (?`+strings.Repeat(", ?", 13)+`)
 			ON CONFLICT (id) DO UPDATE SET by = excluded.by, title = excluded.title, chat_id = excluded.chat_id, servers = excluded.servers,
-				last_at = excluded.last_at, calls = excluded.calls, failed = excluded.failed`,
+				started_at = excluded.started_at, last_at = excluded.last_at, calls = excluded.calls, failed = excluded.failed`,
 			r.ID, r.Project, r.By, r.Title, r.Client, r.ClientTitle, r.ClientVersion, r.TraceID, r.ChatID, string(names),
 			millis(r.Started), millis(r.Last), r.Calls, r.Failed); err != nil {
 			return err
@@ -110,7 +110,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 			ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, state = excluded.state, error_code = excluded.error_code, error = excluded.error,
 				http_status = excluded.http_status, duration_ms = excluded.duration_ms, bytes_in = excluded.bytes_in, bytes_out = excluded.bytes_out,
 				rounds = excluded.rounds, progress = excluded.progress, progress_total = excluded.progress_total, progress_text = excluded.progress_text,
-				protocol = excluded.protocol, answer_start = excluded.answer_start`,
+				protocol = excluded.protocol, answer_start = excluded.answer_start, started_at = excluded.started_at`,
 			c.ID, c.Project, c.ServerID, c.RunID, c.Service, c.Source, c.Method, c.Name, c.State, c.ErrorCode, c.Error, c.HTTPStatus,
 			millis(c.Started), c.DurationMs, c.BytesIn, c.BytesOut, c.Rounds, c.Progress, c.ProgressTotal, c.ProgressText,
 			c.Client, c.ClientTitle, c.ClientVersion, c.Protocol, c.TraceID, c.SpanID, c.TraceBy, c.ToolUseID, c.ArgsHash,

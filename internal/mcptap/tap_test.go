@@ -44,6 +44,8 @@ func TestMain(m *testing.M) {
 		os.Exit(Command(args, os.Stdin, os.Stdout, os.Stderr, "test"))
 	case "cat":
 		_, _ = io.Copy(os.Stdout, os.Stdin)
+	case "loud":
+		_, _ = io.Copy(os.Stderr, os.Stdin)
 	case "args":
 		_ = json.NewEncoder(os.Stdout).Encode(args)
 	case "broken": // as a real one: a log line on stdout, then no database
@@ -586,9 +588,54 @@ func TestNameOf(t *testing.T) {
 		"пример":                                                         "server",
 		"./a-very-long-name-of-a-program-that-goes-on-and-on-without-an": "a-very-long-name-of-a-program-that-goes",
 	} {
-		if got := nameOf(strings.Fields(command)); got != want {
+		if got := nameOf(strings.Fields(command), newHider(nil, false).text); got != want {
 			t.Errorf("%s: %q, want %q", command, got, want)
 		}
+	}
+}
+
+// The name leaves the process with -content names, too.
+func TestNameOf_NoSecret(t *testing.T) {
+	hide := newHider([]string{"SHOP_KEY=s3cr3tpass"}, false).text
+	for _, tt := range []struct {
+		want    string
+		command []string
+	}{
+		{"tool", []string{"uvx", "--index-url", "https://bob:s3cr3tpass@pypi.corp", "tool"}},
+		{"tool", []string{"uvx", "--default-index", "https://__token__:glpat-abcdef123456@gitlab.corp/", "tool"}},
+		{"pkg", []string{"npx", "--registry", "https://bob:s3cr3tpass@npm.corp/", "-y", "pkg"}},
+		{"npx", []string{"npx", "-y", "git+https://hunter22@github.com/org/repo"}},
+		{"npx", []string{"npx", "--token", "hunter22", "pkg"}},
+		{"npx", []string{"npx", "-y", "s3cr3tpass"}},
+		{"python3", []string{"python3", "-c", "import x; x.run('hunter22')"}},
+		{"node", []string{"node", "-e", "run('hunter22')"}},
+		{"node", []string{"node", "-p", "run('hunter22')"}},
+		{"cmd", []string{"cmd", "/c", "set A=hunter22&& npx pkg"}},
+	} {
+		if got := nameOf(tt.command, hide); got != tt.want {
+			t.Errorf("%v: %q, want %q", tt.command, got, tt.want)
+		}
+	}
+}
+
+// Of a line that is cut nothing is told: half a key may stand at the cut.
+func TestTap_LongStderr(t *testing.T) {
+	const key = "Zq8vR2nL5tY7wB3kD9sF4gH6jM1pX0cV"
+	b := newBuggregator(t, nil)
+	t.Setenv("SHOP_API_KEY", key)
+	t.Setenv(helper, "loud")
+	line := strings.Repeat("x", maxStderr-20) + key + "\nshort\n"
+	var errs safeBuffer
+	Command([]string{"-to", b.url, "--", self(t)}, strings.NewReader(line), io.Discard, &errs, "test")
+	if errs.String() != line {
+		t.Errorf("%d bytes on stderr, want %d", len(errs.String()), len(line))
+	}
+	var got string
+	for _, f := range b.of(mcpwire.Stderr) {
+		got += f.Text
+	}
+	if want := fmt.Sprintf("(a line of %d bytes, too long to be kept)\nshort\n", maxStderr+12); got != want {
+		t.Errorf("%.200q, want %q", got, want)
 	}
 }
 

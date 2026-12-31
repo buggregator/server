@@ -54,6 +54,31 @@ func TestHide(t *testing.T) {
 	}
 }
 
+func TestHide_Command(t *testing.T) {
+	h := newHider(nil, false)
+	for in, want := range map[string]string{
+		"docker run -e STRIPE_KEY=hunter22 img":      "docker run -e STRIPE_KEY=*** img",
+		"docker run --env=STRIPE_KEY=hunter22 img":   "docker run --env=STRIPE_KEY=*** img",
+		"docker run -e=DB_PASS=hunter22 --env=A=b i": "docker run -e=DB_PASS=*** --env=A=b i",
+		"x --token -hunter22 --stripe-key --port 1":  "x --token *** --stripe-key --port 1",
+	} {
+		if got := strings.Join(h.command(strings.Fields(in)), " "); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+// JSON in a text answer writes a value its own way.
+func TestHide_Escaped(t *testing.T) {
+	h := newHider([]string{"SHOP_API_KEY=ab/cd&12<é😀"}, false)
+	for _, inner := range []string{`ab/cd&12<é😀`, `{"v":"ab\/cd&12<\u00e9\ud83d\ude00"}`, `{"v":"ab/cd\u002612\u003cé😀"}`, `{"v":"ab/cd&12<\u00e9\ud83d\ude00"}`} {
+		line, _ := json.Marshal(map[string]any{"id": 1, "result": map[string]any{"text": inner}})
+		if got := msg(h, mcpwire.Out, string(line)); strings.Contains(got, "ab") {
+			t.Errorf("%s: %s", inner, got)
+		}
+	}
+}
+
 func TestHide_Stderr(t *testing.T) {
 	h := newHider([]string{"DB_PASS=correct horse"}, false)
 	var got string
@@ -88,6 +113,9 @@ func TestHide_NamesOnly(t *testing.T) {
 		{mcpwire.Out, `{"id":1,"result":{"isError":true,"content":[{"type":"text","text":"CONTENTS"}],"structuredContent":{"a":"CONTENTS"},"inputRequests":{"a":"CONTENTS"},"requestState":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":2,"error":{"code":-32602,"message":"CONTENTS","data":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":3,"result":{"tools":["CONTENTS"]}}`},
+		{mcpwire.Out, `{"id":4,"error":{"code":"CONTENTS","message":"CONTENTS"}}`},
+		{mcpwire.Out, `{"id":5,"error":"CONTENTS"}`},
+		{mcpwire.Out, `{"id":6,"result":["CONTENTS"]}`},
 		{mcpwire.Out, s},
 	} {
 		sent += msg(h, x.dir, x.line) + "\n"
@@ -95,7 +123,7 @@ func TestHide_NamesOnly(t *testing.T) {
 	if strings.Contains(sent, s) {
 		t.Errorf("sent: %s", sent)
 	}
-	for _, want := range []string{"find_orders", "claude-code", `"isError":true`, "-32602", "toolu_1", `"progress":1`, `"inputResponses":{"_":null}`, `{"id":3,"result":{}}`} {
+	for _, want := range []string{"find_orders", "claude-code", `"isError":true`, "-32602", "toolu_1", `"progress":1`, `"inputResponses":{"_":null}`, `{"id":3,"result":{}}`, `{"id":4,"error":{"code":0`, `{"id":5,"error":{"code":0`, `{"id":6,"result":{}}`} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("%s is missing in %s", want, sent)
 		}

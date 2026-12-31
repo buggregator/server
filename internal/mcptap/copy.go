@@ -3,6 +3,7 @@ package mcptap
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"sync/atomic"
 	"time"
@@ -86,10 +87,10 @@ func (c *copier) pass(b []byte) error {
 	return err
 }
 
-// settle waits until all of an ended program's output is passed on. A child it
-// left behind may hold the pipe open: then until nothing came for a while.
-func (c *copier) settle(quiet time.Duration) {
-	began := time.Now()
+// settle waits until all the output of a program that ended at began is passed
+// on. A child it left behind may hold the pipe open: then until nothing came for
+// a while.
+func (c *copier) settle(began time.Time, quiet time.Duration) {
 	for {
 		select {
 		case <-c.done:
@@ -154,6 +155,9 @@ func (r *recorder) lines(kind string) *lines {
 		most = maxStderr
 	}
 	return &lines{most: most, each: func(line []byte, size int, traced bool) {
+		if kind == mcpwire.Stderr && size > len(line) { // half a key at the cut would not be known for one
+			line = fmt.Appendf(nil, "(a line of %d bytes, too long to be kept)", size)
+		}
 		r.add(item{kind: kind, at: time.Now(), line: line, size: size, traced: traced})
 	}}
 }

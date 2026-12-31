@@ -47,6 +47,10 @@ var (
 	lastWordCalm = time.Second
 )
 
+// lastQuiet is the part of lastWord to wait for a child of the program that
+// holds its pipes.
+const lastQuiet = 100 * time.Millisecond
+
 // notStarted is the exit code of a program that could not be started, as in a
 // shell.
 const notStarted = 127
@@ -109,7 +113,7 @@ func parse(args []string, stderr io.Writer) (*options, int) {
 		return nil, 2
 	}
 	if o.name = mcpwire.Name(o.name); o.name == "" {
-		o.name = nameOf(o.command)
+		o.name = nameOf(o.command, newHider(os.Environ(), false).text)
 	}
 	if o.to == "" {
 		o.to = os.Getenv("BUGGREGATOR_URL")
@@ -185,12 +189,13 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 	go func() { _ = log.run() }()
 
 	_ = cmd.Wait() // the state says it all
-	quiet := time.Second
-	if hurry.Load() {
-		quiet = 200 * time.Millisecond
+	quiet, limit := time.Second, lastWordCalm
+	if hurry.Load() { // the wait for a child and the last send share the time
+		quiet, limit = lastQuiet, lastWord-lastQuiet
 	}
-	fromProgram.settle(quiet)
-	log.settle(quiet)
+	ended := time.Now()
+	fromProgram.settle(ended, quiet)
+	log.settle(ended, quiet)
 
 	last := mcpwire.Frame{LivedMs: time.Since(started).Milliseconds()}
 	code := cmd.ProcessState.ExitCode()
@@ -199,10 +204,6 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 		last.Signal = signalName(status.Signal())
 	} else {
 		last.ExitCode = &code
-	}
-	limit := lastWordCalm
-	if hurry.Load() {
-		limit = lastWord
 	}
 	rec.end(last, limit)
 	return code

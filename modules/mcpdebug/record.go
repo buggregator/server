@@ -433,13 +433,17 @@ func (c *call) round(kind string, size int, body []byte) part {
 // told apart by the process, as far as it is known: programs only.
 func (r *recorder) assignRun(c *call) {
 	now := c.Started
+	trace := c.TraceID
+	if c.TraceBy != "agent" { // the tap gives each call one of its own
+		trace = ""
+	}
 	var found *run
 	for _, old := range slices.Backward(r.runs) {
 		if old.Project != c.Project {
 			continue
 		}
-		if c.TraceID != "" {
-			if old.TraceID == c.TraceID {
+		if trace != "" {
+			if old.TraceID == trace {
 				found = old
 				break
 			}
@@ -453,9 +457,9 @@ func (r *recorder) assignRun(c *call) {
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.TraceID, Started: now,
+		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: trace, Started: now,
 			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
-		if c.TraceID != "" {
+		if trace != "" {
 			found.By = "trace"
 		}
 		r.runs = append(r.runs, found)
@@ -693,7 +697,7 @@ func (l *link) answer(c *call, m *message) {
 	}
 	c.BytesOut += m.size
 	if m.Error != nil {
-		code := m.Error.Code
+		code := int(m.Error.Code)
 		c.ErrorCode = &code
 	}
 	if c.Content {
@@ -997,6 +1001,22 @@ func (l *link) settle() (client string) {
 	}
 	l.calls = slices.DeleteFunc(l.calls, func(c *call) bool { return c.done() || c.State == stateWaiting })
 	return client
+}
+
+// shift moves the open calls by d: the clock of the tap is known better now.
+func (l *link) shift(d time.Duration) {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.done() || c.State == stateWaiting {
+			continue
+		}
+		if c.run != nil && c.run.Started.Equal(c.Started) {
+			c.run.Started = c.run.Started.Add(d)
+		}
+		c.Started, c.roundStart = c.Started.Add(d), c.roundStart.Add(d)
+	}
 }
 
 func (l *link) serverNow() *serverRow {

@@ -24,8 +24,9 @@ const (
 	batchMost = 64
 	batchSize = 4 << 20 // about: one message may be longer
 	maxStderr = 64 << 10
-	maxStray  = 20 // lines sent with their text, the rest is counted
-	sendLimit = 5 * time.Second
+	maxStray  = 20              // lines sent with their text, the rest is counted
+	sendLimit = 5 * time.Second // and a second more for each slowest bytes
+	slowest   = 100 << 10
 )
 
 // Times to try again a Buggregator that does not answer. Variables for tests.
@@ -320,8 +321,6 @@ func (e refusedError) Error() string { return string(e) }
 func (strangerError) Error() string  { return "no Buggregator with an MCP debugger" }
 
 func (r *recorder) send(batch []byte) error {
-	ctx, cancel := context.WithTimeout(r.ctx, sendLimit)
-	defer cancel()
 	now := time.Now()
 	head := r.head
 	head.Now = &now
@@ -329,6 +328,8 @@ func (r *recorder) send(batch []byte) error {
 	head.Dropped = r.dropped
 	r.mu.Unlock()
 	body := append(append(marshal(head), '\n'), batch...)
+	ctx, cancel := context.WithTimeout(r.ctx, sendLimit+time.Duration(len(body))*time.Second/slowest)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.o.to+mcpwire.Path, bytes.NewReader(body))
 	if err != nil {
 		return err

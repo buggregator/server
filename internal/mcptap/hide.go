@@ -2,11 +2,15 @@ package mcptap
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
@@ -30,10 +34,40 @@ func newHider(environ []string, names bool) *hider {
 		name, value, _ := strings.Cut(e, "=")
 		if value = strings.TrimSpace(value); len(value) >= 8 && secretVariable(name) {
 			h.values = append(h.values, value)
+			h.values = append(h.values, escaped(value)...)
 		}
 	}
-	slices.SortFunc(h.values, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(h.values, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	h.values = slices.Compact(h.values)
 	return h
+}
+
+// escaped are the ways a value stands in JSON that is itself a text: as most
+// write it, with <, > and & escaped (Go), without characters beyond ASCII
+// (Python), and with \/ besides (PHP).
+func escaped(value string) []string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(value)
+	plain := strings.TrimSpace(b.String())
+	plain = plain[1 : len(plain)-1]
+	html := strings.NewReplacer("<", `\u003c`, ">", `\u003e`, "&", `\u0026`).Replace(plain)
+	b.Reset()
+	for _, r := range plain {
+		switch {
+		case r < utf8.RuneSelf:
+			b.WriteRune(r)
+		case r > 0xFFFF:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	ascii := b.String()
+	slashes := func(s string) string { return strings.ReplaceAll(s, "/", `\/`) }
+	return []string{plain, html, ascii, slashes(plain), slashes(ascii)}
 }
 
 // secretVariable: PWD is the folder one is in. STRIPE_KEY and DB_PASS say less
@@ -66,12 +100,15 @@ func (h *hider) command(command []string) []string {
 	secret := false // the argument before was --token
 	for i, a := range command {
 		name, value, pair := strings.Cut(a, "=")
+		inner, _, innerPair := strings.Cut(value, "=")
 		option := strings.HasPrefix(a, "-")
 		switch {
-		case secret && !option:
+		case secret && (!option || len(a) > 2 && a[1] != '-'): // a secret may begin with -
 			a = secrets.Mark
 		case pair && value != "" && secretVariable(strings.TrimLeft(name, "-")):
 			a = name + "=" + secrets.Mark
+		case pair && innerPair && secretVariable(inner): // --env=NAME=value
+			a = name + "=" + inner + "=" + secrets.Mark
 		default:
 			a = h.text(a)
 		}
@@ -268,20 +305,19 @@ func (h *hider) knownIn(raw []byte) []byte {
 // it ended. nil when nothing is left to tell.
 func skeleton(raw json.RawMessage) json.RawMessage {
 	var m struct {
-		ID     json.RawMessage            `json:"id,omitempty"`
-		Method string                     `json:"method,omitempty"`
-		Params map[string]json.RawMessage `json:"params,omitempty"`
-		Result map[string]json.RawMessage `json:"result,omitempty"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error,omitempty"`
+		ID     json.RawMessage `json:"id,omitempty"`
+		Method string          `json:"method,omitempty"`
+		Params fields          `json:"params,omitempty"`
+		Result fields          `json:"result,omitempty"`
+		Error  fields          `json:"error,omitempty"`
 	}
 	if json.Unmarshal(raw, &m) != nil || m.Method == "notifications/message" {
 		return nil
 	}
 	if m.Error != nil {
-		m.Error.Message = ""
+		var code int // any other is a text of the server, or no code
+		_ = json.Unmarshal(m.Error["code"], &code)
+		m.Error = fields{"code": marshal(code), "message": marshal("")}
 	}
 	hasReplies := len(m.Params["inputResponses"]) > len("{}")
 	m.Params = only(m.Params, "name", "uri", "protocolVersion", "clientInfo", "requestId", "requestState", "progressToken", "progress", "total", "_meta")
@@ -294,6 +330,19 @@ func skeleton(raw json.RawMessage) json.RawMessage {
 		}
 	}
 	return marshal(m)
+}
+
+// fields are those of an object. Anything else in its place has none: that a
+// server breaks the rules must not lose its answer.
+type fields map[string]json.RawMessage
+
+func (f *fields) UnmarshalJSON(raw []byte) error {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		m = map[string]json.RawMessage{}
+	}
+	*f = m
+	return nil
 }
 
 func only(from map[string]json.RawMessage, fields ...string) map[string]json.RawMessage {

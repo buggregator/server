@@ -3,6 +3,7 @@ package mcptap
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
@@ -11,11 +12,19 @@ import (
 // launchers run a package or a script: that names the server, not they. Their
 // options that take a value are listed.
 var launchers = map[string][]string{
-	"npx": {"-p", "--package", "-c", "--call"}, "bunx": {"-p", "--package"}, "uvx": {"--from", "--with", "--python", "-p"}, "pipx": {"--spec", "--python"},
-	"uv": {"--directory", "--project", "--with", "--python", "-p"}, "pnpm": {"-C", "--dir"}, "yarn": {"--cwd"}, "bun": {"--cwd"},
+	"npx": {"-p", "--package", "--registry", "--cache", "--prefix", "--userconfig"}, "bunx": {"-p", "--package"},
+	"uvx":  {"--from", "--with", "--with-requirements", "--python", "-p", "--index", "--default-index", "--index-url", "-i", "--extra-index-url"},
+	"pipx": {"--spec", "--python", "--index-url", "-i"},
+	"uv": {"--directory", "--project", "--with", "--with-requirements", "--extra", "--group", "--env-file", "--python", "-p",
+		"--index", "--default-index", "--index-url", "-i", "--extra-index-url"},
+	"pnpm": {"-C", "--dir"}, "yarn": {"--cwd"}, "bun": {"--cwd"},
 	"node": {"-r", "--require", "--import", "--loader", "--env-file"}, "deno": {}, "tsx": {}, "python": {"-W", "-X"}, "python3": {"-W", "-X"},
-	"py": {}, "ruby": {"-I", "-r"}, "php": {"-c", "-d"}, "cmd": {}, "env": {"-u"}, "npm": {},
+	"py": {}, "ruby": {"-I", "-r"}, "php": {"-c", "-d"}, "cmd": {}, "env": {"-u"}, "npm": {"--registry", "--cache", "--prefix", "--userconfig"},
 }
+
+// alone are the options without a value. After any other that is not listed
+// the next word may be its value, a password too, or code.
+var alone = regexp.MustCompile(`^(?:--|-[ymquisBEIOSA]|--(?:yes|quiet|silent|verbose|offline|isolated|bun|watch|(?:no|prefer|experimental|enable|allow|trace|inspect)(?:-[\w-]+)?))$`)
 
 // subcommands stand between a launcher and what it runs.
 var subcommands = map[string]bool{"run": true, "exec": true, "dlx": true, "x": true, "tool": true}
@@ -24,16 +33,23 @@ var subcommands = map[string]bool{"run": true, "exec": true, "dlx": true, "x": t
 var placeNames = map[string]bool{"index": true, "main": true, "server": true, "cli": true, "app": true, "dist": true, "build": true, "src": true, "bin": true, "lib": true, "out": true, "__main__": true, "": true}
 
 // nameOf names a server by its command: the package npx runs, the folder of
-// index.js, else the program.
-func nameOf(command []string) string {
+// index.js, else the program. The name is sent also without contents, so a word
+// that hide would change, an address or code gives none.
+func nameOf(command []string, hide func(string) string) string {
 	program := baseName(command[0])
 	name := program
+	if hide(program) != program {
+		name = ""
+	}
 	if takesValue, ok := launchers[program]; ok {
 		if next, rest := firstWord(command[1:], takesValue); next != "" {
 			if _, again := launchers[baseName(next)]; again {
-				return nameOf(append([]string{next}, rest...))
+				return nameOf(append([]string{next}, rest...), hide)
 			}
-			name = wordName(next)
+			code := program == "cmd" && strings.Contains(next, " ")
+			if !code && !strings.Contains(next, "://") && hide(next) == next {
+				name = wordName(next)
+			}
 		}
 	}
 	if name = mcpwire.Name(name); name == "" {
@@ -44,17 +60,17 @@ func nameOf(command []string) string {
 
 var variable = regexp.MustCompile(`^[A-Za-z_]\w*=`)
 
-// firstWord is the first argument that is no option, and what follows.
+// firstWord is the first argument that is no option, and what follows. "" when
+// that is not certain.
 func firstWord(args, takesValue []string) (string, []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "-m": // python -m package
-		case strings.HasPrefix(a, "-"):
-			for _, option := range takesValue {
-				if a == option {
-					i++
-				}
+		case slices.Contains(takesValue, a):
+			i++
+		case strings.HasPrefix(a, "-"): // -m too: python -m package
+			if !strings.Contains(a, "=") && !alone.MatchString(a) {
+				return "", nil
 			}
 		case strings.HasPrefix(a, "/") && len(a) == 2: // cmd /c
 		case variable.MatchString(a): // env NAME=value
