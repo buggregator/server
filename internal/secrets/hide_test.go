@@ -134,6 +134,8 @@ func TestJSON_Deep(t *testing.T) {
 	const depth = 9000
 	in := strings.Repeat(`{"password":`, depth) + `"x"` + strings.Repeat("}", depth)
 	start := time.Now()
+	Text("token: [" + strings.Repeat(`\\`, 1<<20))
+	Text(strings.Repeat("token: [", 1<<17))
 	out, _ := JSON([]byte(in))
 	if want := strings.Replace(in, `"x"`, `"***"`, 1); string(out) != want {
 		t.Error("the value at the bottom stays")

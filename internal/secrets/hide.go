@@ -183,10 +183,11 @@ func hideAfter(re *regexp.Regexp, s string, length func(m []string, rest string)
 	return b.String() + s[copied:]
 }
 
-// openingQuote is the quote s starts with, with the backslashes before it.
+// openingQuote is the quote s starts with, with the backslashes before it: seven
+// are JSON in JSON in JSON.
 func openingQuote(s string) string {
 	i := 0
-	for i < len(s) && s[i] == '\\' {
+	for i < len(s) && i < 7 && s[i] == '\\' {
 		i++
 	}
 	if i < len(s) && (s[i] == '"' || s[i] == '\'') {
