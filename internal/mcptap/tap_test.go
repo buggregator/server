@@ -134,12 +134,6 @@ func (b *buggregator) of(kind string) []mcpwire.Frame {
 	return out
 }
 
-func (b *buggregator) sent() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return string(bytes.Join(b.bodies, nil))
-}
-
 // through runs Command with a program that plays mode.
 func through(t *testing.T, mode, stdin string, options ...string) (code int, stdout, stderr string) {
 	t.Helper()

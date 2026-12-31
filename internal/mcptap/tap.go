@@ -179,8 +179,8 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 	}()
 	fromProgram := newCopier(stdout, outR, rec.lines(mcpwire.Out))
 	log := newCopier(stderr, errR, rec.lines(mcpwire.Stderr))
-	go fromProgram.run()
-	go log.run()
+	go func() { _ = fromProgram.run() }()
+	go func() { _ = log.run() }()
 
 	_ = cmd.Wait() // the state says it all
 	quiet := time.Second
