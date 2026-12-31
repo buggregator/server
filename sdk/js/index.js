@@ -64,7 +64,7 @@ export class Buggregator {
   } = {}) {
     return (await this.#get('/api/traces/find/wait', {
       trace_id: traceId, project, source, service, name, has_root: hasRoot, has_errors: hasErrors, n_plus_one: nPlusOne,
-      min_duration_ms: minDurationMs, min_spans: minSpans, spans: spans && JSON.stringify(spans), search, regex,
+      min_duration_ms: minDurationMs, min_spans: minSpans, spans: spans && JSON.stringify(spans, defined), search, regex,
       since, timeout: duration(timeout), count,
     })).data;
   }
@@ -111,7 +111,7 @@ export class Buggregator {
     try {
       return JSON.parse(text);
     } catch {
-      throw new BuggregatorError(`Buggregator: GET ${path}: not its answer (needs v2.23.0 or newer)`);
+      throw new BuggregatorError(`Buggregator: GET ${path}: not its answer (needs ${since25.includes(path) ? 'v2.25.0' : 'v2.23.0'} or newer)`);
     }
   }
 }
@@ -120,20 +120,33 @@ export class BuggregatorError extends Error {
   name = 'BuggregatorError';
 }
 
+// An older server answers these with the page of its UI.
+const since25 = ['/api/logs/wait', '/api/traces/find/wait'];
+
+/** The values of a condition. An empty one, left out, would widen the wait, so it throws. */
+function list(name, value) {
+  const values = [value].flat();
+  if (!values.length || values.some((v) => v === undefined || v === null || v === '')) {
+    throw new TypeError(`${name} has an empty value`);
+  }
+  return values;
+}
+
+/** Replacer of JSON.stringify, which leaves undefined out; the server refuses the other empty values. */
+function defined(key, value) {
+  if (value === undefined) throw new TypeError(`spans: ${key} is undefined`);
+  return value;
+}
+
 const logQuery = ({ level, source, channel, service, traceId, spanId, search, match, project, since, timeout }) => ({
-  level: level && [level].flat().join(','), source: source && [source].flat().join(','),
+  level: level == null ? undefined : list('level', level).join(','),
+  source: source == null ? undefined : list('source', source).join(','),
   channel, service, trace_id: traceId, span_id: spanId, search, match, project, since, timeout: duration(timeout),
 });
 
-/** `where` as query parameters. An empty value would widen the wait, so it throws. */
+/** `where` as query parameters. */
 function fields(where = {}) {
-  return Object.fromEntries(Object.entries(where).map(([field, value]) => {
-    const values = [value].flat();
-    if (!values.length || values.some((v) => v === undefined || v === null || v === '')) {
-      throw new TypeError(`where.${field} has an empty value`);
-    }
-    return [`where[${field}]`, values];
-  }));
+  return Object.fromEntries(Object.entries(where).map(([field, value]) => [`where[${field}]`, list(`where.${field}`, value)]));
 }
 
 const duration = (ms) => (ms === undefined ? undefined : `${Math.round(ms)}ms`);

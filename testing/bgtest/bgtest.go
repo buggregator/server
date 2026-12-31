@@ -440,6 +440,10 @@ func (c *Client) get(path string, q url.Values, wait time.Duration, out any) {
 		c.t.Fatalf("buggregator: GET %s?%s: HTTP %d: %s", path, q.Encode(), resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		c.t.Fatalf("buggregator: GET %s: not Buggregator's answer (needs v2.23.0 or newer): %v", path, err)
+		needs := "v2.23.0"
+		if path == "/api/logs/wait" || path == "/api/traces/find/wait" {
+			needs = "v2.25.0" // an older server answers with the page of its UI
+		}
+		c.t.Fatalf("buggregator: GET %s: not Buggregator's answer (needs %s or newer): %v", path, needs, err)
 	}
 }

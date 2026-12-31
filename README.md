@@ -168,7 +168,7 @@ It is on from the start, at the address of the web UI:
 claude mcp add --transport http buggregator http://localhost:8000/mcp
 ```
 
-63 tools by default; 75 with the Xdebug proxy, 76 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
+64 tools by default; 76 with the Xdebug proxy, 77 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
 
 ## Configuration
 

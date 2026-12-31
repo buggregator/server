@@ -1,6 +1,8 @@
 // Runs against a live server: BUGGREGATOR_URL (default http://localhost:8000)
 // and BUGGREGATOR_SMTP (default localhost:1025).
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
 import net from 'node:net';
 import test from 'node:test';
 import { Buggregator } from '../index.js';
@@ -98,6 +100,32 @@ test('waits for log lines and for a trace', async () => {
   assert.equal(trace.trace_id, traceId);
   assert.equal(trace.transaction_name, 'POST /checkout');
   assert.equal(trace.span_count, 2);
+});
+
+test('an empty value of a condition throws', async () => {
+  for (const empty of [[], '', [undefined], ['error', undefined], ['error', '']]) {
+    await assert.rejects(bg.waitForLog({ level: empty, timeout: 50 }), TypeError);
+    await assert.rejects(bg.waitForLogs(1, { source: empty, timeout: 50 }), TypeError);
+  }
+  for (const spans of [{ op: undefined, description: 'x' }, [{ op: ['db', undefined] }], { attributes: { 'db.system': undefined, a: 'b' } }]) {
+    await assert.rejects(bg.waitForTrace({ spans, timeout: 50 }), TypeError);
+  }
+  await assert.rejects(bg.waitForTrace({ spans: { op: '' }, timeout: 50 }), { status: 400 });
+  await assert.rejects(bg.waitForLog({ level: undefined, project: 'none', timeout: 50 }), { status: 408 });
+});
+
+test('names the version a call needs', async () => {
+  const old = http.createServer((_, response) => response.end('<html></html>')).listen(0, '127.0.0.1');
+  await once(old, 'listening');
+  try {
+    const client = new Buggregator({ url: `http://127.0.0.1:${old.address().port}` });
+    await assert.rejects(client.waitForLog(), /needs v2\.25\.0/);
+    await assert.rejects(client.waitForTrace(), /needs v2\.25\.0/);
+    await assert.rejects(client.waitForEvent(), /needs v2\.23\.0/);
+  } finally {
+    old.closeAllConnections();
+    old.close();
+  }
 });
 
 test('times out with status 408', async () => {

@@ -198,6 +198,30 @@ func (f *fakeT) run(fn func()) {
 	fn()
 }
 
+func TestClient_OldServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events/cursor" {
+			fmt.Fprint(w, `{"cursor":"1"}`)
+			return
+		}
+		fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+	f := &fakeT{TB: t}
+	bg := bgtest.New(f, bgtest.WithURL(srv.URL))
+	for want, call := range map[string]func(){
+		"/api/logs/wait: not Buggregator's answer (needs v2.25.0":        func() { bg.WaitForLog(bgtest.LogQuery{}) },
+		"/api/traces/find/wait: not Buggregator's answer (needs v2.25.0": func() { bg.WaitForTrace(bgtest.TraceQuery{}) },
+		"/api/events/wait: not Buggregator's answer (needs v2.23.0":      func() { bg.WaitForEvent(bgtest.Query{}) },
+	} {
+		f.msgs = nil
+		f.run(call)
+		if got := strings.Join(f.msgs, "\n"); !strings.Contains(got, want) {
+			t.Errorf("%q does not say %q", got, want)
+		}
+	}
+}
+
 func TestClient_Failures(t *testing.T) {
 	addr, send := startServer(t)
 	f := &fakeT{TB: t}
