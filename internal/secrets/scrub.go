@@ -1,4 +1,4 @@
-package explain
+package secrets
 
 import (
 	"regexp"
@@ -28,10 +28,10 @@ var (
 	tokenShape = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|h2a_[A-Za-z0-9_-]{16,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})`)
 )
 
-// scrub masks obvious secrets in a text that leaves this machine. It errs on
+// Scrub masks obvious secrets in a text that leaves this machine. It errs on
 // the side of masking, but keeps the error itself: an exception's name with
 // a secret word (TokenMismatchException: …) is not a key.
-func scrub(s string) string {
+func Scrub(s string) string {
 	s = secretHeader.ReplaceAllStringFunc(s, func(m string) string {
 		sub := secretHeader.FindStringSubmatch(m)
 		if isErrorName(strings.TrimRight(strings.TrimSpace(sub[1]), ": \t")) {
