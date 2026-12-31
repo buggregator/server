@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/buggregator/server/v2/internal/batch"
 	"github.com/buggregator/server/v2/internal/secrets"
 	"github.com/google/uuid"
 )
@@ -119,7 +120,7 @@ type write struct {
 // recorder turns the messages seen on the way into calls. What it stores has
 // its secrets hidden before. Both ways in, HTTP and later the tap, use it.
 type recorder struct {
-	queue *queue[write]
+	queue *batch.Queue[write]
 	now   func() time.Time
 
 	mu       sync.Mutex
@@ -485,14 +486,14 @@ func (c *call) save(parts []part, notify bool) {
 	}
 	// The rows must arrive. The contents are dropped when the writer cannot
 	// keep up.
-	c.rec.queue.put(w, 0, true)
+	c.rec.queue.Put(w, 0, true)
 	size := 0
 	for i := range parts {
 		parts[i].call = c.ID
 		size += len(parts[i].body)
 	}
 	if len(parts) > 0 {
-		c.rec.queue.put(write{parts: parts}, size, false)
+		c.rec.queue.Put(write{parts: parts}, size, false)
 	}
 }
 
@@ -849,7 +850,7 @@ func (l *link) progress(m *message) {
 			c.shown = now
 			c.save(parts, true)
 		} else {
-			r.queue.put(write{parts: parts}, len(body), false)
+			r.queue.Put(write{parts: parts}, len(body), false)
 		}
 		return
 	}
@@ -886,7 +887,7 @@ func (l *link) log(m *message) {
 			text = string(data)
 		}
 		body := marshal(map[string]string{"level": start(p.Level, 20), "logger": start(p.Logger, 100), "text": cutBytes(text, 8<<10)})
-		r.queue.put(write{parts: []part{{call: c.ID, seq: seqLog + ring(c.logs), at: r.now(), kind: "log", size: m.size, body: string(body)}}}, len(body), false)
+		r.queue.Put(write{parts: []part{{call: c.ID, seq: seqLog + ring(c.logs), at: r.now(), kind: "log", size: m.size, body: string(body)}}}, len(body), false)
 		c.logs++
 		return
 	}
@@ -954,7 +955,7 @@ func (r *recorder) forget(project string) {
 	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool { return gone(run.Project) })
 	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return gone(c.Project) })
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return gone(c.Project) })
-	r.queue.put(write{clear: &project}, 0, true)
+	r.queue.Put(write{clear: &project}, 0, true)
 	for c := range r.open {
 		if gone(c.Project) && c.run != nil {
 			r.assignRun(c)

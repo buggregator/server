@@ -199,7 +199,7 @@ const (
 // stored is everything the module has in the database.
 func (s *stand) stored() string {
 	s.t.Helper()
-	s.m.rec.queue.flush()
+	s.m.rec.queue.Flush()
 	var all strings.Builder
 	for _, table := range []string{"mcp_servers", "mcp_runs", "mcp_calls", "mcp_parts"} {
 		rows, err := s.db.Query(`SELECT * FROM ` + table)
