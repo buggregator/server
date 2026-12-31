@@ -5,12 +5,12 @@ package mqttwire
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"errors"
-	"hash"
 	"io"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // MaxHeld is how much of one packet is in memory at most. The rest of a longer
@@ -52,6 +52,8 @@ type Reader struct {
 	src  *bufio.Reader
 
 	begun      bool
+	guarded    bool              // the last packet had a secret: with a wrong length the rest of it comes next
+	secret     bool              // this packet has one
 	spoiled    bool              // a sign-in packet was faulty: its length may be wrong, and the rest of it comes next
 	aliases    map[uint16]string // 5.0: numbers instead of topics, own ones for each direction
 	aliasBytes int
@@ -93,6 +95,9 @@ func (r *Reader) Next() (*Packet, error) {
 		b, err := r.src.ReadByte()
 		if err != nil {
 			r.err = err
+			if r.guarded {
+				return r.giveUp(), nil
+			}
 			p.Err, p.Size, p.Head = ErrCut, int64(len(r.raw)), slices.Clone(r.raw)
 			return p, nil
 		}
@@ -113,6 +118,12 @@ func (r *Reader) Next() (*Packet, error) {
 		r.rest = missing
 	}
 	r.read(p, first, header, missing > 0)
+	// MQTT has no such topics, but the rest of a password that swallows the
+	// packets after it does.
+	if r.guarded && (p.Err != nil || !utf8.ValidString(p.Topic) || strings.Contains(p.Topic, "\x00")) {
+		return r.giveUp(), nil
+	}
+	r.guarded = r.secret
 	return p, nil
 }
 
@@ -138,7 +149,8 @@ func (r *Reader) possible(first byte) bool {
 	switch {
 	case t == Unreadable, r.spoiled,
 		!r.begun && r.dir == Up && t != Connect,
-		!r.begun && r.dir == Down && t != Connack && t != Auth:
+		!r.begun && r.dir == Down && t != Connack && t != Auth,
+		r.guarded && !sentBy(r.dir, t):
 		return false
 	case t == Publish:
 		return flags>>1&3 != 3
@@ -148,12 +160,23 @@ func (r *Reader) possible(first byte) bool {
 	return flags == 0
 }
 
+// sentBy tells whether this side sends packets of this type.
+func sentBy(dir Direction, t Type) bool {
+	switch t {
+	case Connect, Subscribe, Unsubscribe, Pingreq:
+		return dir == Up
+	case Connack, Suback, Unsuback, Pingresp:
+		return dir == Down
+	}
+	return true
+}
+
 // giveUp makes everything from here to the end one unreadable packet.
 func (r *Reader) giveUp() *Packet {
 	p := r.packet
-	p.Type, p.Err, r.lost = Unreadable, ErrNotMQTT, true
-	p.Size = int64(len(r.raw))
-	if r.spoiled {
+	*p = Packet{Dir: r.dir, Type: Unreadable, Err: ErrNotMQTT, Size: int64(len(r.raw))}
+	r.lost, r.rest = true, 0
+	if r.spoiled || r.guarded {
 		p.Hidden = []string{"unreadable rest"}
 		return p
 	}
@@ -170,34 +193,26 @@ func (r *Reader) giveUp() *Packet {
 // packet goes on while it is still coming in, and an unreadable one until the
 // connection ends. The error is of dst; the end of the source is for Next.
 //
-// Pass still completes the packet (Sum, and ErrCut of a long one), so hand it
-// to another goroutine only afterwards.
+// Pass still writes to the packet (ErrCut of a long one, the size of an
+// unreadable one): another goroutine gets a copy.
 func (r *Reader) Pass(dst io.Writer) error {
-	p, raw := r.packet, r.raw
-	if p == nil {
+	raw := r.raw
+	if r.packet == nil {
 		return nil
 	}
 	r.raw = nil
 	if _, err := dst.Write(raw); err != nil {
 		return err
 	}
-	var sum hash.Hash
-	if p.Type == Publish && p.Err == nil {
-		sum = sha256.New()
-		sum.Write(p.Content)
-	}
-	if err := r.stream(dst, sum); err != nil {
+	if err := r.stream(dst); err != nil {
 		return err
-	}
-	if sum != nil && p.Err == nil {
-		sum.Sum(p.Sum[:0])
 	}
 	r.packet = nil
 	return nil
 }
 
 // stream passes on what was not held.
-func (r *Reader) stream(dst io.Writer, sum hash.Hash) error {
+func (r *Reader) stream(dst io.Writer) error {
 	if !r.lost && r.rest == 0 {
 		return nil
 	}
@@ -213,9 +228,6 @@ func (r *Reader) stream(dst io.Writer, sum hash.Hash) error {
 			r.packet.Size += int64(n)
 		} else {
 			r.rest -= int64(n)
-		}
-		if sum != nil {
-			sum.Write(part[:n])
 		}
 		if n > 0 {
 			if _, err := dst.Write(part[:n]); err != nil {

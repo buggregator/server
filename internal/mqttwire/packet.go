@@ -2,9 +2,11 @@ package mqttwire
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
+	"math"
 	"slices"
+
+	"github.com/buggregator/server/v2/internal/secrets"
 )
 
 const (
@@ -40,15 +42,15 @@ var typeNames = [16]string{"unreadable", "CONNECT", "CONNACK", "PUBLISH", "PUBAC
 
 func (t Type) String() string { return typeNames[t&15] }
 
-// Packet is what one packet says. It holds no password and no authentication
-// data. Texts are as they came: a rubbish one may be no valid UTF-8.
+// Packet is what one packet says. It holds no password, no authentication data
+// and no user property with the name of a secret. Texts are as they came: a rubbish one may be no valid UTF-8.
 type Packet struct {
 	Dir  Direction
 	Type Type
 	Size int64 // on the wire, all of it
 
-	// Head is the first 512 bytes with every secret overwritten by «*», and
-	// Hidden names what was overwritten.
+	// Head is the first 512 bytes with every secret overwritten by «*», in a
+	// faulty 5.0 packet all from the fault on. Hidden names what was overwritten.
 	Head   []byte
 	Hidden []string
 
@@ -75,7 +77,6 @@ type Packet struct {
 	Retain, Dup bool
 	Content     []byte
 	ContentSize int64
-	Sum         [sha256.Size]byte // SHA-256 of the whole content, after Pass; zeros with an Err
 }
 
 // ConnectInfo is how an app signs in.
@@ -127,8 +128,9 @@ func (r *Reader) read(p *Packet, first byte, header int, partly bool) {
 	c := &cursor{b: r.raw, at: header}
 	r.fields(p, c, first)
 	if c.err == nil && c.at < len(c.b) {
-		c.err = errLeft
+		c.fail(errLeft)
 	}
+	unread := c.err != nil && r.link.version.Load() == 5
 	switch {
 	case partly && r.err != nil:
 		c.err = ErrCut
@@ -142,7 +144,15 @@ func (r *Reader) read(p *Packet, first byte, header int, partly bool) {
 
 	p.Head = slices.Clone(r.raw[:min(len(r.raw), headLen)])
 	for _, s := range c.secrets {
+		if p.Err != nil {
+			s.to = len(r.raw)
+		}
 		p.hide(s.from, s.to, s.name)
+	}
+	r.secret = len(p.Hidden) > 0 || p.Connect != nil && p.Connect.HasPassword
+	if unread {
+		// A user property with a secret may stand in what was not read.
+		p.hide(c.fault, len(r.raw), "unreadable rest")
 	}
 	if p.Err == nil {
 		return
@@ -263,7 +273,7 @@ func (r *Reader) connect(p *Packet, c *cursor) {
 		HasUsername: flags&0x80 != 0, HasPassword: flags&0x40 != 0}
 	p.Connect = i
 	c.public = c.at
-	if flags&1 != 0 || flags>>3&3 == 3 || flags&4 == 0 && flags&0x38 != 0 {
+	if flags&1 != 0 && level > 3 || flags>>3&3 == 3 || flags&4 == 0 && flags&0x38 != 0 {
 		c.fail(errFlags)
 		return
 	}
@@ -297,9 +307,13 @@ func (r *Reader) publish(p *Packet, c *cursor, first byte, v5 bool) {
 		p.Props = c.props()
 	}
 	if c.err != nil {
-		if c.aliased { // the old topic would be a wrong one
+		// The topic behind its number may be a new one, an old one is wrong then.
+		if c.aliased {
 			r.aliasBytes -= len(r.aliases[c.alias])
 			delete(r.aliases, c.alias)
+		} else {
+			r.aliasBytes = 0
+			clear(r.aliases)
 		}
 		return
 	}
@@ -337,6 +351,7 @@ type cursor struct {
 	b       []byte
 	at      int
 	err     error
+	fault   int  // where err was found
 	more    bool // a list was longer than what is kept
 	public  int  // up to here nothing can be a secret
 	secrets []span
@@ -352,7 +367,7 @@ type span struct {
 
 func (c *cursor) fail(err error) {
 	if c.err == nil {
-		c.err = err
+		c.err, c.fault = err, c.at
 	}
 }
 
@@ -364,7 +379,7 @@ func (c *cursor) room(n int) bool {
 
 func (c *cursor) take(n int) []byte {
 	if c.err == nil && len(c.b)-c.at < n {
-		c.err = errShort
+		c.fail(errShort)
 	}
 	if c.err != nil {
 		return nil
@@ -408,14 +423,38 @@ func (c *cursor) id() uint16 {
 func (c *cursor) secret(name string) {
 	from := c.at + 2
 	c.bin()
+	c.hidden(from, name)
+}
+
+// hidden notes that from here to where the cursor is, or to the end after a
+// fault, stands a secret.
+func (c *cursor) hidden(from int, name string) {
 	to := c.at
 	if c.err != nil {
-		to = len(c.b)
+		to = math.MaxInt // its length may be wrong, and more of it follow
 	}
 	// Past the head there is nothing to overwrite, the name is enough.
-	if n := len(c.secrets); from < headLen || n == 0 || c.secrets[n-1].name != name {
+	if from < to && (from < headLen || !slices.ContainsFunc(c.secrets, func(s span) bool { return s.name == name })) {
 		c.secrets = append(c.secrets, span{from, to, name})
 	}
+}
+
+// pair reads a user property. The value of one with the name of a secret is
+// replaced. After a fault the name may be cut, so all of it is hidden.
+func (c *cursor) pair() (name, text string) {
+	from := c.at
+	name = c.text()
+	value := c.at + 2
+	text = c.text()
+	switch {
+	case c.err != nil:
+		c.hidden(from, "user property")
+		return "", ""
+	case secrets.Field(name):
+		c.hidden(value, "user property")
+		text = secrets.Mark
+	}
+	return name, text
 }
 
 func (c *cursor) filter(options, v5 bool) Filter {
@@ -464,13 +503,13 @@ func (c *cursor) props() Props {
 		case inText:
 			p.Text = c.text()
 		case inPair:
-			p.Name, p.Text = c.text(), c.text()
+			p.Name, p.Text = c.pair()
 		case inSecret:
 			c.secret("authentication data")
 		default:
 			c.fail(errProp)
 		}
-		if p.ID == TopicAlias && !c.aliased {
+		if p.ID == TopicAlias && !c.aliased && c.err == nil {
 			c.alias, c.aliased = uint16(p.Num), true
 		}
 		if c.err == nil && c.room(len(out)) {
