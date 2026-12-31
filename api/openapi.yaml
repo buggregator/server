@@ -62,6 +62,8 @@ tags:
 - name: Metrics
 - name: Traces
   description: Traces from Sentry and OpenTelemetry under a neutral address
+- name: MCP debugger
+  description: Calls of agents to MCP servers behind `/mcp/{name}` (module mcp-debug)
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs
@@ -2079,6 +2081,275 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/mcp/calls:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPCalls
+      summary: List the calls of MCP servers, the newest first.
+      description: >-
+        A call is one `tools/call`, `resources/read` or `prompts/get` that went through `/mcp/{name}`, with its end. When the server
+        asks a person first, the question and the retry with the answer are one call.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: server
+        in: query
+        description: Name or id of a server.
+        schema:
+          type: string
+      - name: client
+        in: query
+        description: Only calls of this agent, by the name it gives (`claude-code`).
+        schema:
+          type: string
+      - name: tool
+        in: query
+        description: Exact name of a tool, a prompt, or the address of a resource.
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only calls of this trace.
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: "`failed`: `tool_error`, `protocol_error` and `lost`. `slow`: longer than `mcp_debug.slow_ms`."
+        schema:
+          type: string
+          enum:
+          - failed
+          - slow
+      - name: q
+        in: query
+        description: A text in the name, the error, or the first 500 characters of the arguments or the answer, among the newest 20,000 calls.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Entries per page, 20 by default, at most 100.
+        schema:
+          type: integer
+      - name: before
+        in: query
+        description: "`meta.next` of the page before."
+        schema:
+          type: string
+      - name: run
+        in: query
+        description: Only calls of this run.
+        schema:
+          type: string
+      - name: service
+        in: query
+        description: "`1`: the other messages instead, such as `initialize`, `tools/list`, `ping`."
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+      responses:
+        '200':
+          description: A page of calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPCallList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags:
+      - MCP debugger
+      operationId: deleteMCPCalls
+      summary: Delete the stored calls with their runs. The servers stay.
+      description: 'A query that cannot be decoded (`%zz`, a bare `;`) is 400 and deletes nothing.'
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Only this project's calls.
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/calls/{id}:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPCall
+      summary: Get one call with its arguments and answer.
+      description: >-
+        Secrets are hidden before anything is stored: `***` stands in their place.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The call's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPCallDetail'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/calls/{id}/answer:
+    get:
+      tags:
+      - MCP debugger
+      operationId: downloadMCPAnswer
+      summary: Download the text of an answer, as much of it as is stored.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The call's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The text.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/runs:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPRuns
+      summary: List runs with their calls, the last active first.
+      description: >-
+        A run is the calls of one question to an agent. The protocol does not name it: calls belong together by the trace id the agent
+        sends (`by: trace`), else by time (`by: time`): the same agent, less than 60 seconds after its last call. With a filter only
+        the matching calls are inside; `calls_total` and `failed` stay those of the run.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: server
+        in: query
+        description: Name or id of a server.
+        schema:
+          type: string
+      - name: client
+        in: query
+        description: Only calls of this agent, by the name it gives (`claude-code`).
+        schema:
+          type: string
+      - name: tool
+        in: query
+        description: Exact name of a tool, a prompt, or the address of a resource.
+        schema:
+          type: string
+      - name: trace_id
+        in: query
+        description: Only calls of this trace.
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: "`failed`: `tool_error`, `protocol_error` and `lost`. `slow`: longer than `mcp_debug.slow_ms`."
+        schema:
+          type: string
+          enum:
+          - failed
+          - slow
+      - name: q
+        in: query
+        description: A text in the name, the error, or the first 500 characters of the arguments or the answer, among the newest 20,000 calls.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Entries per page, 20 by default, at most 100.
+        schema:
+          type: integer
+      - name: before
+        in: query
+        description: "`meta.next` of the page before."
+        schema:
+          type: string
+      - name: calls
+        in: query
+        description: "`0`: runs without `calls` and `calls_more`."
+        schema:
+          type: string
+          enum:
+          - '0'
+      responses:
+        '200':
+          description: A page of runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPRunList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/status:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPStatus
+      summary: Whether the MCP debugger is on, and what it has.
+      description: >-
+        With the module `mcp-debug` off the answer is `enabled: false` alone.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPStatus'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me:
     get:
       tags:
@@ -9649,6 +9920,393 @@ components:
           description: Bytes after the last message that was run. error or a warning says why.
         duration_ms:
           type: number
+    MCPStatus:
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+        content:
+          type: string
+          description: "`keep`, or `names` when no contents are stored."
+        calls:
+          type: integer
+        servers:
+          type: integer
+        dropped:
+          type: integer
+          description: Parts of the record that were not stored because too much came at once.
+        last_call_at:
+          type:
+          - string
+          - 'null'
+        slow_ms:
+          type: integer
+        forward:
+          type: string
+          description: "`any`, `public` or `off`: where servers may be."
+        repeat:
+          type: boolean
+          description: Whether calls can be repeated. Not yet.
+        rules_on:
+          type: integer
+        base_url:
+          type: string
+          description: "Agents reach a server at this address and its name."
+    MCPCallList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MCPCall'
+        meta:
+          type: object
+          properties:
+            next:
+              type:
+              - string
+              - 'null'
+              description: "`before` of the next page."
+            has_more:
+              type: boolean
+    MCPRunList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MCPRun'
+        meta:
+          type: object
+          properties:
+            next:
+              type:
+              - string
+              - 'null'
+              description: "`before` of the next page."
+            has_more:
+              type: boolean
+    MCPRun:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+          description: Names of the called tools.
+        by:
+          type: string
+          description: "`trace` or `time`: how the calls were found to belong together."
+        client:
+          $ref: '#/components/schemas/MCPClient'
+        project:
+          type: string
+        started_at:
+          type: string
+        duration_ms:
+          type: integer
+        calls_total:
+          type: integer
+        failed:
+          type: integer
+        servers:
+          type: array
+          items:
+            type: string
+        trace_id:
+          type:
+          - string
+          - 'null'
+        chat_id:
+          type:
+          - string
+          - 'null'
+        calls:
+          type: array
+          description: The newest 50.
+          items:
+            $ref: '#/components/schemas/MCPCall'
+        calls_more:
+          type: integer
+          description: How many more there are.
+    MCPClient:
+      type:
+      - object
+      - 'null'
+      description: What the agent says about itself.
+      properties:
+        name:
+          type: string
+        title:
+          type:
+          - string
+          - 'null'
+        version:
+          type:
+          - string
+          - 'null'
+    MCPCall:
+      type: object
+      properties:
+        id:
+          type: string
+        run_id:
+          type:
+          - string
+          - 'null'
+        project:
+          type: string
+        server:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            transport:
+              type: string
+        method:
+          type: string
+        name:
+          type:
+          - string
+          - 'null'
+          description: The tool, the prompt, or the address of the resource.
+        source:
+          type: string
+        service:
+          type: boolean
+        state:
+          type: string
+          enum:
+          - running
+          - waiting
+          - listening
+          - ok
+          - tool_error
+          - protocol_error
+          - cancelled
+          - lost
+          description: "`waiting`: for a person's answer. `lost`: no answer came."
+        error:
+          type:
+          - object
+          - 'null'
+          properties:
+            code:
+              type:
+              - integer
+              - 'null'
+            text:
+              type:
+              - string
+              - 'null'
+        http_status:
+          type:
+          - integer
+          - 'null'
+        started_at:
+          type: string
+        duration_ms:
+          type:
+          - integer
+          - 'null'
+          description: Without the time a person was asked.
+        bytes_in:
+          type: integer
+        bytes_out:
+          type: integer
+        rounds:
+          type: integer
+        progress:
+          type:
+          - object
+          - 'null'
+          properties:
+            done:
+              type: number
+            total:
+              type:
+              - number
+              - 'null'
+            message:
+              type:
+              - string
+              - 'null'
+        args_start:
+          type:
+          - string
+          - 'null'
+          description: The first 500 characters.
+        answer_start:
+          type:
+          - string
+          - 'null'
+          description: The first 500 characters.
+        changed:
+          type:
+          - object
+          - 'null'
+          description: Not used yet.
+        content:
+          type: boolean
+          description: "`false`: only names, sizes and times were kept."
+    MCPCallDetail:
+      type: object
+      properties:
+        call:
+          $ref: '#/components/schemas/MCPCall'
+        request:
+          type:
+          - object
+          - 'null'
+          properties:
+            arguments:
+              description: Any JSON.
+            size:
+              type: integer
+            truncated:
+              type: boolean
+            hidden:
+              type: array
+              items:
+                type: string
+        answer:
+          type:
+          - object
+          - 'null'
+          description: "`text` is its first 64 KB. `truncated`: over 1 MB, only the beginning is stored. `twice`: the same data came as a text and as a structure."
+          properties:
+            text:
+              type: string
+            structured:
+              description: Any JSON.
+            blocks:
+              type: array
+              items:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  size:
+                    type: integer
+            size:
+              type: integer
+            chars:
+              type: integer
+            tokens_about:
+              type: integer
+            truncated:
+              type: boolean
+            twice:
+              type: boolean
+        questions:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              text:
+                type: string
+              schema:
+                description: Any JSON.
+              asked_after_ms:
+                type: integer
+              action:
+                description: Any JSON.
+              reply:
+                description: Any JSON.
+        progress:
+          type: array
+          items:
+            type: object
+            properties:
+              at_ms:
+                type: integer
+              done:
+                type: number
+              total:
+                description: Any JSON.
+              message:
+                type: string
+        log:
+          type: array
+          items:
+            type: object
+            properties:
+              at_ms:
+                type: integer
+              level:
+                type: string
+              logger:
+                type: string
+              text:
+                type: string
+        headers:
+          type:
+          - object
+          - 'null'
+          additionalProperties:
+            type: string
+        client:
+          $ref: '#/components/schemas/MCPClient'
+        protocol:
+          type:
+          - string
+          - 'null'
+        trace:
+          type: object
+          properties:
+            id:
+              type:
+              - string
+              - 'null'
+            by:
+              type:
+              - string
+              - 'null'
+        tool_use_id:
+          type:
+          - string
+          - 'null'
+        explain:
+          type:
+          - object
+          - 'null'
+          description: "What a protocol error is: `unknown_tool`, `invalid_params`, `header_mismatch`, `missing_capability`, `unsupported_version`, `method_not_found`, `other`."
+          properties:
+            code:
+              type: integer
+            key:
+              type: string
+        next_ok:
+          type:
+          - object
+          - 'null'
+          description: The next good call of the same tool in the run.
+          properties:
+            id:
+              type: string
+            arguments:
+              description: Any JSON.
+        repeat:
+          type: object
+          properties:
+            can:
+              type: boolean
+            why_not:
+              type:
+              - string
+              - 'null'
     GenAICall:
       type: object
       properties:

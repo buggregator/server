@@ -1,0 +1,133 @@
+// Package mcpdebug is the debugger of MCP servers: it stands between an agent
+// and a server at /mcp/{name}, passes their talk on as it is and keeps every
+// call with its arguments, answer, time and state.
+package mcpdebug
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/secrets"
+	"github.com/buggregator/server/v2/internal/storage"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+// Config is the section mcp_debug of buggregator.yaml.
+type Config struct {
+	Forward string // any, public or off: where servers may be
+	Names   bool   // keep names, sizes and times only, no contents
+	SlowMs  int
+	Servers []ServerConfig
+}
+
+// ServerConfig is an MCP server behind /mcp/{Name}.
+type ServerConfig struct {
+	Name, URL, Project string
+	Names              bool // as Config.Names, for this server
+}
+
+// Module keeps the talks of agents with MCP servers. A call is no event of the
+// feed.
+type Module struct {
+	module.BaseModule
+	cfg         Config
+	servers     map[string]*server // by name
+	client      *http.Client       // nil: forwarding is off
+	instance    string             // stands in the header that finds loops
+	db          *sql.DB
+	rec         *recorder
+	live        *live
+	broadcaster module.Broadcaster
+	stopped     context.Context // done: open exchanges end
+}
+
+var (
+	_ module.Broadcasting             = (*Module)(nil)
+	_ module.ContextUser              = (*Module)(nil)
+	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
+)
+
+var serverName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// New creates the module. A server that cannot be used is left out with a
+// warning: the rest works.
+func New(cfg Config) *Module {
+	m := &Module{cfg: cfg, servers: map[string]*server{}, client: newClient(cfg.Forward), instance: newID(), stopped: context.Background()}
+	m.live = &live{to: func() module.Broadcaster { return m.broadcaster }}
+	for _, c := range cfg.Servers {
+		s, err := newServer(c, cfg.Names)
+		if err == nil && m.servers[c.Name] != nil {
+			err = fmt.Errorf("the name is taken")
+		}
+		if err != nil {
+			slog.Warn("mcp_debug.servers: skipping a server", "name", c.Name, "err", err)
+			continue
+		}
+		m.servers[c.Name] = s
+	}
+	return m
+}
+
+func newServer(c ServerConfig, names bool) (*server, error) {
+	if !serverName.MatchString(c.Name) || c.Name == "mock" {
+		return nil, fmt.Errorf("name: small letters, digits and -, up to 40, and not «mock»")
+	}
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+		return nil, fmt.Errorf("url: the http or https address of the server")
+	}
+	u.Fragment = ""
+	if c.Project == "" {
+		c.Project = "default"
+	}
+	return &server{url: u, keep: !names && !c.Names,
+		row: serverRow{Project: c.Project, Name: c.Name, Transport: "http", Source: "config", Target: secrets.URL(c.URL)}}, nil
+}
+
+func (m *Module) Name() string { return "MCP debugger" }
+func (m *Module) Type() string { return "mcp-debug" }
+
+func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
+	return migrator.AddFromFS("mcpdebug", migrations, "migrations")
+}
+
+func (m *Module) OnInit(db *sql.DB) error {
+	m.db = db
+	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
+	m.rec.queue = newQueue(2000, 64<<20, 200, 100*time.Millisecond, m.store)
+	if err := m.restore(context.Background()); err != nil {
+		return fmt.Errorf("mcp-debug: %w", err)
+	}
+	return nil
+}
+
+// SetBroadcaster implements module.Broadcasting.
+func (m *Module) SetBroadcaster(b module.Broadcaster) { m.broadcaster = b }
+
+// UntilContext implements module.ContextUser: an open subscription must not
+// hold up the stop of the server.
+func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
+
+// Close writes what is still to be written.
+func (m *Module) Close() {
+	if m.rec != nil {
+		m.rec.queue.close()
+	}
+}
+
+func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
+	// Not «/mcp/»: the router would send /mcp there when our own MCP is off.
+	mux.HandleFunc("/mcp/{name}", m.forward)
+	mux.HandleFunc("/mcp/{name}/{rest...}", m.forward)
+	m.registerAPI(mux, protect)
+}

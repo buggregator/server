@@ -13,6 +13,7 @@ import (
 	"github.com/buggregator/server/v2/internal/server/ws"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/httpdumps"
+	"github.com/buggregator/server/v2/modules/mcpdebug"
 	"github.com/buggregator/server/v2/modules/sentry"
 )
 
@@ -35,6 +36,9 @@ func guardedHandlerWith(t *testing.T, origins, hosts []string) (http.Handler, ev
 	registry := module.NewRegistry()
 	registry.Register(sentry.New())
 	registry.Register(httpdumps.New(nil, db))
+	mcpServers := mcpdebug.New(mcpdebug.Config{})
+	registry.Register(mcpServers)
+	t.Cleanup(mcpServers.Close)
 	mux := http.NewServeMux()
 	if err := registry.Init(db, mux, store); err != nil {
 		t.Fatal(err)
@@ -137,6 +141,10 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"openapi operations", evil, "cross-site", "POST", "/api/mocks/import/openapi/operations", "", `{"url":"http://127.0.0.1:1/x"}`, 403, ""},
 		{"openapi import preflight", evil, "cross-site", "OPTIONS", "/api/mocks/import/openapi", "POST", "", 403, ""},
 		{"websocket", evil, "cross-site", "GET", "/connection/websocket", "", "", 403, ""},
+		{"mcp server of the person", evil, "cross-site", "POST", "/mcp/shop", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 403, ""},
+		{"mcp server, no fetch metadata", evil, "", "POST", "/mcp/shop", "", "{}", 403, ""},
+		{"mcp server, asked by an agent", "", "", "POST", "/mcp/shop", "", "{}", 404, ""},
+		{"mcp server, preflight", evil, "cross-site", "OPTIONS", "/mcp/shop", "POST", "", 403, ""},
 		{"no fetch metadata", evil, "", "GET", "/api/events", "", "", 403, ""},
 		{"public ip page", "http://192.168.1.5:8080", "cross-site", "GET", "/api/events", "", "", 403, ""},
 		// Ingestion keeps CORS "*".

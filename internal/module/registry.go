@@ -1,6 +1,7 @@
 package module
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"net/http"
@@ -119,6 +120,15 @@ func (r *Registry) NotifyEventReplaced(old, replacement event.Event) {
 	for _, m := range r.modules {
 		if l, ok := m.(EventReplaceListener); ok {
 			l.OnEventReplaced(old, replacement)
+		}
+	}
+}
+
+// UntilContext gives ctx to the modules that implement ContextUser.
+func (r *Registry) UntilContext(ctx context.Context) {
+	for _, m := range r.modules {
+		if u, ok := m.(ContextUser); ok {
+			u.UntilContext(ctx)
 		}
 	}
 }

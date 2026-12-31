@@ -70,6 +70,7 @@ func (a *App) Run() bool {
 	store, eventService := a.wireEventService()
 
 	mux := http.NewServeMux()
+	a.registry.UntilContext(ctx)
 
 	// Initialize modules (migrations, routes, handlers).
 	if err := a.registry.Init(a.db, mux, store); err != nil {
@@ -230,6 +231,14 @@ func (a *App) Run() bool {
 				"pause_on_first_line":  a.cfg.Xdebug.PauseOnFirstLine,
 				"idle_timeout_seconds": idleSeconds(a.cfg.Xdebug.IdleTimeoutDur),
 			})
+		})))
+	}
+
+	if !a.cfg.Modules.IsEnabled("mcp-debug") {
+		// The page asks this first; with the module off it says how to turn it on.
+		mux.Handle("GET /api/mcp/status", authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"enabled": false})
 		})))
 	}
 

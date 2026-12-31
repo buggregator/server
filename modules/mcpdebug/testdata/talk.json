@@ -1,0 +1,1452 @@
+[
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "supportedVersions": [
+      "2026-07-28"
+     ],
+     "capabilities": {
+      "tools": {
+       "listChanged": true
+      },
+      "resources": {
+       "listChanged": true
+      },
+      "prompts": {
+       "listChanged": true
+      }
+     },
+     "instructions": "Orders of a small shop. Dates and money are in EUR and UTC.",
+     "resultType": "complete",
+     "ttlMs": 0,
+     "cacheScope": "private",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": "server-discover-probe-1"
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "server/discover",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": "server-discover-probe-1",
+   "method": "server/discover",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      },
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "prompts": [
+      {
+       "name": "weekly",
+       "description": "Weekly review of the shop"
+      }
+     ],
+     "resultType": "complete",
+     "ttlMs": 0,
+     "cacheScope": "private",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 0
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "prompts/list",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "prompts/list",
+   "jsonrpc": "2.0",
+   "id": 0,
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      },
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "resources": [
+      {
+       "uri": "shop://rules",
+       "name": "rules",
+       "mimeType": "text/plain"
+      }
+     ],
+     "resultType": "complete",
+     "ttlMs": 0,
+     "cacheScope": "private",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 1
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "resources/list",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "resources/list",
+   "jsonrpc": "2.0",
+   "id": 1,
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      },
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "tools": [
+      {
+       "name": "find_orders",
+       "description": "Find orders by status.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+         "status": {
+          "type": "string",
+          "description": "Order status"
+         },
+         "limit": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "status"
+        ]
+       }
+      },
+      {
+       "name": "sales_report",
+       "description": "Total sales of a month.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+         "month": {
+          "type": "string",
+          "description": "YYYY-MM"
+         }
+        },
+        "required": [
+         "month"
+        ]
+       }
+      },
+      {
+       "name": "export_orders",
+       "description": "Export all orders as JSON.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+       }
+      },
+      {
+       "name": "refund_order",
+       "description": "Refund an order. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the mone",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+         "id": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "id"
+        ]
+       },
+       "annotations": {
+        "destructiveHint": true
+       }
+      }
+     ],
+     "resultType": "complete",
+     "ttlMs": 0,
+     "cacheScope": "private",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 2
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/list",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/list",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      },
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     },
+     "com.anthropic/tool-search": {}
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 2
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/subscriptions/acknowledged",
+    "params": {
+     "notifications": {
+      "toolsListChanged": true,
+      "promptsListChanged": true,
+      "resourcesListChanged": true
+     },
+     "_meta": {
+      "io.modelcontextprotocol/subscriptionId": "listen:0"
+     }
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "subscriptions/listen",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": "listen:0",
+   "method": "subscriptions/listen",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      },
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    },
+    "notifications": {
+     "toolsListChanged": true,
+     "promptsListChanged": true,
+     "resourcesListChanged": true
+    }
+   }
+  },
+  "status": 200,
+  "type": "text/event-stream",
+  "note": "stream closed by the agent"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "tools": [
+      {
+       "name": "find_orders",
+       "description": "Find orders by status.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+         "status": {
+          "type": "string",
+          "description": "Order status"
+         },
+         "limit": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "status"
+        ]
+       }
+      },
+      {
+       "name": "sales_report",
+       "description": "Total sales of a month.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+         "month": {
+          "type": "string",
+          "description": "YYYY-MM"
+         }
+        },
+        "required": [
+         "month"
+        ]
+       }
+      },
+      {
+       "name": "export_orders",
+       "description": "Export all orders as JSON.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+       }
+      },
+      {
+       "name": "refund_order",
+       "description": "Refund an order. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the money back and the order is older than a day. Use this tool only when the customer asked for the mone",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+         "id": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "id"
+        ]
+       },
+       "annotations": {
+        "destructiveHint": true
+       }
+      }
+     ],
+     "resultType": "complete",
+     "ttlMs": 0,
+     "cacheScope": "private",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 3
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/list",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/list",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      },
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     },
+     "com.anthropic/tool-search": {}
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 3
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Invalid input"
+      }
+     ],
+     "isError": true,
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 4
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "find_orders",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/call",
+   "params": {
+    "name": "find_orders",
+    "arguments": {
+     "status": "paid",
+     "limit": 3
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      }
+     },
+     "claudecode/toolUseId": "toolu_01P4kP5AwizPJUhEKfhPXjjw",
+     "progressToken": 4
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 4
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 5,
+     "progress": 1,
+     "total": 6,
+     "message": "week 1"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 5,
+     "progress": 2,
+     "total": 6,
+     "message": "week 2"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 5,
+     "progress": 3,
+     "total": 6,
+     "message": "week 3"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 5,
+     "progress": 4,
+     "total": 6,
+     "message": "week 4"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 5,
+     "progress": 5,
+     "total": 6,
+     "message": "week 5"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 5,
+     "progress": 6,
+     "total": 6,
+     "message": "week 6"
+    }
+   },
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"month\":\"2026-03\",\"orders\":75,\"total\":19470}"
+      }
+     ],
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 5
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "sales_report",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/call",
+   "params": {
+    "name": "sales_report",
+    "arguments": {
+     "month": "2026-03"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      }
+     },
+     "claudecode/toolUseId": "toolu_01HvhqW9SqotijW4nNL22HhQ",
+     "progressToken": 5
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 5
+  },
+  "status": 200,
+  "type": "text/event-stream",
+  "note": "stream closed by the server"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "[\n  {\n    \"id\": 1000,\n    \"customer\": \"Anna Petrova\",\n    \"total\": 20,\n    \"currency\": \"EUR\",\n    \"status\": \"PAID\",\n    \"created\": \"2026-01-01\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1001,\n    \"customer\": \"Ivan Orlov\",\n    \"total\": 57,\n    \"currency\": \"EUR\",\n    \"status\": \"NEW\",\n    \"created\": \"2026-02-02\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1002,\n    \"customer\": \"Maria Klein\",\n    \"total\": 94,\n    \"currency\": \"EUR\",\n    \"status\": \"SENT\",\n    \"created\": \"2026-03-03\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1003,\n    \"customer\": \"Tom Baker\",\n    \"total\": 131,\n    \"currency\": \"EUR\",\n    \"status\": \"BACK\",\n    \"created\": \"2026-04-04\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1004,\n    \"customer\": \"Anna Petrova\",\n    \"total\": 168,\n    \"currency\": \"EUR\",\n    \"status\": \"PAID\",\n    \"created\": \"2026-05-05\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1005,\n    \"customer\": \"Ivan Orlov\",\n    \"total\": 205,\n    \"currency\": \"EUR\",\n    \"status\": \"NEW\",\n    \"created\": \"2026-06-06\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1006,\n    \"customer\": \"Maria Klein\",\n    \"total\": 242,\n    \"currency\": \"EUR\",\n    \"status\": \"SENT\",\n    \"created\": \"2026-07-07\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1007,\n    \"customer\": \"Tom Baker\",\n    \"total\": 279,\n    \"currency\": \"EUR\",\n    \"status\": \"BACK\",\n    \"created\": \"2026-08-08\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1008,\n    \"customer\": \"Anna Petrova\",\n    \"total\": 316,\n    \"currency\": \"EUR\",\n    \"status\": \"PAID\",\n    \"created\": \"2026-09-09\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1009,\n    \"customer\": \"Ivan Orlov\",\n    \"total\": 353,\n    \"currency\": \"EUR\",\n    \"status\": \"NEW\",\n    \"created\": \"2026-10-10\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1010,\n    \"customer\": \"Maria Klein\",\n    \"total\": 390,\n    \"currency\": \"EUR\",\n    \"status\": \"SENT\",\n    \"created\": \"2026-11-11\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1011,\n    \"customer\": \"Tom Baker\",\n    \"total\": 427,\n    \"currency\": \"EUR\",\n    \"status\": \"BACK\",\n    \"created\": \"2026-12-12\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1012,\n    \"customer\": \"Anna Petrova\",\n    \"total\": 464,\n    \"currency\": \"EUR\",\n    \"status\": \"PAID\",\n    \"created\": \"2026-01-13\",\n    \"note\": \"Leave the parcel at the reception desk, call before delivery.\"\n  },\n  {\n    \"id\": 1013,\n    \"customer\": \"Ivan Orlov\",\n    \"total\": 21,\n    \"currency\": \"EUR\",\n    \"st"
+      }
+     ],
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 6
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "export_orders",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/call",
+   "params": {
+    "name": "export_orders",
+    "arguments": {},
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      }
+     },
+     "claudecode/toolUseId": "toolu_01ThvBkkyRN6ux6yvm5rrSPV",
+     "progressToken": 6
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 6
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "[{\"id\":1000,\"customer\":\"Anna Petrova\",\"total\":20,\"currency\":\"EUR\",\"status\":\"PAID\",\"created\":\"2026-01-01\",\"note\":\"Leave the parcel at the reception desk, call before delivery.\"},{\"id\":1004,\"customer\":\"Anna Petrova\",\"total\":168,\"currency\":\"EUR\",\"status\":\"PAID\",\"created\":\"2026-05-05\",\"note\":\"Leave the parcel at the reception desk, call before delivery.\"},{\"id\":1008,\"customer\":\"Anna Petrova\",\"total\":316,\"currency\":\"EUR\",\"status\":\"PAID\",\"created\":\"2026-09-09\",\"note\":\"Leave the parcel at the reception desk, call before delivery.\"}]"
+      }
+     ],
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 7
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "find_orders",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/call",
+   "params": {
+    "name": "find_orders",
+    "arguments": {
+     "status": "PAID",
+     "limit": 3
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      }
+     },
+     "claudecode/toolUseId": "toolu_01Qgvgg58s7zBWDAReFkYo7N",
+     "progressToken": 7
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 7
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "normal",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 8,
+     "progress": 1,
+     "total": 6,
+     "message": "week 1"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 8,
+     "progress": 2,
+     "total": 6,
+     "message": "week 2"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 8,
+     "progress": 3,
+     "total": 6,
+     "message": "week 3"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 8,
+     "progress": 4,
+     "total": 6,
+     "message": "week 4"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 8,
+     "progress": 5,
+     "total": 6,
+     "message": "week 5"
+    }
+   },
+   {
+    "jsonrpc": "2.0",
+    "method": "notifications/progress",
+    "params": {
+     "progressToken": 8,
+     "progress": 6,
+     "total": 6,
+     "message": "week 6"
+    }
+   },
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"month\":\"2026-01\",\"orders\":75,\"total\":19680}"
+      }
+     ],
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 8
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "sales_report",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "claude-code/2.1.358 (sdk-cli)"
+  },
+  "request": {
+   "method": "tools/call",
+   "params": {
+    "name": "sales_report",
+    "arguments": {
+     "month": "2026-01"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "claude-code",
+      "title": "Claude Code",
+      "version": "2.1.358",
+      "description": "Anthropic's agentic coding tool",
+      "websiteUrl": "https://claude.com/claude-code"
+     },
+     "io.modelcontextprotocol/clientCapabilities": {
+      "roots": {
+       "listChanged": true
+      },
+      "elicitation": {
+       "form": {},
+       "url": {}
+      }
+     },
+     "claudecode/toolUseId": "toolu_01RKXca5Rk5NCr7rbbBC8s4D",
+     "progressToken": 8
+    }
+   },
+   "jsonrpc": "2.0",
+   "id": 8
+  },
+  "status": 200,
+  "type": "text/event-stream",
+  "note": "stream closed by the server"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "error": {
+     "code": -32602,
+     "message": "Tool nope not found"
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "nope",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 1,
+   "method": "tools/call",
+   "params": {
+    "name": "nope",
+    "arguments": {},
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Input validation error: Invalid arguments for tool find_orders: status: Invalid input: expected string, received number"
+      }
+     ],
+     "isError": true,
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 2
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "find_orders",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 2,
+   "method": "tools/call",
+   "params": {
+    "name": "find_orders",
+    "arguments": {
+     "status": 5
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "result": {
+     "resultType": "input_required",
+     "inputRequests": {
+      "confirm": {
+       "method": "elicitation/create",
+       "params": {
+        "message": "Refund order 1004?",
+        "requestedSchema": {
+         "type": "object",
+         "properties": {
+          "sure": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "sure"
+         ],
+         "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "mode": "form"
+       }
+      }
+     },
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 3
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "refund_order",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 3,
+   "method": "tools/call",
+   "params": {
+    "name": "refund_order",
+    "arguments": {
+     "id": 1004
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Order 1004 refunded"
+      }
+     ],
+     "resultType": "complete",
+     "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+       "name": "shop",
+       "version": "0.3.0"
+      }
+     }
+    },
+    "jsonrpc": "2.0",
+    "id": 4
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "refund_order",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 4,
+   "method": "tools/call",
+   "params": {
+    "name": "refund_order",
+    "arguments": {
+     "id": 1004
+    },
+    "inputResponses": {
+     "confirm": {
+      "action": "accept",
+      "content": {
+       "sure": true
+      }
+     }
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 200,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "error": {
+     "code": -32021,
+     "message": "Cannot request input 'confirm' (elicitation/create): the request's client capabilities do not declare the required capability",
+     "data": {
+      "requiredCapabilities": {
+       "elicitation": {
+        "form": {}
+       }
+      }
+     }
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "refund_order",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 5,
+   "method": "tools/call",
+   "params": {
+    "name": "refund_order",
+    "arguments": {
+     "id": 1004
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {},
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 400,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "error": {
+     "code": -32022,
+     "message": "Unsupported protocol version: 1900-01-01",
+     "data": {
+      "supported": [
+       "2026-07-28"
+      ],
+      "requested": "1900-01-01"
+     }
+    },
+    "id": 6
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/list",
+   "Mcp-Protocol-Version": "1900-01-01",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 6,
+   "method": "tools/list",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 400,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "error": {
+     "code": -32020,
+     "message": "Bad Request: the request headers and body disagree: the body carries params.name=\"find_orders\" but the Mcp-Name header names \"sales_report\"",
+     "data": {
+      "mismatch": {
+       "header": "sales_report",
+       "body": "the body carries params.name=\"find_orders\" but the Mcp-Name header names \"sales_report\""
+      }
+     }
+    },
+    "id": 7
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/call",
+   "Mcp-Name": "sales_report",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 7,
+   "method": "tools/call",
+   "params": {
+    "name": "find_orders",
+    "arguments": {
+     "status": "PAID"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 400,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [
+   {
+    "jsonrpc": "2.0",
+    "id": 8,
+    "error": {
+     "code": -32601,
+     "message": "Method not found"
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "ping",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 8,
+   "method": "ping",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 404,
+  "type": "application/json"
+ },
+ {
+  "run": "script",
+  "answers": [],
+  "headers": {
+   "Accept": "application/json, text/event-stream",
+   "Authorization": "***",
+   "Content-Type": "application/json",
+   "Mcp-Method": "tools/list",
+   "Mcp-Protocol-Version": "2026-07-28",
+   "User-Agent": "Python-urllib/3.14"
+  },
+  "request": {
+   "jsonrpc": "2.0",
+   "id": 9,
+   "method": "tools/list",
+   "params": {
+    "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {
+      "elicitation": {
+       "form": {}
+      }
+     },
+     "io.modelcontextprotocol/clientInfo": {
+      "name": "script",
+      "version": "1"
+     }
+    }
+   }
+  },
+  "status": 401,
+  "type": ""
+ }
+]

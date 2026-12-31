@@ -78,6 +78,13 @@ type EventReplaceListener interface {
 	OnEventReplaced(old, replacement event.Event)
 }
 
+// ContextUser is an optional Module add-on for modules that hold a request open
+// as long as its client does (a stream). The server stops only when every
+// request has ended: ctx is done when it is about to, and they must end theirs.
+type ContextUser interface {
+	UntilContext(ctx context.Context)
+}
+
 // AgePruner is an optional Module add-on for modules that keep rows with no
 // event card (Sentry logs, metrics, traces). Retention with max_age or
 // max_size_mb calls PruneBefore to delete those rows older than cutoff; it
