@@ -58,6 +58,18 @@ func startServer(t *testing.T) (addr string, send func(eventType, payload string
 	}
 	registry.RegisterProtectedRoutes(mux, auth)
 	serverhttp.RegisterAPI(mux, store, registry.Previews(), es, "test", db, nil, serverhttp.AuthSettings{}, auth, serverhttp.ListLimits{}, nil, nil, serverhttp.MCPSettings{})
+	// What the ingestion does with a Sentry envelope: a trace makes no event.
+	mux.HandleFunc("POST /api/shop/envelope/", func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range registry.Handlers() {
+			if h.Match(r) {
+				if _, err := h.Handle(r); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+		}
+		t.Error("no handler takes the envelope")
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.URL, func(eventType, payload string) {
@@ -97,6 +109,65 @@ func TestClient(t *testing.T) {
 		t.Errorf("%d events, want 3", n)
 	}
 	bg.AssertNoErrors()
+}
+
+func TestClient_Conditions(t *testing.T) {
+	addr, send := startServer(t)
+	bg := bgtest.New(t, bgtest.WithURL(addr), bgtest.WithToken("secret"))
+	send("monolog", `{"message":"order 17 paid","level_name":"INFO","channel":"shop"}`)
+	send("monolog", `{"message":"card declined","level_name":"ERROR","channel":"shop"}`)
+
+	for name, q := range map[string]bgtest.Query{
+		"where":            {Where: url.Values{"level": {"info", "debug"}, "channel": {"SH*"}}},
+		"where in filters": {Filters: url.Values{"where[level]": {"info"}}},
+		"search":           {Search: "paid order"},
+		"match":            {Match: `order \d+ paid`},
+	} {
+		if ev := bg.WaitForEvent(q); !strings.Contains(string(ev.Payload), "order 17 paid") {
+			t.Errorf("%s: %s", name, ev.Payload)
+		}
+	}
+	f := &fakeT{TB: t}
+	refused := bgtest.New(f, bgtest.WithURL(addr), bgtest.WithToken("secret"))
+	f.run(func() { refused.WaitForEvent(bgtest.Query{Where: url.Values{"level": nil}}) })
+	if len(f.msgs) != 1 || !strings.Contains(f.msgs[0], "HTTP 400") {
+		t.Errorf("a field without values: %v", f.msgs)
+	}
+
+	if line := bg.WaitForLog(bgtest.LogQuery{Level: "error,fatal", Channel: "shop"}); line.Body != "card declined" || line.Level != "error" || line.Source != "monolog" {
+		t.Errorf("log = %+v", line)
+	}
+	if lines := bg.WaitForLogs(2, bgtest.LogQuery{}); len(lines) != 2 || lines[0].Body != "order 17 paid" {
+		t.Errorf("logs = %+v", lines)
+	}
+	if line := bg.WaitForLog(bgtest.LogQuery{Match: "^order"}); line.Body != "order 17 paid" {
+		t.Errorf("log by match = %+v", line)
+	}
+}
+
+func TestClient_Trace(t *testing.T) {
+	addr, _ := startServer(t)
+	bg := bgtest.New(t, bgtest.WithURL(addr), bgtest.WithToken("secret"))
+	const id = "0af7651916cd43dd8448eb211c80319c"
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		body := `{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc"}
+{"type":"transaction"}
+{"type":"transaction","event_id":"9ec79c33ec9942ab8353589fcb2e04dc","transaction":"POST /checkout","start_timestamp":1000,"timestamp":1000.5,"contexts":{"trace":{"trace_id":"` + id + `","span_id":"aaaaaaaaaaaaaaaa","op":"http.server","status":"ok"}},"spans":[{"trace_id":"` + id + `","span_id":"bbbbbbbbbbbbbbbb","parent_span_id":"aaaaaaaaaaaaaaaa","op":"db.sql.query","description":"SELECT 1","start_timestamp":1000,"timestamp":1000.1,"data":{"db.system":"mysql"}}]}`
+		resp, err := http.Post(addr+"/api/shop/envelope/", "application/x-sentry-envelope", strings.NewReader(body))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		resp.Body.Close()
+	}()
+	trace := bg.WaitForTrace(bgtest.TraceQuery{
+		Name: "post /check*", HasRoot: true, MinDuration: 500 * time.Millisecond, MinSpans: 2,
+		Spans: []bgtest.Span{{Op: "http.server"}, {Op: "db*", Attributes: map[string]any{"db.system": "mysql"}}},
+	})
+	if trace.TraceID != id || trace.Name != "POST /checkout" || trace.SpanCount != 2 || trace.DurationMS != 500 || trace.TransactionID == "" {
+		t.Errorf("trace = %+v", trace)
+	}
 }
 
 // fakeT records failures instead of failing the real test.

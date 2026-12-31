@@ -28,6 +28,27 @@ test('sign up', async ({ page }) => {
 ```
 
 Also `waitForSms`, `waitForEvents(count, …)`, `extractLinks`. Types are included.
+
+With Buggregator v2.25.0+ you can also wait by the fields of an event, for log lines and for traces:
+
+```ts
+await bg.waitForEvent({ type: 'smtp', where: { to: '*@example.com', subject: 'Welcome*' }, since });
+await bg.waitForEvent({ type: 'monolog', match: 'order \\d+ paid', since });
+
+await bg.waitForLog({ level: 'error', search: 'payment declined', since });
+
+// The request is done, and it queried MySQL
+const trace = await bg.waitForTrace({
+  name: 'POST /checkout',
+  hasRoot: true,
+  spans: { op: 'db*', attributes: { 'db.system': 'mysql' } },
+  since,
+});
+expect(trace.n_plus_one_count).toBe(0);
+```
+
+`waitForLogs(count, …)` and `waitForTraces(count, …)` wait for several.
+
 With auth on, set `BUGGREGATOR_TOKEN`.
 
 It is an ES module. Jest must transform it: [how to set it up](https://docs.buggregator.dev/guides/testing.html#playwright-vitest-jest).

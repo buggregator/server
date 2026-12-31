@@ -48,6 +48,58 @@ test('waits for an SMS and an HTTP dump', async () => {
   assert.equal((await bg.waitForEvents(2, { project, since })).length, 2);
 });
 
+const id = () => crypto.randomUUID().replaceAll('-', '');
+const envelope = (item, payload) => fetch(`${bg.url}/api/${project}/envelope/`, {
+  method: 'POST',
+  body: [{ event_id: id() }, item, payload].map((line) => JSON.stringify(line)).join('\n'),
+  headers: { 'Content-Type': 'application/x-sentry-envelope', 'X-Sentry-Auth': 'Sentry sentry_version=7, sentry_key=key' },
+});
+
+test('waits by the fields and the text of an event', async () => {
+  const query = { type: 'http-dump', project, since: await bg.cursor() };
+  const dump = { 'X-Buggregator-Event': 'http-dump', 'X-Buggregator-Project': project };
+  await post('/orders/17', { event: 'order.paid' }, dump);
+  await post('/cards/18', { event: 'card.declined' }, dump);
+
+  const paid = async (q) => assert.match(JSON.stringify(await bg.waitForEvent({ ...query, ...q })), /order\.paid/);
+  await paid({ where: { method: ['put', 'post'], path: '*ORDERS/*' } });
+  await paid({ filters: { 'where[path]': '*orders/17' } });
+  await paid({ search: 'paid order' });
+  await paid({ match: 'order\\.(paid|sent)' });
+  assert.equal((await bg.waitForEvents(1, { ...query, where: { path: '*orders/*' } })).length, 1);
+  await assert.rejects(bg.waitForEvent({ ...query, where: { path: undefined } }), TypeError);
+  await assert.rejects(bg.waitForEvent({ ...query, where: { path: '*refunds*' }, timeout: 50 }), { status: 408 });
+});
+
+test('waits for log lines and for a trace', async () => {
+  const since = await bg.cursor();
+  const now = Date.now() / 1000;
+  const traceId = id();
+  await envelope({ type: 'log', item_count: 2, content_type: 'application/vnd.sentry.items.log+json' }, {
+    items: [
+      { timestamp: now - 2, trace_id: traceId, level: 'info', body: 'order 17 paid', attributes: {} },
+      { timestamp: now - 1, trace_id: traceId, level: 'error', body: 'card declined', attributes: {} },
+    ],
+  });
+  assert.equal((await bg.waitForLog({ level: ['error', 'fatal'], traceId, project, since })).body, 'card declined');
+  assert.equal((await bg.waitForLog({ match: 'order \\d+', project, since })).level, 'info');
+  assert.deepEqual((await bg.waitForLogs(2, { source: 'sentry', project, since })).map((l) => l.level), ['info', 'error']);
+
+  const waiting = bg.waitForTrace({
+    traceId, name: 'POST /check*', hasRoot: true, spans: { op: 'db*', attributes: { 'db.system': 'mysql' } }, project, since,
+  });
+  const span = { trace_id: traceId, start_timestamp: now - 1, timestamp: now };
+  await envelope({ type: 'transaction' }, {
+    type: 'transaction', event_id: id(), transaction: 'POST /checkout', start_timestamp: now - 1, timestamp: now,
+    contexts: { trace: { trace_id: traceId, span_id: 'aaaaaaaaaaaaaaaa', op: 'http.server', status: 'ok' } },
+    spans: [{ ...span, span_id: 'bbbbbbbbbbbbbbbb', parent_span_id: 'aaaaaaaaaaaaaaaa', op: 'db.sql.query', description: 'SELECT 1', data: { 'db.system': 'mysql' } }],
+  });
+  const trace = await waiting;
+  assert.equal(trace.trace_id, traceId);
+  assert.equal(trace.transaction_name, 'POST /checkout');
+  assert.equal(trace.span_count, 2);
+});
+
 test('times out with status 408', async () => {
   await assert.rejects(bg.waitForSms({ to: 'nobody', since: await bg.cursor(), timeout: 50 }), { status: 408 });
 });
