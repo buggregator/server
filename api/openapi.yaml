@@ -2441,7 +2441,7 @@ paths:
               properties:
                 url:
                   type: string
-                  description: "The http or https address. The server's `target` as it is shown keeps the address."
+                  description: "The http or https address. The server's `target`, sent back as it is shown, keeps the address with its hidden key; any other address with `***` in it is 400."
                   example: http://127.0.0.1:18700/mcp
                 project:
                   type: string

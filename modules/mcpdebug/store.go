@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/retention"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // clearBatch bounds one transaction of a deletion: others store meanwhile.
@@ -206,14 +207,15 @@ func (m *Module) clear(project string) ([]string, error) {
 // deleteWhere deletes calls in batches: others store meanwhile. It returns how
 // many, and of which projects.
 func (m *Module) deleteWhere(ctx context.Context, where string, args ...any) (n int, projects []string, err error) {
-	for {
-		ids, err := m.texts(ctx, `SELECT id FROM mcp_calls WHERE `+where+` LIMIT ?`, append(slices.Clone(args), clearBatch)...)
+	err = storage.InBatches(ctx, func(size int) (bool, error) {
+		size = min(size, clearBatch)
+		ids, err := m.texts(ctx, `SELECT id FROM mcp_calls WHERE `+where+` LIMIT ?`, append(slices.Clone(args), size)...)
 		if err != nil || len(ids) == 0 {
-			return n, projects, err
+			return false, err
 		}
 		of, err := m.deleteCalls(ctx, ids)
 		if err != nil {
-			return n, projects, err
+			return false, err
 		}
 		n += len(ids)
 		for _, p := range of {
@@ -221,7 +223,9 @@ func (m *Module) deleteWhere(ctx context.Context, where string, args ...any) (n 
 				projects = append(projects, p)
 			}
 		}
-	}
+		return len(ids) == size, nil
+	})
+	return n, projects, err
 }
 
 // deleteCalls deletes calls with their parts, and the runs they leave empty. A

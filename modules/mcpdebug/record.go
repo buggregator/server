@@ -737,8 +737,8 @@ func (l *link) answer(c *call, m *message) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.done() && c.State != stateLost {
-		return // cancelled meanwhile
+	if c.done() && c.State != stateLost || c.srv.gone {
+		return // cancelled or deleted meanwhile
 	}
 	c.BytesOut += m.size
 	if m.Error != nil {
@@ -833,6 +833,9 @@ func (c *call) end(state string) {
 		c.run.open--
 	}
 	of := c.run.of[c.ServerID]
+	if of == nil {
+		of = &share{} // the server is deleted
+	}
 	if isFailed(was) {
 		c.run.Failed--
 		of.failed--
@@ -1071,6 +1074,8 @@ func (r *recorder) dropServer(row serverRow) {
 	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return c.ServerID == id })
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return c.ServerID == id })
 	r.queue.Put(write{drop: &row}, 0, true)
+	// The writer does the same to the stored runs. They are not written here: one
+	// may be deleted with its calls by now.
 	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool {
 		of := run.of[id]
 		if of == nil {
@@ -1079,11 +1084,6 @@ func (r *recorder) dropServer(row serverRow) {
 		delete(run.of, id)
 		run.Calls, run.Failed = run.Calls-of.calls, run.Failed-of.failed
 		run.Servers = slices.DeleteFunc(slices.Clone(run.Servers), func(name string) bool { return name == row.Name })
-		if run.Calls <= 0 {
-			return true
-		}
-		left := run.runRow
-		r.queue.Put(write{run: &left}, 0, true)
-		return false
+		return run.Calls <= 0
 	})
 }

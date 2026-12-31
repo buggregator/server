@@ -41,10 +41,12 @@ func TestCap(t *testing.T) {
 			}
 			exec(`CREATE TABLE things (id TEXT PRIMARY KEY, at INTEGER, size INTEGER, busy INTEGER DEFAULT 0)`)
 			exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1200) INSERT INTO things SELECT printf('%05d', i), i, 10, i = 0 FROM n`)
+			steps := 0
 			c := Cap{DB: db, Table: "things", Time: "at", Size: "size", Where: "busy = 0", MaxRows: tt.maxRows, MaxBytes: tt.maxBytes,
 				Delete: func(ctx context.Context, ids []string) error {
-					if len(ids) > batch {
-						t.Errorf("%d rows at once", len(ids))
+					// As storage.InBatches says: 50 first, then by the time it takes.
+					if steps++; len(ids) > batch || steps == 1 && len(ids) > 50 {
+						t.Errorf("%d rows at once in step %d", len(ids), steps)
 					}
 					_, err := db.ExecContext(ctx, `DELETE FROM things WHERE id IN ('`+strings.Join(ids, "','")+`')`)
 					return err

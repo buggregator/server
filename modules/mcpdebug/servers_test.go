@@ -84,6 +84,13 @@ func TestServers_PutAndDelete(t *testing.T) {
 	if n := s.count(`SELECT COUNT(*) FROM mcp_servers WHERE url LIKE '%hunter2'`); n != 1 {
 		t.Error("the key is lost")
 	}
+	// Changed where the key is hidden, it is refused, not stored without it.
+	for _, bad := range []string{"/other?api_key=***", "/mcp?api_key=%2A%2A%2A"} {
+		s.put("shop", fmt.Sprintf(`{"url": "%s%s"}`, u, bad), 400)
+	}
+	if n := s.count(`SELECT COUNT(*) FROM mcp_servers WHERE url LIKE '%hunter2'`); n != 1 {
+		t.Error("the key is lost")
+	}
 	// Another address is another server until it speaks.
 	card = s.put("shop", fmt.Sprintf(`{"url": "%s/other"}`, u), 200)
 	check(t, card, "sales", "project")
@@ -222,6 +229,18 @@ func TestServers_Restart(t *testing.T) {
 	if code := again.ask("crm", callOrders); code != 200 {
 		t.Errorf("an added server after a restart: %d", code)
 	}
+
+	// Out of the file again, the added one is back.
+	third := standOn(t, db, Config{})
+	for _, v := range third.list("servers") {
+		if at(v, "name") == "shop" {
+			check(t, v, "api", "source")
+			check(t, v, u+"/a", "target")
+		}
+	}
+	if code := third.ask("shop", callOrders); code != 200 {
+		t.Errorf("an added server the file had for a while: %d", code)
+	}
 }
 
 // TestServers_DeleteSharedRun: a run keeps the calls of other servers, also
@@ -276,6 +295,23 @@ func TestServers_DeleteSharedRun(t *testing.T) {
 	}
 	if n := s.count(`SELECT (SELECT COUNT(*) FROM mcp_servers WHERE id = ?1) + (SELECT COUNT(*) FROM mcp_parts WHERE call_id NOT IN (SELECT id FROM mcp_calls))`, id); n != 0 {
 		t.Errorf("%d rows of the deleted server", n)
+	}
+}
+
+// TestServers_DeleteAfterPrune: runs that are deleted already do not come back.
+func TestServers_DeleteAfterPrune(t *testing.T) {
+	u := upstream(t, func(w http.ResponseWriter, _ *http.Request) { answerJSONBody(w, 200, okAnswer) })
+	s := newStand(t, Config{Servers: []ServerConfig{{Name: "stay", URL: u}}})
+	id := at(s.put("gone", fmt.Sprintf(`{"url": %q}`, u), 200), "id").(string)
+	s.ask("stay", callOrders)
+	s.ask("gone", callOrders)
+	s.m.rec.queue.Flush()
+	if n, err := s.m.PruneBefore(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 2 {
+		t.Fatalf("%d deleted, %v", n, err)
+	}
+	s.api("DELETE", "servers/"+id, 200)
+	if n := s.count(`SELECT COUNT(*) FROM mcp_runs`); n != 0 {
+		t.Errorf("%d runs without calls", n)
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/secrets"
 )
 
 // find is the server behind /mcp/{name}: its address, and the address as it
@@ -25,9 +27,9 @@ func (m *Module) find(name string) (s *server, address *url.URL, shown string) {
 }
 
 // restoreAdded puts the servers added over the API back behind /mcp/{name}. A
-// name the file has is the file's.
+// name the file has is the file's; the address waits until it is not.
 func (m *Module) restoreAdded(ctx context.Context) error {
-	rows, err := m.db.QueryContext(ctx, `SELECT project, name, url FROM mcp_servers WHERE source = 'api' AND url != '' ORDER BY first_seen, id`)
+	rows, err := m.db.QueryContext(ctx, `SELECT project, name, url FROM mcp_servers WHERE url != '' ORDER BY first_seen, id`)
 	if err != nil {
 		return err
 	}
@@ -59,6 +61,9 @@ func (m *Module) restoreAdded(ctx context.Context) error {
 			return err
 		}
 		s.told = s.row.face
+		if err := saveServer(ctx, m.db, &s.row); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -76,11 +81,11 @@ func newAdded(c ServerConfig, names bool) (*server, error) {
 // not about this one.
 func (m *Module) loadServer(ctx context.Context, row *serverRow) (transport string, err error) {
 	var seen sql.NullInt64
-	var target string
+	var target, added string
 	old := *row
-	err = m.db.QueryRowContext(ctx, `SELECT id, transport, target, title, version, protocol, instructions, capabilities, last_seen, state, tools, resources, prompts
+	err = m.db.QueryRowContext(ctx, `SELECT id, transport, target, title, version, protocol, instructions, capabilities, last_seen, state, tools, resources, prompts, url
 		FROM mcp_servers WHERE project = ? AND name = ?`, row.Project, row.Name).Scan(&old.ID, &transport, &target, &old.Title, &old.Version, &old.Protocol,
-		&old.Instructions, &old.Capabilities, &seen, &old.State, &old.Tools, &old.Resources, &old.Prompts)
+		&old.Instructions, &old.Capabilities, &seen, &old.State, &old.Tools, &old.Resources, &old.Prompts, &added)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -89,6 +94,9 @@ func (m *Module) loadServer(ctx context.Context, row *serverRow) (transport stri
 	}
 	if seen.Valid {
 		old.Seen = time.UnixMilli(seen.Int64)
+	}
+	if old.URL == "" {
+		old.URL = added
 	}
 	if target != row.Target {
 		old.unlearn()
@@ -132,6 +140,9 @@ func (m *Module) putServer(r *http.Request) (any, error) {
 			c.Project = was.Project
 		}
 	}
+	if plain, err := url.QueryUnescape(c.URL); c.URL != was.URL && (strings.Contains(c.URL, secrets.Mark) || err == nil && strings.Contains(plain, secrets.Mark)) {
+		return nil, inputError("url: " + secrets.Mark + " stands for a hidden key: give the whole address with its key again")
+	}
 	s, err := newAdded(c, m.cfg.Names)
 	if err != nil {
 		return nil, inputError(err.Error())
@@ -170,6 +181,9 @@ func (m *Module) putServer(r *http.Request) (any, error) {
 	m.rec.queue.Put(cur.written(), 0, true)
 	m.rec.mu.Unlock()
 	m.rec.queue.Flush()
+	if was.Project != "" && was.Project != s.row.Project {
+		m.live.changed(was.Project)
+	}
 	var stored string
 	if err := m.db.QueryRowContext(r.Context(), `SELECT url FROM mcp_servers WHERE id = ?`, id).Scan(&stored); err != nil || stored != c.URL {
 		return nil, fmt.Errorf("the server works, but is not stored: it is gone after a restart")

@@ -33,7 +33,8 @@ const (
 
 // addressPolicy says where a server may be in a mode of mcp_debug.forward.
 func addressPolicy(mode string) netguard.Policy {
-	if mode == "any" || mode == "" {
+	switch mode {
+	case "any", "", "off": // off: nothing is dialled
 		return netguard.AnyAddress
 	}
 	return netguard.PublicOnly

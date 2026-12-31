@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // capSlack: a table over its limit goes down by a part of the limit more, so
@@ -23,7 +25,8 @@ type Cap struct {
 	Where    string // the rows that may go
 	MaxRows  int    // 0: any number
 	MaxBytes int64  // 0: any size
-	// Delete deletes up to 500 rows with all that goes with them.
+	// Delete deletes up to 500 rows with all that goes with them. Trim calls it
+	// in storage.InBatches: the other writers get their turn.
 	Delete func(ctx context.Context, ids []string) error
 
 	counted bool
@@ -56,23 +59,26 @@ func (c *Cap) Trim(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	total := 0
-	for c.over(true) {
-		ids, err := c.oldest(ctx)
+	err := storage.InBatches(ctx, func(size int) (bool, error) {
+		ids, err := c.oldest(ctx, min(size, batch))
 		if err != nil || len(ids) == 0 {
-			return total, err
+			return false, err
 		}
 		if err := c.Delete(ctx, ids); err != nil {
-			c.counted = false
-			return total, err
+			return false, err
 		}
 		total += len(ids)
+		return c.over(true), nil
+	})
+	if err != nil {
+		c.counted = false
 	}
-	return total, nil
+	return total, err
 }
 
-// oldest are the next rows to go, up to a batch, and takes them off the count.
-func (c *Cap) oldest(ctx context.Context) ([]string, error) {
-	rows, err := c.DB.QueryContext(ctx, `SELECT id, `+c.Size+` FROM `+c.Table+` WHERE `+c.Where+` ORDER BY `+c.Time+`, id LIMIT ?`, batch)
+// oldest are the next rows to go, up to most, and takes them off the count.
+func (c *Cap) oldest(ctx context.Context, most int) ([]string, error) {
+	rows, err := c.DB.QueryContext(ctx, `SELECT id, `+c.Size+` FROM `+c.Table+` WHERE `+c.Where+` ORDER BY `+c.Time+`, id LIMIT ?`, most)
 	if err != nil {
 		return nil, err
 	}
