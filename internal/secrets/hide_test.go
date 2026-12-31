@@ -136,8 +136,6 @@ func TestJSON_Deep(t *testing.T) {
 	start := time.Now()
 	Text("token: [" + strings.Repeat(`\\`, 1<<17))
 	Text(strings.Repeat("token: [", 1<<14))
-	Text(strings.Repeat(`"Cookie: a" `, 32000))
-	Text(strings.Repeat("cookie:)", 32000))
 	JSON([]byte(strings.Repeat(`{"password":{"type":"string","description":`, 4000) + `"x"` + strings.Repeat("}}", 4000)))
 	out, _ := JSON([]byte(in))
 	if want := strings.Replace(in, `"x"`, `"***"`, 1); string(out) != want {
@@ -278,6 +276,24 @@ func TestText_HeaderWithLostScheme(t *testing.T) {
 	for _, in := range []string{`Authorization: undefined`, "Authorization: null\nHost: x", `{"Authorization": null, "page": 2} cut`} {
 		if got := Text(in); got != in {
 			t.Errorf("Text(%q) = %q", in, got)
+		}
+	}
+}
+
+// Many headers on one line: 8 times the text takes about 8 times the time.
+func TestText_ManyHeadersInOneLine(t *testing.T) {
+	for _, header := range []string{`"Cookie: a" `, "cookie:)"} {
+		took := func(n int) time.Duration {
+			s, best := strings.Repeat(header, n), time.Hour
+			for range 3 {
+				start := time.Now()
+				Text(s)
+				best = min(best, time.Since(start))
+			}
+			return best
+		}
+		if small, big := took(2000), took(16000); big > 30*small {
+			t.Errorf("%q: 2000 take %v, 16000 %v", header, small, big)
 		}
 	}
 }
