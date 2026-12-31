@@ -155,7 +155,7 @@ func (s *stand) request(ctx context.Context, method, path, body string, headers 
 // api asks the API when all that was recorded is stored.
 func (s *stand) api(method, path string, want int) map[string]any {
 	s.t.Helper()
-	s.m.rec.queue.flush()
+	s.m.rec.queue.Flush()
 	resp, err := http.DefaultClient.Do(s.request(context.Background(), method, "/api/mcp/"+path, ""))
 	if err != nil {
 		s.t.Fatal(err)
