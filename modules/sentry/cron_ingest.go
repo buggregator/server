@@ -12,27 +12,45 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/phpjson"
 )
 
 // sentryCheckIn is a check_in envelope item, also the JSON body of the cron
 // HTTP endpoint.
 type sentryCheckIn struct {
-	CheckInID     string   `json:"check_in_id"`
-	MonitorSlug   string   `json:"monitor_slug"`
-	Status        string   `json:"status"`
-	Environment   string   `json:"environment"`
-	Duration      *float64 `json:"duration"`
-	MonitorConfig *struct {
-		Schedule *struct {
-			Type  string          `json:"type"`
-			Value json.RawMessage `json:"value"`
-			Unit  string          `json:"unit"`
-		} `json:"schedule"`
-		CheckinMargin *float64 `json:"checkin_margin"`
-		MaxRuntime    *float64 `json:"max_runtime"`
-		Timezone      *string  `json:"timezone"`
-	} `json:"monitor_config"`
-	Contexts Contexts `json:"contexts"`
+	CheckInID     string               `json:"check_in_id"`
+	MonitorSlug   string               `json:"monitor_slug"`
+	Status        string               `json:"status"`
+	Environment   string               `json:"environment"`
+	Duration      *float64             `json:"duration"`
+	MonitorConfig *sentryMonitorConfig `json:"monitor_config"`
+	Contexts      Contexts             `json:"contexts"`
+}
+
+type sentryMonitorConfig struct {
+	Schedule      *sentrySchedule `json:"schedule"`
+	CheckinMargin *float64        `json:"checkin_margin"`
+	MaxRuntime    *float64        `json:"max_runtime"`
+	Timezone      *string         `json:"timezone"`
+}
+
+// UnmarshalJSON takes [] (an empty PHP array) as a config that sets nothing.
+func (c *sentryMonitorConfig) UnmarshalJSON(data []byte) error {
+	type plain sentryMonitorConfig
+	return phpjson.Unmarshal(data, (*plain)(c))
+}
+
+type sentrySchedule struct {
+	Type  string          `json:"type"`
+	Value json.RawMessage `json:"value"`
+	Unit  string          `json:"unit"`
+}
+
+// UnmarshalJSON takes [] (an empty PHP array) as an empty schedule.
+func (s *sentrySchedule) UnmarshalJSON(data []byte) error {
+	type plain sentrySchedule
+	return phpjson.Unmarshal(data, (*plain)(s))
 }
 
 func (s sentryCheckIn) checkIn(project, envEnvironment string) cronCheckIn {
@@ -53,7 +71,8 @@ func (s sentryCheckIn) checkIn(project, envEnvironment string) cronCheckIn {
 	}
 	if mc := s.MonitorConfig; mc != nil {
 		cfg := &cronConfig{Timezone: mc.Timezone, CheckinMargin: minutes(mc.CheckinMargin), MaxRuntime: minutes(mc.MaxRuntime)}
-		if sc := mc.Schedule; sc != nil {
+		// An empty schedule sets nothing: the monitor keeps the one it has.
+		if sc := mc.Schedule; sc != nil && (sc.Type != "" || len(sc.Value) > 0) {
 			cfg.Schedule = &cronSchedule{Type: sc.Type, Value: rawScalar(sc.Value), Unit: sc.Unit}
 			if sc.Type == scheduleCrontab {
 				cfg.Schedule.Unit = ""
