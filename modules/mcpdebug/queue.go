@@ -128,6 +128,7 @@ func (q *queue[T]) writeBatch() bool {
 	q.mu.Unlock()
 	if n > 0 {
 		q.write(items)
+		clear(items) // the rest of the queue holds the same array
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()

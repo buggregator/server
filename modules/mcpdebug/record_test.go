@@ -611,7 +611,7 @@ func TestRecord_ClosedThenCancelled(t *testing.T) {
 func TestRecord_BrokenIsLetGo(t *testing.T) {
 	now := time.Now()
 	r := &recorder{now: func() time.Time { return now }, broken: []*call{{ended: now.Add(-resumeFor)}, {id: "1", ended: now}}}
-	if r.takeBroken("", "") != nil || len(r.broken) != 1 || r.takeBroken("", "1") == nil || len(r.broken) != 0 {
+	if r.takeBroken("", "", false) != nil || len(r.broken) != 1 || r.takeBroken("", "1", false) == nil || len(r.broken) != 0 {
 		t.Errorf("%d are kept", len(r.broken))
 	}
 }
@@ -637,4 +637,30 @@ func TestClose_AfterFailedInit(t *testing.T) {
 		t.Error("it began without its tables")
 	}
 	m.Close()
+}
+
+// TestRecord_BrokenThenTimeout: the server breaks the stream, and the agent
+// cancels when its own time is out. The break stays the end of the call.
+func TestRecord_BrokenThenTimeout(t *testing.T) {
+	s := shop(t, func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "cancelled") {
+			w.WriteHeader(202)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, ": hi\n\n")
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	})
+	legacy := []string{"Mcp-Session-Id", "s1", "Mcp-Protocol-Version", "2025-11-25"}
+	resp, err := http.DefaultClient.Do(s.request(t.Context(), "POST", "/mcp/shop", callFind, legacy...))
+	if err == nil {
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	s.until("lost")
+	s.post(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"Request timed out"}}`, legacy...)
+	check(t, s.call(), "lost", "call", "state")
+	check(t, s.call(), "unexpected EOF", "call", "error", "text")
+	check(t, s.list("runs")[0], 1, "failed")
 }

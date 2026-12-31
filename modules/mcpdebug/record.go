@@ -167,6 +167,7 @@ type call struct {
 	logs       int
 	shown      time.Time // progress was
 	ended      time.Time
+	left       bool // the agent closed the exchange
 }
 
 func (c *call) done() bool { return !c.ended.IsZero() }
@@ -508,8 +509,9 @@ func (l *link) cancelled(p *params) {
 			return
 		}
 	}
-	// The agent closed the stream first: the call is «lost» already.
-	if c := r.takeBroken(key, id); c != nil {
+	// The agent closed the stream first: the call is «lost» already. One that
+	// the server broke stays so: the agent only ran out of patience.
+	if c := r.takeBroken(key, id, true); c != nil {
 		c.roundStart, c.Error = r.now(), ""
 		c.end(stateCancelled)
 		c.save(nil, true)
@@ -569,14 +571,15 @@ func (l *link) callOf(id string) *call {
 	if id == "" && len(l.calls) == 1 && !l.calls[0].done() && l.calls[0].State != stateWaiting {
 		return l.calls[0]
 	}
-	return r.takeBroken(l.sessionKey(), id)
+	return r.takeBroken(l.sessionKey(), id, false)
 }
 
-// takeBroken finds the call whose stream ended without an answer.
-func (r *recorder) takeBroken(session, id string) *call {
+// takeBroken finds the call whose stream ended without an answer, with left
+// only if the agent closed it.
+func (r *recorder) takeBroken(session, id string, left bool) *call {
 	r.dropBroken()
 	for i, c := range slices.Backward(r.broken) {
-		if c.session == session && c.id == id {
+		if c.session == session && c.id == id && (c.left || !left) {
 			r.broken = slices.Delete(r.broken, i, i+1)
 			return c
 		}
@@ -931,6 +934,7 @@ func (l *link) end(by ending, why string) {
 			}
 		}
 		if state == stateLost && by != byStop && c.Protocol < modern {
+			c.left = by == byAgent
 			r.dropBroken()
 			r.broken = append(r.broken, c)
 			if len(r.broken) > maxRemembered {
