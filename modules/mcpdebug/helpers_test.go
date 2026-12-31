@@ -52,7 +52,10 @@ type stand struct {
 	url  string
 	stop context.CancelFunc
 	told *notices
+	over sync.Map // exchangeHeader: a channel, closed at the end of the exchange
 }
+
+const exchangeHeader = "X-Test-Exchange"
 
 // newStand is Buggregator with these servers behind /mcp/{name}.
 func newStand(t *testing.T, cfg Config) *stand {
@@ -81,7 +84,13 @@ func standOn(t *testing.T, db *sql.DB, cfg Config) *stand {
 		t.Fatal(err)
 	}
 	reg.RegisterProtectedRoutes(mux, func(h http.Handler) http.Handler { return h })
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if over, ok := s.over.LoadAndDelete(r.Header.Get(exchangeHeader)); ok {
+			defer close(over.(chan struct{}))
+		}
+		r.Header.Del(exchangeHeader)
+		mux.ServeHTTP(w, r)
+	}))
 	s.url = srv.URL
 	t.Cleanup(func() {
 		stop()
@@ -106,10 +115,14 @@ func upstream(t *testing.T, h http.HandlerFunc) string {
 	return srv.URL
 }
 
-// post sends a message to /mcp/shop as an agent of the modern protocol.
+// post sends a message to /mcp/shop as an agent of the modern protocol. It
+// returns when the exchange is recorded: the agent has its answer before.
 func (s *stand) post(body string, headers ...string) (*http.Response, string) {
 	s.t.Helper()
-	resp, err := http.DefaultClient.Do(s.request(context.Background(), "POST", "/mcp/shop", body, headers...))
+	req, id, over := s.request(context.Background(), "POST", "/mcp/shop", body, headers...), newID(), make(chan struct{})
+	s.over.Store(id, over)
+	req.Header.Set(exchangeHeader, id)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -118,6 +131,7 @@ func (s *stand) post(body string, headers ...string) (*http.Response, string) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	<-over
 	return resp, string(got)
 }
 

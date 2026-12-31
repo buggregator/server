@@ -13,12 +13,14 @@ import (
 type queue[T any] struct {
 	maxItems, maxSize int // of those that may be dropped
 	batch             int
+	batchSize         int // about: a long transaction holds up the other writers
 	every             time.Duration
 	write             func([]T)
 
 	mu      sync.Mutex
 	items   []T
-	size    int
+	sizes   []int  // of the items
+	size    int    // of all
 	taken   uint64 // ever put
 	written uint64
 	dropped int
@@ -33,7 +35,7 @@ type queue[T any] struct {
 const mustFactor = 10
 
 func newQueue[T any](maxItems, maxSize, batch int, every time.Duration, write func([]T)) *queue[T] {
-	q := &queue[T]{maxItems: maxItems, maxSize: maxSize, batch: batch, every: every, write: write,
+	q := &queue[T]{maxItems: maxItems, maxSize: maxSize, batch: batch, batchSize: 8 << 20, every: every, write: write,
 		wake: make(chan struct{}, 1), done: make(chan struct{})}
 	q.settled = sync.NewCond(&q.mu)
 	go q.run()
@@ -48,7 +50,7 @@ func (q *queue[T]) put(item T, size int, must bool) bool {
 		q.dropped++
 		return false
 	}
-	q.items, q.size = append(q.items, item), q.size+size
+	q.items, q.sizes, q.size = append(q.items, item), append(q.sizes, size), q.size+size
 	q.taken++
 	if len(q.items) == 1 || len(q.items) == q.batch {
 		q.signal()
@@ -110,13 +112,19 @@ func (q *queue[T]) run() {
 // writeBatch writes up to a batch and reports whether another one is due now.
 func (q *queue[T]) writeBatch() bool {
 	q.mu.Lock()
-	n := min(len(q.items), q.batch)
-	items := q.items[:n:n]
-	if n == len(q.items) {
-		q.items, q.size = nil, 0
-	} else {
-		q.items = q.items[n:]
+	n, size := 0, 0
+	for n < min(len(q.items), q.batch) && (n == 0 || size+q.sizes[n] <= q.batchSize) {
+		size += q.sizes[n]
+		n++
 	}
+	items := q.items[:n:n]
+	q.size -= size
+	if n == len(q.items) {
+		q.items, q.sizes = nil, nil
+	} else {
+		q.items, q.sizes = q.items[n:], q.sizes[n:]
+	}
+	full := len(q.items) > 0 && n < q.batch // by size
 	q.mu.Unlock()
 	if n > 0 {
 		q.write(items)
@@ -129,7 +137,13 @@ func (q *queue[T]) writeBatch() bool {
 		q.hurry = false
 	}
 	q.settled.Broadcast()
-	return left >= q.batch || left > 0 && (q.hurry || q.closed)
+	if left >= q.batch || left > 0 && (full || q.hurry || q.closed) {
+		return true
+	}
+	if left > 0 {
+		q.signal() // put does so for the first item only
+	}
+	return false
 }
 
 // flush returns when all that was put before it is written.

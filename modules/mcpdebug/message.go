@@ -2,9 +2,13 @@ package mcpdebug
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,6 +34,28 @@ type message struct {
 func (m *message) hasID() bool     { return len(m.ID) > 0 && string(m.ID) != "null" }
 func (m *message) isRequest() bool { return m.Method != "" && m.hasID() }
 func (m *message) isAnswer() bool  { return m.Method == "" && (m.Result != nil || m.Error != nil) }
+
+// idKey is an id, a progress token or a state to compare: each side may write
+// the same JSON its own way, "a/1" is "a\/1" and 1 is 1.0. "" stands for none.
+func idKey(raw json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil || v == nil {
+		return ""
+	}
+	if n, ok := v.(json.Number); ok {
+		if f, err := n.Float64(); err == nil && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+			return strconv.FormatInt(int64(f), 10)
+		}
+	}
+	key := marshal(v)
+	if len(key) > 200 {
+		sum := sha256.Sum256(key)
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
+	return string(key)
+}
 
 // readMessages reads a message or, up to 2025-03-26, a batch of them.
 func readMessages(raw []byte) []*message {
@@ -177,7 +203,7 @@ func readTraceparent(v string) (trace, span string) {
 		strings.Trim(parts[1], "0") == "" {
 		return "", ""
 	}
-	return parts[1], parts[2]
+	return strings.Clone(parts[1]), strings.Clone(parts[2])
 }
 
 // start is the beginning of s, at most n characters.
@@ -188,7 +214,7 @@ func start(s string, n int) string {
 	count := 0
 	for i := range s {
 		if count == n {
-			return s[:i]
+			return strings.Clone(s[:i]) // or it holds all of s in memory
 		}
 		count++
 	}
@@ -203,7 +229,7 @@ func cutBytes(s string, n int) string {
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return s[:n]
+	return strings.Clone(s[:n])
 }
 
 // fit makes a JSON value fit into room bytes, about: texts are cut, what comes

@@ -2,6 +2,7 @@ package mcpdebug
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
@@ -224,7 +225,7 @@ func (l *link) fromAgent(raw []byte, size int) {
 // request begins a call, or goes on with one that waited for a person.
 func (l *link) request(m *message, p *params) {
 	srv, now := l.srv, l.rec.now()
-	c := &call{rec: l.rec, srv: srv, id: string(m.ID), session: l.sessionKey(), token: string(p.Meta.ProgressToken), roundStart: now}
+	c := &call{rec: l.rec, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now}
 	c.callRow = callRow{ID: newID(), Project: srv.row.Project, ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
 		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
 		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: srv.keep}
@@ -346,8 +347,8 @@ var plainHeaders = map[string]bool{
 func keptHeaders(h http.Header) (kept map[string]string, hidden []string) {
 	kept = make(map[string]string, len(h))
 	for _, name := range slices.Sorted(maps.Keys(h)) {
-		value := strings.Join(h[name], ", ")
-		if !secrets.Header(name) && (plainHeaders[name] || strings.HasPrefix(name, "Mcp-Param-")) {
+		value, readable := decodedHeader(strings.Join(h[name], ", "))
+		if readable && !secrets.Header(name) && (plainHeaders[name] || strings.HasPrefix(name, "Mcp-Param-")) {
 			kept[name] = start(secrets.Text(value), startLen)
 			continue
 		}
@@ -357,11 +358,29 @@ func keptHeaders(h http.Header) (kept map[string]string, hidden []string) {
 	return kept, hidden
 }
 
+// decodedHeader is the text of a value sent as =?base64?…?=: a secret in it
+// must be seen to be hidden. It reports false for one that cannot be read.
+func decodedHeader(v string) (string, bool) {
+	const prefix, suffix = "=?base64?", "?="
+	if !strings.Contains(strings.ToLower(v), prefix) {
+		return v, true
+	}
+	if len(v) < len(prefix)+len(suffix) || !strings.EqualFold(v[:len(prefix)], prefix) || !strings.HasSuffix(v, suffix) {
+		return "", false
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(v[len(prefix):len(v)-len(suffix)], "="))
+	if err != nil || !utf8.Valid(raw) {
+		return "", false
+	}
+	return string(raw), true
+}
+
 func stateHash(state json.RawMessage) string {
-	if len(state) == 0 || string(state) == "null" {
+	key := idKey(state)
+	if key == "" {
 		return ""
 	}
-	sum := sha256.Sum256(state)
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -481,12 +500,19 @@ func (l *link) cancelled(p *params) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	key, id := l.sessionKey(), idKey(p.RequestID)
 	for c := range r.open {
-		if c.session == l.sessionKey() && c.id == string(p.RequestID) {
+		if c.session == key && c.id == id {
 			c.end(stateCancelled)
 			c.save(nil, true)
 			return
 		}
+	}
+	// The agent closed the stream first: the call is «lost» already.
+	if c := r.takeBroken(key, id); c != nil {
+		c.roundStart, c.Error = r.now(), ""
+		c.end(stateCancelled)
+		c.save(nil, true)
 	}
 }
 
@@ -517,7 +543,7 @@ func (l *link) fromServer(k kept) {
 		}
 		switch {
 		case m.isAnswer():
-			if c := l.callOf(string(m.ID)); c != nil {
+			if c := l.callOf(idKey(m.ID)); c != nil {
 				l.answer(c, m)
 			}
 		case m.Method == "notifications/progress":
@@ -540,17 +566,28 @@ func (l *link) callOf(id string) *call {
 		}
 	}
 	// An error about a request the server could not read has no id.
-	if (id == "" || id == "null") && len(l.calls) == 1 && !l.calls[0].done() && l.calls[0].State != stateWaiting {
+	if id == "" && len(l.calls) == 1 && !l.calls[0].done() && l.calls[0].State != stateWaiting {
 		return l.calls[0]
 	}
-	key := l.sessionKey()
+	return r.takeBroken(l.sessionKey(), id)
+}
+
+// takeBroken finds the call whose stream ended without an answer.
+func (r *recorder) takeBroken(session, id string) *call {
+	r.dropBroken()
 	for i, c := range slices.Backward(r.broken) {
-		if c.session == key && c.id == id && r.now().Sub(c.ended) < resumeFor {
+		if c.session == session && c.id == id {
 			r.broken = slices.Delete(r.broken, i, i+1)
 			return c
 		}
 	}
 	return nil
+}
+
+// dropBroken lets go of the calls no answer will come for any more.
+func (r *recorder) dropBroken() {
+	now := r.now()
+	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return now.Sub(c.ended) >= resumeFor })
 }
 
 // unreadable is an answer too long to be read: it is kept by its beginning.
@@ -598,7 +635,8 @@ func (l *link) answer(c *call, m *message) {
 	var parts []part
 	kind := "answer"
 	if c.Content {
-		if c.Method != "tools/list" { // there «password» is the name of a field
+		// In a list of tools «password» is the name of a field.
+		if c.Method != "tools/list" || state != stateOK {
 			body, _ = secrets.JSON(body)
 		}
 		switch state {
@@ -788,11 +826,12 @@ func (l *link) progress(m *message) {
 	if json.Unmarshal(m.Params, &p) != nil || p.Progress == nil {
 		return
 	}
+	token := idKey(p.Token)
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range l.calls {
-		if c.done() || c.token == "" || c.token != string(p.Token) {
+		if c.done() || c.token == "" || c.token != token {
 			continue
 		}
 		now := r.now()
@@ -892,6 +931,7 @@ func (l *link) end(by ending, why string) {
 			}
 		}
 		if state == stateLost && by != byStop && c.Protocol < modern {
+			r.dropBroken()
 			r.broken = append(r.broken, c)
 			if len(r.broken) > maxRemembered {
 				r.broken = slices.Delete(r.broken, 0, 1)

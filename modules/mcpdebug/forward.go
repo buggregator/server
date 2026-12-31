@@ -156,7 +156,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		by = whoEnded()
 		if readErr != io.EOF {
 			why = reason(readErr)
-			if by == byServer {
+			if by == byServer || by == byStop && !isStream { // half a JSON is no answer
 				safely(func() { l.end(by, why) })
 				panic(http.ErrAbortHandler) // the agent sees it broken, too
 			}

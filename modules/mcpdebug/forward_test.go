@@ -264,3 +264,23 @@ func TestSSEReader(t *testing.T) {
 		}
 	}
 }
+
+// TestForward_StopInAnAnswer: half a JSON must not look like a whole answer.
+func TestForward_StopInAnAnswer(t *testing.T) {
+	s := shop(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0",`)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	})
+	resp, err := http.DefaultClient.Do(s.request(t.Context(), "POST", "/mcp/shop", callOrders))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	s.stop()
+	if got, err := io.ReadAll(resp.Body); err == nil {
+		t.Errorf("the agent got %q as a whole answer", got)
+	}
+}

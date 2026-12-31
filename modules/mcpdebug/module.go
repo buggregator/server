@@ -104,10 +104,10 @@ func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
 func (m *Module) OnInit(db *sql.DB) error {
 	m.db = db
 	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
+	m.rec.queue = newQueue(2000, 64<<20, 200, 100*time.Millisecond, m.store)
 	if err := m.restore(context.Background()); err != nil {
 		return fmt.Errorf("mcp-debug: %w", err)
 	}
-	m.rec.queue = newQueue(2000, 64<<20, 200, 100*time.Millisecond, m.store)
 	return nil
 }
 

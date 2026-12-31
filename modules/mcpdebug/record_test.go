@@ -2,6 +2,8 @@ package mcpdebug
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/buggregator/server/v2/internal/storage"
 )
@@ -500,4 +503,138 @@ func TestRecord_AtOnce(t *testing.T) {
 	if n := len(at(run, "calls").([]any)); n != 3 {
 		t.Errorf("%d calls after the clear", n)
 	}
+}
+
+// TestRecord_ErrorOfAList: only a list of tools itself is kept as it is.
+func TestRecord_ErrorOfAList(t *testing.T) {
+	answer := `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"login failed: password=KEY-ONE","data":{"api_key":"KEY-TWO"}}}`
+	s := shop(t, func(w http.ResponseWriter, _ *http.Request) { answerJSONBody(w, 200, answer) })
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	s.post(list)
+	answer = `{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"a":{"params":{"api_key":"KEY-THREE"}}}}}`
+	s.post(list)
+	answer = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"login","inputSchema":{"properties":{"password":{"type":"string","description":"yours"}}}}]}}`
+	s.post(list)
+	all := s.stored()
+	if strings.Contains(all, "KEY-") {
+		t.Errorf("a secret is stored:\n%s", all)
+	}
+	if !strings.Contains(all, `"password":{"type":"string","description":"yours"}`) {
+		t.Errorf("the list of tools is changed:\n%s", all)
+	}
+}
+
+func TestRecord_HeadersInBase64(t *testing.T) {
+	packed := func(s string) string { return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?=" }
+	for _, tt := range []struct{ value, want string }{
+		{"find_orders", "find_orders"},
+		{packed("Größe"), "Größe"},
+		{packed("https://bob:hunter2@x.example/a"), "https://***@x.example/a"},
+		{strings.ToUpper("=?base64?") + base64.StdEncoding.EncodeToString([]byte("password=hunter2")) + "?=", "password=***"},
+		{packed("a") + ", " + packed("password=hunter2"), "***"},
+		{"=?base64?not base64?=", "***"},
+		{"=?base64?=", "***"},
+		{packed("\xff\xfe"), "***"},
+	} {
+		for _, name := range []string{"Mcp-Name", "Mcp-Param-Region"} {
+			kept, hidden := keptHeaders(http.Header{name: {tt.value}})
+			if kept[name] != tt.want || (tt.want == "***") != (len(hidden) == 1) {
+				t.Errorf("%s: %s is kept as %q, hidden %v, want %q", name, tt.value, kept[name], hidden, tt.want)
+			}
+		}
+	}
+}
+
+// TestRecord_OtherEscapes: a server may write the same JSON its own way.
+func TestRecord_OtherEscapes(t *testing.T) {
+	answers := []string{
+		`{"jsonrpc":"2.0","id":"a\/1","result":{"resultType":"input_required","requestState":"ab\/cd==","inputRequests":{"a":{}}}}`,
+		"data: " + `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p\/1","progress":1}}` + "\n\n" +
+			"data: " + `{"jsonrpc":"2.0","id":2.0,"result":{"content":[]}}` + "\n\n",
+	}
+	s := shop(t, func(w http.ResponseWriter, _ *http.Request) {
+		if len(answers) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		_, _ = io.WriteString(w, answers[0])
+		answers = answers[1:]
+	})
+	s.post(`{"jsonrpc":"2.0","id":"a/1","method":"tools/call","params":{"name":"pay"}}`)
+	check(t, s.call(), "waiting", "call", "state")
+	s.post(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pay","requestState":"ab/cd==","inputResponses":{"a":{}},"_meta":{"progressToken":"p/1"}}}`)
+	if n := len(s.list("calls")); n != 1 {
+		t.Errorf("%d calls, want one of two rounds", n)
+	}
+	one := s.call()
+	check(t, one, "ok", "call", "state")
+	check(t, one, 2, "call", "rounds")
+	check(t, one, 1, "call", "progress", "done")
+}
+
+func TestIDKey(t *testing.T) {
+	for _, same := range [][2]string{{`"a/1"`, `"a\/1"`}, {`"<"`, `"\u003c"`}, {`1`, `1.0`}, {``, `null`}} {
+		if a, b := idKey([]byte(same[0])), idKey([]byte(same[1])); a != b {
+			t.Errorf("%s is %q, %s is %q", same[0], a, same[1], b)
+		}
+	}
+	for _, other := range [][2]string{{`1`, `"1"`}, {`null`, `"null"`}, {`0`, `null`}, {`""`, `null`}, {`9007199254740993`, `9007199254740992`}} {
+		if idKey([]byte(other[0])) == idKey([]byte(other[1])) {
+			t.Errorf("%s and %s are the same", other[0], other[1])
+		}
+	}
+}
+
+// TestRecord_ClosedThenCancelled: a legacy agent closes the stream before it
+// says that it cancels.
+func TestRecord_ClosedThenCancelled(t *testing.T) {
+	s := shop(t, func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "cancelled") {
+			w.WriteHeader(202)
+			return
+		}
+		<-r.Context().Done()
+	})
+	legacy := []string{"Mcp-Session-Id", "s1", "Mcp-Protocol-Version", "2025-11-25"}
+	ctx, leave := context.WithCancel(t.Context())
+	go func() { s.until("running"); leave() }()
+	if _, err := http.DefaultClient.Do(s.request(ctx, "POST", "/mcp/shop", callFind, legacy...)); err == nil {
+		t.Error("an answer came")
+	}
+	s.until("lost")
+	s.post(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`, legacy...)
+	check(t, s.call(), "cancelled", "call", "state")
+	check(t, s.call(), nil, "call", "error")
+	check(t, s.list("runs")[0], 0, "failed")
+}
+
+// TestRecord_BrokenIsLetGo: a call without an answer is not kept for ever.
+func TestRecord_BrokenIsLetGo(t *testing.T) {
+	now := time.Now()
+	r := &recorder{now: func() time.Time { return now }, broken: []*call{{ended: now.Add(-resumeFor)}, {id: "1", ended: now}}}
+	if r.takeBroken("", "") != nil || len(r.broken) != 1 || r.takeBroken("", "1") == nil || len(r.broken) != 0 {
+		t.Errorf("%d are kept", len(r.broken))
+	}
+}
+
+// TestStart_LetsGo: the beginning of a text must not hold all of it in memory.
+func TestStart_LetsGo(t *testing.T) {
+	long := strings.Repeat("a", 1000)
+	for name, got := range map[string]string{"start": start(long, 5), "cutBytes": cutBytes(long, 5)} {
+		if got != "aaaaa" || unsafe.StringData(got) == unsafe.StringData(long) {
+			t.Errorf("%s gives %q, a part of the whole text", name, got)
+		}
+	}
+}
+
+func TestClose_AfterFailedInit(t *testing.T) {
+	db, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	m := New(Config{})
+	if m.OnInit(db) == nil {
+		t.Error("it began without its tables")
+	}
+	m.Close()
 }

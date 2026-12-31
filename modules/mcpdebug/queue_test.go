@@ -66,3 +66,43 @@ func TestQueue_FlushFromMany(t *testing.T) {
 	wg.Wait()
 	q.close()
 }
+
+// TestQueue_Sizes: what is written makes room, and a batch is bounded by size.
+func TestQueue_Sizes(t *testing.T) {
+	started, release := make(chan int, 100), make(chan struct{}, 100)
+	q := newQueue(100, 10, 10, time.Millisecond, func(items []int) { started <- len(items); <-release })
+	q.batchSize = 6
+	q.put(0, 0, false)
+	<-started // the writer is busy
+	if !q.put(1, 6, false) || !q.put(2, 4, false) || q.put(3, 1, false) {
+		t.Error("the size is not the limit")
+	}
+	release <- struct{}{}
+	if n := <-started; n != 1 { // 2 waits
+		t.Errorf("a batch of %d, over its size", n)
+	}
+	if !q.put(4, 6, false) || q.put(5, 1, false) {
+		t.Error("what is written still counts")
+	}
+	close(release)
+	q.close()
+}
+
+// TestQueue_Rest: what came beside a full batch does not wait for the next one.
+func TestQueue_Rest(t *testing.T) {
+	written := make(chan int, 10)
+	q := newQueue(100, 100, 2, time.Millisecond, func(items []int) { written <- len(items) })
+	q.mu.Lock() // as if three came before the writer looked
+	q.items, q.sizes, q.taken = []int{1, 2, 3}, []int{0, 0, 0}, 3
+	q.signal()
+	q.mu.Unlock()
+	for n := 0; n < 3; {
+		select {
+		case k := <-written:
+			n += k
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%d of 3 are written", n)
+		}
+	}
+	q.close()
+}
