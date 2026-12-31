@@ -1,5 +1,5 @@
 // Package bgtest checks in a Go test what the app under test sent to
-// Buggregator: mails, SMS, HTTP calls, logs and errors.
+// Buggregator: mails, SMS, HTTP calls, logs, traces and errors.
 //
 //	func TestSignup(t *testing.T) {
 //		bg := bgtest.New(t)
@@ -12,7 +12,8 @@
 //		...
 //	}
 //
-// It needs Buggregator v2.23.0 or newer.
+// It needs Buggregator v2.23.0 or newer; Where, Search, Match and the waits for
+// logs and traces need v2.25.0.
 package bgtest
 
 import (
@@ -88,6 +89,9 @@ type Query struct {
 	Project string        // empty = any
 	Q       string        // words the payload must contain, any case
 	Filters url.Values    // feed filters: level, env, host, tag=name:value, not.level...
+	Where   url.Values    // fields of the event: {"to": {"*@example.com"}}; whole value, any case, * for any characters, any of the values
+	Search  string        // words in the summary or the text of the event, as a reader sees it
+	Match   string        // a regular expression over what Search reads; not with Search
 	Timeout time.Duration // default 15s, at most 60s
 }
 
@@ -150,6 +154,144 @@ func (c *Client) WaitForSMS(m SMS) Event {
 	c.wait("/api/sms/messages/wait", params(
 		"to", m.To, "from", m.From, "message_contains", m.MessageContains, "gateway", m.Gateway, "project", m.Project), m.Timeout, &ev)
 	return ev
+}
+
+// LogQuery selects log lines of Monolog, Sentry and OpenTelemetry.
+type LogQuery struct {
+	Level   string // trace, debug, info, warn, error, fatal; a comma list is any of them
+	Source  string // monolog, sentry, otel; a comma list is any of them
+	Channel string // the whole Monolog channel
+	Service string // the whole service name of a Sentry or OpenTelemetry line
+	TraceID string
+	SpanID  string
+	Search  string // words in the message or in a value of the attributes
+	Match   string // a regular expression over what Search reads; not with Search
+	Project string
+	Timeout time.Duration // default 15s, at most 60s
+}
+
+// Log is a log line.
+type Log struct {
+	Source     string          `json:"source"` // monolog, sentry, otel
+	ID         string          `json:"id"`     // the event's uuid for Monolog
+	Level      string          `json:"level"`  // trace, debug, info, warn, error, fatal
+	LevelName  string          `json:"level_name"`
+	Body       string          `json:"body"`
+	Channel    string          `json:"channel"`
+	Service    string          `json:"service_name"`
+	TraceID    string          `json:"trace_id"`
+	SpanID     string          `json:"span_id"`
+	Timestamp  string          `json:"timestamp"` // ISO 8601, UTC
+	Project    string          `json:"project"`
+	Attributes json.RawMessage `json:"attributes"` // for Monolog {"context": ..., "extra": ...}
+}
+
+// WaitForLog returns the newest log line that fits q, waiting for one if needed.
+func (c *Client) WaitForLog(q LogQuery) Log {
+	c.t.Helper()
+	var line Log
+	c.wait("/api/logs/wait", q.values(), q.Timeout, &line)
+	return line
+}
+
+// WaitForLogs waits until n log lines (up to 100) fit q and returns them,
+// oldest first.
+func (c *Client) WaitForLogs(n int, q LogQuery) []Log {
+	c.t.Helper()
+	v := q.values()
+	v.Set("count", strconv.Itoa(n))
+	var res struct {
+		Data []Log `json:"data"`
+	}
+	c.wait("/api/logs/wait", v, q.Timeout, &res)
+	return res.Data
+}
+
+// TraceQuery selects traces of Sentry and OpenTelemetry. A trace comes in parts:
+// it fits once all that has come of it does. So wait for HasRoot when the
+// request must be done, or for the Spans the test needs.
+type TraceQuery struct {
+	TraceID     string
+	Name        string        // the whole name of the root transaction, any case, * for any characters: "GET /api/*"
+	Service     string        // a part of the trace is of this service, as Name
+	Source      string        // "sentry" or "otel"
+	HasRoot     bool          // the root transaction has come
+	HasErrors   bool          // a failed span, a Sentry error, or a log line of level error or fatal
+	NPlusOne    bool          // a repeated query
+	MinDuration time.Duration // of the whole trace
+	MinSpans    int           // spans and transactions
+	Spans       []Span        // each is met by a span of the trace
+	Search      string        // words in the names, attributes (key=value) and events of the spans
+	Regex       bool          // Search is a regular expression
+	Project     string
+	Timeout     time.Duration // default 15s, at most 60s
+}
+
+// Span is a condition on one span; all its fields must hold. A text is the
+// whole value, any case, * for any characters.
+type Span struct {
+	Op          string         `json:"op,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Service     string         `json:"service_name,omitempty"`
+	PeerType    string         `json:"peer_type,omitempty"` // db, http, cache, queue, unknown
+	IsError     bool           `json:"is_error,omitempty"`
+	Attributes  map[string]any `json:"attributes,omitempty"` // a text, a number, or a list of these: any of them
+}
+
+// Trace sums up a trace.
+type Trace struct {
+	TraceID       string   `json:"trace_id"`
+	TransactionID string   `json:"transaction_id"` // of the root; empty while it has not come
+	Name          string   `json:"transaction_name"`
+	Op            string   `json:"op"`
+	Status        string   `json:"status"` // "error" when ErrorCount is above 0
+	DurationMS    float64  `json:"duration_ms"`
+	Services      []string `json:"services"`
+	Sources       []string `json:"sources"`
+	Projects      []string `json:"projects"`
+	SpanCount     int      `json:"span_count"`
+	ErrorCount    int      `json:"error_count"` // FailedSpans + Exceptions + ErrorLogs
+	FailedSpans   int      `json:"failed_spans"`
+	Exceptions    int      `json:"exceptions"`
+	ErrorLogs     int      `json:"error_logs"`
+	NPlusOneCount int      `json:"n_plus_one_count"`
+}
+
+// WaitForTrace returns the first trace that fits q, waiting for one if needed.
+func (c *Client) WaitForTrace(q TraceQuery) Trace {
+	c.t.Helper()
+	return c.WaitForTraces(1, q)[0]
+}
+
+// WaitForTraces waits until n traces (up to 100) fit q and returns them, the
+// least recently changed first.
+func (c *Client) WaitForTraces(n int, q TraceQuery) []Trace {
+	c.t.Helper()
+	v := params("trace_id", q.TraceID, "name", q.Name, "service", q.Service, "source", q.Source, "search", q.Search, "project", q.Project)
+	for name, on := range map[string]bool{"has_root": q.HasRoot, "has_errors": q.HasErrors, "n_plus_one": q.NPlusOne, "regex": q.Regex} {
+		if on {
+			v.Set(name, "true")
+		}
+	}
+	if q.MinDuration != 0 {
+		v.Set("min_duration_ms", strconv.FormatFloat(float64(q.MinDuration)/float64(time.Millisecond), 'f', -1, 64))
+	}
+	if q.MinSpans != 0 {
+		v.Set("min_spans", strconv.Itoa(q.MinSpans))
+	}
+	if len(q.Spans) > 0 {
+		spans, err := json.Marshal(q.Spans)
+		if err != nil {
+			c.t.Fatalf("buggregator: Spans: %v", err)
+		}
+		v.Set("spans", string(spans))
+	}
+	v.Set("count", strconv.Itoa(n))
+	var res struct {
+		Data []Trace `json:"data"`
+	}
+	c.wait("/api/traces/find/wait", v, q.Timeout, &res)
+	return res.Data
 }
 
 // Codes returns the one-time codes (4 to 8 digits) in a mail or an SMS.
@@ -234,14 +376,26 @@ func (c *Client) FailOnErrors(opts ...Errors) {
 }
 
 func (q Query) values() url.Values {
-	v := params("type", q.Type, "project", q.Project, "q", q.Q)
+	v := params("type", q.Type, "project", q.Project, "q", q.Q, "search", q.Search, "match", q.Match)
 	if q.Type == "" {
 		v.Set("type", "*")
 	}
 	for k, vals := range q.Filters {
 		v[k] = append(v[k], vals...)
 	}
+	for field, vals := range q.Where {
+		if len(vals) == 0 {
+			vals = []string{""} // the server refuses it; left out, it would widen the wait
+		}
+		name := "where[" + field + "]"
+		v[name] = append(v[name], vals...)
+	}
 	return v
+}
+
+func (q LogQuery) values() url.Values {
+	return params("level", q.Level, "source", q.Source, "channel", q.Channel, "service", q.Service, "trace_id", q.TraceID,
+		"span_id", q.SpanID, "search", q.Search, "match", q.Match, "project", q.Project)
 }
 
 func params(kv ...string) url.Values {
@@ -286,6 +440,10 @@ func (c *Client) get(path string, q url.Values, wait time.Duration, out any) {
 		c.t.Fatalf("buggregator: GET %s?%s: HTTP %d: %s", path, q.Encode(), resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		c.t.Fatalf("buggregator: GET %s: not Buggregator's answer (needs v2.23.0 or newer): %v", path, err)
+		needs := "v2.23.0"
+		if path == "/api/logs/wait" || path == "/api/traces/find/wait" {
+			needs = "v2.25.0" // an older server answers with the page of its UI
+		}
+		c.t.Fatalf("buggregator: GET %s: not Buggregator's answer (needs %s or newer): %v", path, needs, err)
 	}
 }

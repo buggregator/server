@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -33,7 +34,9 @@ func TestMCP_SentryTraces(t *testing.T) {
 
 	all := list(map[string]any{})
 	// The neutral names answer the same.
-	if a, b := callTool(t, session, "sentry_traces_list", map[string]any{}), callTool(t, session, "traces_list", map[string]any{}); a != b {
+	// but for the cursor, the moment of the answer.
+	cursor := regexp.MustCompile(`"cursor": ".+"`)
+	if a, b := callTool(t, session, "sentry_traces_list", map[string]any{}), callTool(t, session, "traces_list", map[string]any{}); cursor.ReplaceAllString(a, "") != cursor.ReplaceAllString(b, "") {
 		t.Error("traces_list differs from sentry_traces_list")
 	}
 	if a, b := callTool(t, session, "sentry_trace_get", map[string]any{"trace_id": n1Trace}), callTool(t, session, "trace_get", map[string]any{"trace_id": n1Trace}); a != b {
@@ -135,6 +138,58 @@ func TestMCP_SentryTraces(t *testing.T) {
 	}
 	if !res.IsError {
 		t.Error("unknown trace: want a tool error")
+	}
+}
+
+// TestMCP_TracesWait: a cursor of traces_list taken before the code runs, then
+// the wait with the filter of GET /api/traces/find.
+func TestMCP_TracesWait(t *testing.T) {
+	db, store, reg := setupDB(t)
+	if err := store.TrackChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	session := connectMCP(t, db, store)
+	type answer struct {
+		Data []struct {
+			TraceID   string `json:"trace_id"`
+			SpanCount int    `json:"span_count"`
+		}
+		TimedOut bool `json:"timed_out"`
+		Meta     struct{ Cursor string }
+	}
+	call := func(tool string, args map[string]any) (a answer) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(callTool(t, session, tool, args)), &a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	before := call("traces_list", nil).Meta.Cursor
+	replaySDK(t, reg, store, "laravel-n1")
+	const n1Trace = "919e328d8a5648e58a1c18208d769367"
+	found := map[string]any{
+		"since": before, "trace_id": n1Trace, "has_root": true, "n_plus_one": true, "min_spans": 60, "min_duration_ms": 0.5,
+		"spans": []map[string]any{{"op": "http.server"}, {"op": "db*"}}, "timeout_sec": 10,
+	}
+	if a := call("traces_wait", found); a.TimedOut || len(a.Data) != 1 || a.Data[0].TraceID != n1Trace || a.Data[0].SpanCount < 60 || a.Meta.Cursor == "" {
+		t.Errorf("a trace since the cursor: %+v", a)
+	}
+	// Without since only what comes from now on; the answer has a cursor to wait on.
+	if a := call("traces_wait", map[string]any{"timeout_sec": 1}); !a.TimedOut || a.Data == nil || len(a.Data) != 0 || a.Meta.Cursor == "" {
+		t.Errorf("nothing new: %+v", a)
+	}
+	for name, args := range map[string]map[string]any{
+		"since":       {"since": "soon"},
+		"spans":       {"spans": []map[string]any{{"opp": "db"}}},
+		"empty spans": {"spans": []map[string]any{}},
+		"regex":       {"regex": true},
+		"count":       {"count": 101},
+	} {
+		res, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{Name: "traces_wait", Arguments: args})
+		if err != nil || !res.IsError {
+			t.Errorf("%s: %v %+v, want a tool error", name, err, res)
+		}
 	}
 }
 
