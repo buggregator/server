@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 )
 
 // caught is a line of testdata: the scenario of the trial (#14585) between
@@ -226,7 +227,7 @@ func samePacket(t *testing.T, p *Packet, c caught, topics map[any]string) {
 		}
 		content, _ := w["payload"].(string)
 		if p.Topic != topic || topic == "" || hex.EncodeToString(p.Content) != content || int(p.ContentSize) != len(p.Content) ||
-			p.Sum != sha256.Sum256(p.Content) || float64(p.QoS) != w["qos"] || p.Retain != w["retain"] || p.Dup != w["dup"] {
+			float64(p.QoS) != w["qos"] || p.Retain != w["retain"] || p.Dup != w["dup"] {
 			t.Errorf("%+v, want %v", p, w)
 		}
 	case Subscribe:
@@ -553,11 +554,6 @@ func TestHugePacketIsNotHeld(t *testing.T) {
 	if took := after.TotalAlloc - before.TotalAlloc; took > 8<<20 {
 		t.Errorf("%d bytes were allocated for a packet of %d", took, p.Size)
 	}
-	sum := sha256.New()
-	_, _ = io.Copy(sum, &endless{content})
-	if !bytes.Equal(p.Sum[:], sum.Sum(nil)) {
-		t.Error("the sum is not that of the whole content")
-	}
 	if p, err := r.Next(); err != nil || p.Type != Pingreq {
 		t.Errorf("after it: %v, %v", p, err)
 	}
@@ -643,9 +639,13 @@ func TestAliasOfAFaultyPacket(t *testing.T) {
 		return packet(0x30, str(topic), []byte{byte(len(props))}, props, []byte("x"))
 	}
 	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect5,
-		say("a", 0x23, 0, 1), say("b", 0x23, 0, 1, 0x7f), say("", 0x23, 0, 1))))
-	if p := packets[3]; p.Err != errAlias {
-		t.Errorf("topic %q, %v; want an unknown number", p.Topic, p.Err)
+		say("a", 0x23, 0, 1), say("k", 0x23, 0, 2), say("b", 0x23, 0, 1, 0x7f), say("", 0x23, 0, 1), say("", 0x23, 0, 2),
+		// Here the fault stands before the number.
+		say("b", 0x7f, 0x23, 0, 2), say("", 0x23, 0, 2))))
+	for i, want := range map[int]string{4: "", 5: "k", 7: ""} {
+		if p := packets[i]; p.Topic != want || (p.Err == errAlias) != (want == "") {
+			t.Errorf("%d: topic %q, %v; want %q", i, p.Topic, p.Err, want)
+		}
 	}
 }
 
@@ -660,6 +660,134 @@ func TestDroppedPacket(t *testing.T) {
 	}
 	if err := r.Pass(brokenWriter{}); err != io.ErrClosedPipe {
 		t.Errorf("a closed other side is %v", err)
+	}
+}
+
+// leaks fails when three bytes of the secret stand in any field of a packet.
+func leaks(t *testing.T, packets []*Packet, secret string) {
+	t.Helper()
+	for _, p := range packets {
+		texts := []string{string(p.Head), p.Topic, string(p.Content), string(p.Codes)}
+		for _, f := range p.Filters {
+			texts = append(texts, f.Name)
+		}
+		if p.Connect != nil {
+			texts = append(texts, p.Connect.ClientID, p.Connect.Username)
+		}
+		for _, prop := range p.Props {
+			texts = append(texts, prop.Name, prop.Text)
+		}
+		all := strings.Join(texts, "|")
+		for i := 0; i+3 <= len(secret); i++ {
+			if strings.Contains(all, secret[i:i+3]) {
+				t.Errorf("%q of %q is in %s: %q", secret[i:i+3], secret, p.Type, all)
+				return
+			}
+		}
+	}
+}
+
+// A client that counts lengths in characters: its CONNECT is without a fault,
+// and the end of the password comes as the next packet.
+func TestPasswordCountedInCharacters(t *testing.T) {
+	short := func(s string) []byte {
+		n := utf8.RuneCountInString(s)
+		return append([]byte{byte(n >> 8), byte(n)}, s...)
+	}
+	for _, secret := range []string{"пароль-магазина", "Зима-2026-склад", "секретнаяфраза", "ключ-от-базы-данных", "0пароль",
+		"Straße-Köln-0815", "märz-pässe-ü0123456", "密码密码密码密码", "пароль@\x02ab", "ппп0\x03\x00\x01a", "éé\x90\x03\x00\x01x"} {
+		for level, extra := range map[byte][]byte{4: nil, 5: {0}} {
+			for name, then := range map[string][]byte{"end": nil, "more": slices.Concat(packet(0x82, []byte{0, 1}, str("shop/#"), []byte{0}), []byte{0xc0, 0})} {
+				body := slices.Concat(str("MQTT"), []byte{level, 0xc2, 0, 60}, extra, str("c"), str("shop"), short(secret))
+				n := len(body) - (len(secret) - utf8.RuneCountInString(secret))
+				in := slices.Concat([]byte{0x10, byte(n)}, body, then)
+				packets, passed := readAll(t, &Link{}, Up, bytes.NewReader(in))
+				if !bytes.Equal(passed, in) {
+					t.Fatalf("%q %s: other bytes went on", secret, name)
+				}
+				if packets[0].Err != nil || len(packets) < 2 {
+					t.Fatalf("%q %s: %d packets, %v", secret, name, len(packets), packets[0].Err)
+				}
+				if p := packets[1]; p.Type != Unreadable || p.Head != nil || !slices.Equal(p.Hidden, []string{"unreadable rest"}) {
+					t.Errorf("%q %s: then %s, %v, head %q, hidden %v", secret, name, p.Type, p.Err, p.Head, p.Hidden)
+				}
+				leaks(t, packets, secret)
+			}
+		}
+	}
+	// A clean packet after the sign-in ends the caution.
+	bad := packet(0x82, []byte{0, 1}, str("a"), []byte{3})
+	signIn := packet(0x10, str("MQTT"), []byte{4, 0xc2, 0, 60}, str("c"), str("shop"), str("пароль"))
+	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(signIn, []byte{0xc0, 0}, bad, []byte{0xc0, 0})))
+	if len(packets) != 4 || packets[2].Err != errFlags || packets[2].Head == nil || packets[3].Type != Pingreq {
+		t.Errorf("a later fault stops the reading: %d packets", len(packets))
+	}
+}
+
+func TestUserPropertyWithASecret(t *testing.T) {
+	pair := func(name, value string) []byte { return slices.Concat([]byte{0x26}, str(name), str(value)) }
+	sized := func(b []byte) []byte { return append([]byte{byte(len(b))}, b...) }
+	in := packet(0x30, str("a"), sized(slices.Concat(pair("trace", "ab12"), pair("api_key", secret))), []byte("x"))
+	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect5, in)))
+	p := packets[1]
+	if want := (Props{{ID: UserProperty, Name: "trace", Text: "ab12"}, {ID: UserProperty, Name: "api_key", Text: "***"}}); p.Err != nil ||
+		!slices.Equal(p.Props, want) || !slices.Equal(p.Hidden, []string{"user property"}) || string(p.Content) != "x" {
+		t.Errorf("%v, %+v, hidden %v", p.Err, p.Props, p.Hidden)
+	}
+	leaks(t, packets, secret)
+
+	// The value counted too short, and every other way to cut it.
+	wrong := slices.Concat([]byte{0x26}, str("api_key"), []byte{0, 4}, []byte(secret))
+	for n := 1; n <= len(wrong); n++ {
+		for _, typ := range []byte{0x30, 0xe0} {
+			head := str("a")
+			if typ == 0xe0 {
+				head = []byte{0}
+			}
+			body := slices.Concat(head, []byte{byte(n)}, wrong)
+			packets, passed := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect5, packet(typ, body))))
+			if !bytes.HasSuffix(passed, body) {
+				t.Fatal("other bytes went on")
+			}
+			if packets[1].Err != nil {
+				leaks(t, packets, secret)
+			}
+		}
+	}
+}
+
+func TestSecretsPastTheHead(t *testing.T) {
+	pad := slices.Concat([]byte{0x26}, str("k"), str(strings.Repeat("v", 600)))
+	for name, props := range map[string][]byte{
+		"after an empty one": slices.Concat([]byte{0x16, 0, 0}, pad, []byte{0x16}, str(secret)),
+		"alone":              slices.Concat(pad, []byte{0x16}, str(secret)),
+	} {
+		size := []byte{byte(len(props)) | 0x80, byte(len(props) >> 7)}
+		in := packet(0x10, str("MQTT"), []byte{5, 0xc2, 0, 60}, size, props, str("c"), str("u"), str(secret))
+		packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(in))
+		if p := packets[0]; p.Err != nil || !slices.Equal(p.Hidden, []string{"authentication data", "password"}) {
+			t.Errorf("%s: %v, hidden %v", name, p.Err, p.Hidden)
+		}
+		leaks(t, packets, secret)
+	}
+}
+
+// 3.1 leaves the lowest flag of CONNECT unused, 3.1.1 forbids it.
+func TestLowestFlagOfConnect(t *testing.T) {
+	ping := []byte{0xc0, 0}
+	old := packet(0x10, str("MQIsdp"), []byte{3, 3, 0, 60}, str("c"))
+	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(old, ping)))
+	if packets[0].Err != nil || packets[0].Connect.ClientID != "c" || packets[1].Type != Pingreq {
+		t.Errorf("3.1: %v, then %s", packets[0].Err, packets[1].Type)
+	}
+	for want, in := range map[error][]byte{
+		errFlags:   packet(0x10, str("MQTT"), []byte{4, 3, 0, 60}, str("c")),
+		errVersion: packet(0x10, str("MQTT"), []byte{6, 2, 0, 60}, str("c")),
+	} {
+		packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(in, ping)))
+		if packets[0].Err != want || packets[1].Type != Unreadable {
+			t.Errorf("%v, want %v, then %s", packets[0].Err, want, packets[1].Type)
+		}
 	}
 }
 
