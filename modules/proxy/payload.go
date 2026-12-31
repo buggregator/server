@@ -79,7 +79,11 @@ func DumpPayload(req *capturedRequest, resp *capturedResponse, durationMs float6
 	}
 
 	if resp != nil {
-		payload["response"] = ResponsePayload(resp.StatusCode, resp.Headers, resp.Body)
+		response := ResponsePayload(resp.StatusCode, resp.Headers, resp.Body)
+		if resp.Cut != nil {
+			response["cut"] = resp.Cut
+		}
+		payload["response"] = response
 	}
 
 	return payload
@@ -112,6 +116,20 @@ type capturedResponse struct {
 	StatusCode int
 	Headers    http.Header
 	Body       []byte
+	Cut        *Cut // nil = the answer is whole
+}
+
+// Who cut an answer.
+const (
+	CutByServer = "server" // the real API broke off
+	CutByClient = "client" // the client left
+)
+
+// Cut is the "cut" field of a dump's "response": the answer broke off in the
+// middle, and "body" is the part that had arrived.
+type Cut struct {
+	By    string `json:"by"`
+	Error string `json:"error"`
 }
 
 // ResponsePayload is the "response" field of a dump: the status, the

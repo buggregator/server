@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
@@ -220,6 +221,15 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		}{io.MultiReader(bytes.NewReader(reqBody), req.Body), req.Body}
 	}
 
+	upload := &errReader{r: http.NoBody}
+	if req.Body != nil {
+		upload.r = req.Body
+		req.Body = struct {
+			io.Reader
+			io.Closer
+		}{upload, req.Body}
+	}
+
 	// Remove hop-by-hop headers.
 	removeHopHeaders(req.Header)
 
@@ -282,10 +292,11 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	if exchange != nil {
 		copies = io.MultiWriter(capture, exchange.ResponseBody(resp.StatusCode, resp.Header))
 	}
+	upstream := &errReader{r: resp.Body}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.TeeReader(resp.Body, copies), resp.Body}
+	}{io.TeeReader(upstream, copies), resp.Body}
 	upstreamHeaders := resp.Header
 	if clientClose {
 		// Said to the client, or it sends its next request into a closed connection.
@@ -296,7 +307,13 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	writeErr := writeResponse(w, resp, req.ProtoAtLeast(1, 1))
 	// Only now is the answer over: a streamed one goes on long after its headers.
 	durationMs := float64(time.Since(start).Milliseconds())
+	var cut *Cut
 	if writeErr != nil {
+		cut = cutOf(writeErr, upstream, upload) // before abort: it fails the upload too
+		if cut == nil && resp.ContentLength == 0 {
+			// An empty body is read before the headers are written: they are what failed.
+			cut = &Cut{By: CutByClient, Error: writeErr.Error()}
+		}
 		slog.Debug("proxy: the response did not reach the client whole", "err", writeErr)
 		if c, ok := w.(*clientConn); ok {
 			// Before the exchange is stored: the client must not wait for it.
@@ -308,6 +325,7 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		StatusCode: resp.StatusCode,
 		Headers:    upstreamHeaders,
 		Body:       capture.Bytes(),
+		Cut:        cut,
 	}
 
 	finish(exchange, captured, eventUUID, "")
@@ -333,6 +351,46 @@ func writeResponse(w io.Writer, resp *http.Response, clientHTTP11 bool) error {
 		}
 	}
 	return resp.Write(w)
+}
+
+// cutOf says who cut an answer that writeErr ended; nil when all of its body
+// had been written and only its end mark was not. An app that leaves during its
+// upload makes the transport drop the upstream too: the upload is asked first.
+func cutOf(writeErr error, upstream, upload *errReader) *Cut {
+	if err := upload.err.Load(); err != nil {
+		return &Cut{By: CutByClient, Error: (*err).Error()}
+	}
+	if err := upstream.err.Load(); err != nil {
+		return &Cut{By: CutByServer, Error: (*err).Error()}
+	}
+	if upstream.whole.Load() {
+		return nil
+	}
+	return &Cut{By: CutByClient, Error: writeErr.Error()}
+}
+
+// errReader remembers how reading r ended. Atomic: the transport reads the
+// request body in a goroutine of its own.
+type errReader struct {
+	r     io.Reader
+	err   atomic.Pointer[error]
+	whole atomic.Bool // read to its end
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	switch {
+	case err == io.EOF:
+		// n > 0: these bytes are not written to the client yet; the end is
+		// told by the next read, after they are.
+		if n > 0 {
+			return n, nil
+		}
+		e.whole.Store(true)
+	case err != nil:
+		e.err.Store(&err)
+	}
+	return n, err
 }
 
 // CappedBuffer keeps the first bytes written (up to its limit) to it and drops the rest,
