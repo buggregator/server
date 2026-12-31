@@ -285,42 +285,48 @@ func TestProxy_WhoCutTheAnswer(t *testing.T) {
 	}
 }
 
-// cutBy sends GET path through a new proxy, lets leave decide
-// when the app is gone, and returns who cut the stored answer ("" = nobody).
-func cutBy(t *testing.T, url string, leave func(net.Conn)) string {
+// cutBy starts a proxy. The function it returns sends GET url through it, lets
+// leave decide when the app is gone, and returns who cut the stored answer
+// ("" = nobody).
+func cutBy(t *testing.T) func(url string, leave func(net.Conn)) string {
 	t.Helper()
 	spy := &spyStorer{}
 	s := newProxyServer("127.0.0.1:0", spy)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Stop()
-	conn, err := net.Dial("tcp", s.listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", url)
-	leave(conn)
-	conn.Close()
-	for i := 0; i < 800; i++ {
-		time.Sleep(10 * time.Millisecond)
-		spy.mu.Lock()
-		var p []byte
-		if len(spy.got) > 0 {
-			p = spy.got[0].Payload
+	t.Cleanup(func() { cancel(); _ = s.Stop() })
+	calls := 0
+	return func(url string, leave func(net.Conn)) string {
+		t.Helper()
+		conn, err := net.Dial("tcp", s.listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
 		}
-		spy.mu.Unlock()
-		if p != nil {
-			if c := storedCut(t, p); c != nil {
-				return c.By
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", url)
+		leave(conn)
+		conn.Close()
+		calls++
+		for range 800 {
+			time.Sleep(10 * time.Millisecond)
+			spy.mu.Lock()
+			var stored []byte
+			if len(spy.got) == calls {
+				stored = spy.got[calls-1].Payload
 			}
-			return ""
+			spy.mu.Unlock()
+			if stored != nil {
+				if cut := storedCut(t, stored); cut != nil {
+					return cut.By
+				}
+				return ""
+			}
 		}
+		t.Fatal("the call is not recorded")
+		return ""
 	}
-	t.Fatal("not stored")
-	return ""
 }
 
 // The app gives up (its timeout) before the API answers with an empty body.
@@ -332,8 +338,9 @@ func TestProxy_AppGoneBeforeEmptyAnswer(t *testing.T) {
 		}
 	}))
 	defer up.Close()
+	call := cutBy(t)
 	for _, path := range []string{"/200", "/204"} {
-		got := cutBy(t, up.URL+path, func(net.Conn) { time.Sleep(50 * time.Millisecond) })
+		got := call(up.URL+path, func(net.Conn) { time.Sleep(50 * time.Millisecond) })
 		if got != CutByClient {
 			t.Errorf("%s: cut by %q, want %q", path, got, CutByClient)
 		}
@@ -348,9 +355,10 @@ func TestProxy_LastEventWithTheEnd(t *testing.T) {
 		w.(http.Flusher).Flush()
 	}))
 	defer up.Close()
+	call := cutBy(t)
 	cut := 0
 	for i := 0; i < 100; i++ {
-		if cutBy(t, up.URL+"/", func(c net.Conn) {
+		if call(up.URL+"/", func(c net.Conn) {
 			br := bufio.NewReader(c)
 			for {
 				if l, err := br.ReadString('\n'); err != nil || l == "started\n" {
