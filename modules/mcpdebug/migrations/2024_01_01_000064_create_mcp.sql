@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS mcp_calls (
     error          TEXT NOT NULL DEFAULT '',   -- its beginning
     http_status    INTEGER,
     started_at     INTEGER NOT NULL,
-    duration_ms    INTEGER,                    -- without the time a person was asked; NULL: runs
+    duration_ms    INTEGER,                    -- without the time a person was asked, NULL: runs
     bytes_in       INTEGER NOT NULL DEFAULT 0,
     bytes_out      INTEGER NOT NULL DEFAULT 0,
     rounds         INTEGER NOT NULL DEFAULT 1,
