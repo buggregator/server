@@ -13,6 +13,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/app"
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
+	"github.com/buggregator/server/v2/internal/mcptap"
 	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/runas"
@@ -63,6 +64,12 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	// "buggregator mcp-tap -- <command>": an MCP server that is a program, with
+	// its talk shown in a running Buggregator.
+	if len(os.Args) > 1 && os.Args[1] == "mcp-tap" {
+		os.Exit(mcptap.Command(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, version))
 	}
 
 	// "buggregator proxy trust": save the running server's proxy CA and say

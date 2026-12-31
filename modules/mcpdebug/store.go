@@ -69,7 +69,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		return err
 	}
 	defer tx.Rollback()
-	servers, runs, calls := map[string]*serverRow{}, map[string]*runRow{}, map[string]*callRow{}
+	servers, runs, calls, starts := map[string]*serverRow{}, map[string]*runRow{}, map[string]*callRow{}, map[string]*startRow{}
 	for _, w := range items {
 		if w.server != nil {
 			servers[w.server.ID] = w.server
@@ -80,9 +80,17 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		if w.call != nil {
 			calls[w.call.ID] = w.call
 		}
+		if w.start != nil {
+			starts[w.start.ID] = w.start
+		}
 	}
 	for _, s := range servers {
 		if err := saveServer(ctx, tx, s); err != nil {
+			return err
+		}
+	}
+	for _, s := range starts {
+		if err := saveStart(ctx, tx, s); err != nil {
 			return err
 		}
 	}
@@ -139,7 +147,8 @@ func saveServer(ctx context.Context, tx interface {
 	return err
 }
 
-// clear deletes the calls of a project, "" for all, with their runs. It returns
+// clear deletes the calls of a project, "" for all, with their runs, and the
+// ended starts of its programs: they hold texts as well. It returns
 // the projects that may have lost some.
 func (m *Module) clear(project string) ([]string, error) {
 	ctx := context.Background()
@@ -185,7 +194,13 @@ func (m *Module) clear(project string) ([]string, error) {
 			break
 		}
 	}
-	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_runs`+where, args...)
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_runs`+where, args...); err != nil {
+		return projects, err
+	}
+	if where == "" {
+		where = " WHERE 1 = 1"
+	}
+	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_starts`+where+` AND ended_at IS NOT NULL`, args...)
 	return projects, err
 }
 
@@ -223,6 +238,9 @@ func (m *Module) inTx(ctx context.Context, f func(*sql.Tx) error) error {
 // that may go on. Calls that were open then have no answer to wait for.
 func (m *Module) restore(ctx context.Context) error {
 	err := m.inTx(ctx, func(tx *sql.Tx) error {
+		if err := closeStarts(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET state = 'lost' WHERE state IN ('running', 'waiting', 'listening')`); err != nil {
 			return err
 		}

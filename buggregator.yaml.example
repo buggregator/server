@@ -289,6 +289,11 @@ otlp:
 #       url: https://crm.example.com/mcp
 #       project: sales                  # default: default
 #       content: names                  # default: that of mcp_debug
+# A server that is a program (stdio) needs no entry: put the tap before its command
+# in the agent's settings, on the agent's machine.
+#   buggregator mcp-tap -name files -- npx -y @modelcontextprotocol/server-filesystem .
+# BUGGREGATOR_URL (or -to) is the address of Buggregator, http://127.0.0.1:8000 if
+# not set; MCP_TAP_CONTENT=names (or -content names) keeps the contents there.
 
 # Enable/disable modules. All enabled by default.
 # Set to false to disable a module entirely (TCP port won't bind, events ignored).

@@ -1,0 +1,313 @@
+package mcptap
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/buggregator/server/v2/internal/mcpwire"
+	"github.com/buggregator/server/v2/internal/secrets"
+)
+
+// hider makes frames of what passed, without the secrets: nothing else leaves
+// this process. It is used by one goroutine.
+type hider struct {
+	values []string // of variables that hold a secret, the longest first
+	names  bool     // leave out all contents
+	lists  map[string]bool
+	inKey  bool // stderr stands inside a private key
+}
+
+// maxLists bounds the open requests for a list of tools that are remembered.
+const maxLists = 100
+
+func newHider(environ []string, names bool) *hider {
+	h := &hider{names: names, lists: map[string]bool{}}
+	for _, e := range environ {
+		name, value, _ := strings.Cut(e, "=")
+		if value = strings.TrimSpace(value); len(value) >= 8 && secretVariable(name) {
+			h.values = append(h.values, value)
+		}
+	}
+	slices.SortFunc(h.values, func(a, b string) int { return len(b) - len(a) })
+	return h
+}
+
+// secretVariable: PWD is the folder one is in. STRIPE_KEY and DB_PASS say less
+// than a field of that name would, but in doubt it is a secret.
+func secretVariable(name string) bool {
+	n := strings.ToUpper(name)
+	if n == "PWD" || n == "OLDPWD" {
+		return false
+	}
+	return secrets.Field(n) || strings.HasSuffix(n, "KEY") || strings.HasSuffix(n, "PASS") || strings.HasSuffix(n, "_AUTH")
+}
+
+// text hides the secrets of a plain text.
+func (h *hider) text(s string) string { return secrets.Text(h.known(s)) }
+
+// known hides the values of the environment.
+func (h *hider) known(s string) string {
+	for _, v := range h.values {
+		s = strings.ReplaceAll(s, v, secrets.Mark)
+	}
+	return s
+}
+
+// command is the command as it may be shown, the program alone without contents.
+func (h *hider) command(command []string) []string {
+	if h.names {
+		command = command[:1]
+	}
+	out := make([]string, len(command))
+	secret := false // the argument before was --token
+	for i, a := range command {
+		name, value, pair := strings.Cut(a, "=")
+		option := strings.HasPrefix(a, "-")
+		switch {
+		case secret && !option:
+			a = secrets.Mark
+		case pair && value != "" && secretVariable(strings.TrimLeft(name, "-")):
+			a = name + "=" + secrets.Mark
+		default:
+			a = h.text(a)
+		}
+		secret = option && !pair && secretVariable(strings.TrimLeft(name, "-"))
+		out[i] = a
+	}
+	return out
+}
+
+func (h *hider) reason(s string) string { return h.text(s) }
+
+const keyEnd = "PRIVATE KEY-----"
+
+// stderr hides the secrets of the next piece of stderr. A private key may begin
+// in one piece and end in another.
+func (h *hider) stderr(s string) string {
+	if h.names {
+		return ""
+	}
+	begin, end := strings.Index(s, "-----BEGIN "), strings.Index(s, "-----END ")
+	if end >= 0 && (begin < 0 || end < begin) { // of a key that began before
+		if n := strings.Index(s[end:], keyEnd); n >= 0 {
+			s, h.inKey = secrets.Mark+s[end+n+len(keyEnd):], false
+		}
+	}
+	if h.inKey {
+		return ""
+	}
+	if last := strings.LastIndex(s, "-----BEGIN "); last >= 0 && strings.Contains(s[last:], keyEnd) && !strings.Contains(s[last:], "-----END ") {
+		h.inKey = true
+	}
+	return h.text(s)
+}
+
+// line is what is read here of a message.
+type line struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+}
+
+// message is the frame of a line of stdin or stdout, nil for one that is not
+// recorded.
+func (h *hider) message(i item) *mcpwire.Frame {
+	f := &mcpwire.Frame{At: i.at, Kind: mcpwire.Message, Dir: i.kind, Size: i.size, Traced: i.traced}
+	if i.size > len(i.line) {
+		return f
+	}
+	raw := bytes.TrimSpace(i.line)
+	batch, isBatch := batchOf(raw)
+	if !isBatch && !isMessage(raw) {
+		if i.kind == mcpwire.In || len(raw) == 0 {
+			return nil
+		}
+		f.Kind, f.Dir = mcpwire.Stray, ""
+		if !h.names {
+			f.Text = h.text(strings.ToValidUTF8(string(raw), "\uFFFD"))
+		}
+		return f
+	}
+	if isBatch {
+		out := []json.RawMessage{}
+		for _, one := range batch {
+			if m := h.one(one, i.kind); m != nil {
+				out = append(out, m)
+			}
+		}
+		f.Msg = marshal(out)
+	} else if f.Msg = h.one(raw, i.kind); f.Msg == nil {
+		return nil
+	}
+	return f
+}
+
+// batchOf reads a batch of messages, which the protocol had up to 2025-03-26.
+func batchOf(raw []byte) (list []json.RawMessage, ok bool) {
+	if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &list) != nil || len(list) == 0 {
+		return nil, false
+	}
+	return list, !slices.ContainsFunc(list, func(one json.RawMessage) bool { return !isMessage(one) })
+}
+
+// isMessage: a JSON log line on stdout is an object, too, and breaks an agent
+// like any other text.
+func isMessage(raw []byte) bool {
+	var m line
+	return len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &m) == nil && (m.Method != "" || m.Result != nil || m.Error != nil)
+}
+
+// one hides the secrets of a message, nil when there is nothing to tell of it.
+func (h *hider) one(raw json.RawMessage, dir string) json.RawMessage {
+	var m line
+	_ = json.Unmarshal(raw, &m)
+	isList := false // in a list of tools «password» is the name of a field
+	id := string(m.ID)
+	switch {
+	case dir == mcpwire.In && m.Method == "tools/list" && len(h.lists) < maxLists:
+		h.lists[id] = true
+	case dir == mcpwire.Out && m.Method == "" && h.lists[id]:
+		delete(h.lists, id)
+		isList = m.Result != nil
+	}
+	if h.names {
+		if raw = skeleton(raw); raw == nil {
+			return nil
+		}
+	}
+	if bytes.Contains(raw, []byte(`"requestState"`)) {
+		for _, field := range []string{"params", "result"} {
+			raw = inside(raw, field, func(v json.RawMessage) json.RawMessage { return inside(v, "requestState", hashed) })
+		}
+	}
+	raw = h.knownIn(raw)
+	if isList {
+		return raw
+	}
+	out, _ := secrets.JSON(raw)
+	return out
+}
+
+// inside edits a field that is there.
+func inside(raw json.RawMessage, field string, f func(json.RawMessage) json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m[field] == nil {
+		return raw
+	}
+	return edit(raw, field, f)
+}
+
+// hashed stands for the state a server gives the agent to bring back: it may be
+// a secret, and only whether two are the same is asked.
+func hashed(v json.RawMessage) json.RawMessage {
+	var state any
+	if json.Unmarshal(v, &state) != nil || state == nil {
+		return v
+	}
+	sum := sha256.Sum256(marshal(state)) // each side writes the same JSON its own way
+	return marshal("sha256:" + hex.EncodeToString(sum[:]))
+}
+
+// knownIn hides the values of the environment in a JSON document: in its
+// strings, however they are escaped, and as a number.
+func (h *hider) knownIn(raw []byte) []byte {
+	if len(h.values) == 0 {
+		return raw
+	}
+	var out []byte
+	copied := 0
+	put := func(from, to int, value []byte) {
+		out = append(append(out, raw[copied:from]...), value...)
+		copied = to
+	}
+	for i := 0; i < len(raw); {
+		if raw[i] != '"' {
+			if strings.IndexByte("-0123456789", raw[i]) < 0 {
+				i++
+				continue
+			}
+			end := i + 1
+			for end < len(raw) && strings.IndexByte("0123456789.eE+-", raw[end]) >= 0 {
+				end++
+			}
+			if slices.Contains(h.values, string(raw[i:end])) {
+				put(i, end, marshal(secrets.Mark))
+			}
+			i = end
+			continue
+		}
+		end := i + 1
+		for end < len(raw) && raw[end] != '"' {
+			if raw[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		end = min(end+1, len(raw))
+		text := string(raw[i+1 : max(end-1, i+1)])
+		if strings.IndexByte(text, '\\') >= 0 {
+			_ = json.Unmarshal(raw[i:end], &text)
+		}
+		if clean := h.known(text); clean != text {
+			put(i, end, marshal(clean))
+		}
+		i = end
+	}
+	if copied == 0 {
+		return raw
+	}
+	return append(out, raw[copied:]...)
+}
+
+// skeleton is a message without its contents: what was called, by whom, and how
+// it ended. nil when nothing is left to tell.
+func skeleton(raw json.RawMessage) json.RawMessage {
+	var m struct {
+		ID     json.RawMessage            `json:"id,omitempty"`
+		Method string                     `json:"method,omitempty"`
+		Params map[string]json.RawMessage `json:"params,omitempty"`
+		Result map[string]json.RawMessage `json:"result,omitempty"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error,omitempty"`
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Method == "notifications/message" {
+		return nil
+	}
+	if m.Error != nil {
+		m.Error.Message = ""
+	}
+	hasReplies := len(m.Params["inputResponses"]) > len("{}")
+	m.Params = only(m.Params, "name", "uri", "protocolVersion", "clientInfo", "requestId", "requestState", "progressToken", "progress", "total", "_meta")
+	if hasReplies {
+		m.Params["inputResponses"] = json.RawMessage(`{"_":null}`) // that there are some
+	}
+	if m.Result != nil {
+		if m.Result = only(m.Result, "resultType", "isError", "protocolVersion", "serverInfo", "capabilities", "requestState", "_meta"); len(m.Result) == 0 {
+			return marshal(map[string]any{"id": m.ID, "result": struct{}{}}) // it is an answer still
+		}
+	}
+	return marshal(m)
+}
+
+func only(from map[string]json.RawMessage, fields ...string) map[string]json.RawMessage {
+	to := map[string]json.RawMessage{}
+	for _, name := range fields {
+		if v := from[name]; v != nil {
+			to[name] = v
+		}
+	}
+	if meta := to["_meta"]; meta != nil {
+		var all map[string]json.RawMessage
+		_ = json.Unmarshal(meta, &all)
+		to["_meta"] = marshal(only(all, "io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientInfo", "io.modelcontextprotocol/serverInfo",
+			"progressToken", "claudecode/toolUseId", "traceparent"))
+	}
+	return to
+}

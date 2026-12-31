@@ -38,6 +38,7 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("GET /api/mcp/runs", answer(m.listRuns))
 	mux.Handle("GET /api/mcp/calls", answer(m.listCalls))
 	mux.Handle("GET /api/mcp/calls/{id}", answer(m.getCall))
+	mux.Handle("GET /api/mcp/servers/{id}/starts", answer(m.listStarts))
 	mux.Handle("DELETE /api/mcp/calls", answer(m.deleteCalls))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
 }

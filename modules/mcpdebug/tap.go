@@ -1,0 +1,307 @@
+package mcpdebug
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/apierror"
+	"github.com/buggregator/server/v2/internal/mcpwire"
+	"github.com/buggregator/server/v2/internal/secrets"
+	"github.com/google/uuid"
+)
+
+const (
+	// silentFor: a tap that says nothing so long is gone, killed with its last
+	// words unsent.
+	silentFor = 3 * mcpwire.Beat
+	// clockSkew: a difference of the clocks up to that is the way of the batch.
+	clockSkew = time.Second
+	maxTaps   = 1000
+)
+
+// taps are the programs heard of lately, by the id of their start.
+type taps struct {
+	mu      sync.Mutex
+	starts  map[string]*tap
+	servers map[string]string // ids by project and name
+}
+
+// tap is one run of a program behind buggregator mcp-tap: a connection that
+// lives as long as it does. Its frames carry their own time.
+type tap struct {
+	m *Module
+
+	mu     sync.Mutex
+	row    startRow
+	link   *link
+	seq    int // the last one seen
+	at     time.Time
+	silent *time.Timer
+}
+
+// takeFrames answers POST /mcp/_tap: a line per frame, the first is the start.
+func (m *Module) takeFrames(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpwire.MaxBatch))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			apierror.Write(w, "the batch is too large", http.StatusRequestEntityTooLarge)
+		} else {
+			apierror.Write(w, "the batch cannot be read", http.StatusBadRequest)
+		}
+		return
+	}
+	first, rest, _ := bytes.Cut(body, []byte("\n"))
+	var head mcpwire.Frame
+	if err := json.Unmarshal(first, &head); err != nil || head.Kind != mcpwire.Start || uuid.Validate(head.Start) != nil {
+		apierror.Write(w, "a batch begins with the frame «start»", http.StatusBadRequest)
+		return
+	}
+	if head.V != mcpwire.Version {
+		apierror.Write(w, "this mcp-tap is of another version than Buggregator", http.StatusBadRequest)
+		return
+	}
+	t, err := m.tapOf(r.Context(), &head)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	safely(func() { t.take(&head, rest) })
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
+}
+
+// tapOf finds the start a batch belongs to, in memory or in the database, or
+// begins it.
+func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
+	m.taps.mu.Lock()
+	defer m.taps.mu.Unlock()
+	if t := m.taps.starts[head.Start]; t != nil {
+		return t, nil
+	}
+	if len(m.taps.starts) >= maxTaps {
+		return nil, errors.New("too many MCP servers at once")
+	}
+	project := start(strings.TrimSpace(head.Project), 100)
+	if project == "" {
+		project = "default"
+	}
+	name := mcpwire.Name(head.Server)
+	if name == "" {
+		name = "server"
+	}
+	command := make([]string, len(head.Command))
+	for i, a := range head.Command {
+		command[i] = secrets.Text(a)
+	}
+	if head.Content == "names" && len(command) > 1 {
+		command = command[:1]
+	}
+	srv := &server{keep: !m.cfg.Names && head.Content != "names", row: serverRow{Project: project, Name: name, Transport: "stdio", Source: "tap",
+		Target: start(strings.Join(command, " "), 2000)}}
+	if err := m.findTapServer(ctx, &srv.row); err != nil {
+		return nil, err
+	}
+
+	t := &tap{m: m}
+	old, err := scanStart(m.db.QueryRowContext(ctx, `SELECT `+startColumns+` FROM mcp_starts WHERE id = ?`, head.Start))
+	switch {
+	case err == nil: // Buggregator was restarted meanwhile
+		t.row = *old
+		t.row.Ended, t.row.ExitCode, t.row.Signal = time.Time{}, nil, ""
+	case errors.Is(err, sql.ErrNoRows):
+		t.row = startRow{ID: head.Start, Started: head.At.Add(skew(head)), Stray: []string{}}
+	default:
+		return nil, err
+	}
+	t.row.ServerID, t.row.Project, t.row.Command, t.row.Content = srv.row.ID, project, srv.row.Target, srv.keep
+	t.link = m.rec.link(srv, http.Header{})
+	t.link.session, t.link.stdio = head.Start, true
+	t.link.now = func() time.Time { return t.at }
+	if head.PPID > 0 {
+		t.link.parent = strconv.Itoa(head.PPID)
+	}
+	t.silent = time.AfterFunc(silentFor, t.gone)
+	m.taps.starts[head.Start] = t
+	return t, nil
+}
+
+// findTapServer gives a server its id. An HTTP server of the same name is
+// another one: this gets a name beside it.
+func (m *Module) findTapServer(ctx context.Context, row *serverRow) error {
+	for {
+		key := row.Project + "\n" + row.Name
+		if id := m.taps.servers[key]; id != "" {
+			row.ID = id
+		}
+		var transport string
+		var seen sql.NullInt64
+		old := *row
+		err := m.db.QueryRowContext(ctx, `SELECT id, transport, title, version, protocol, instructions, capabilities, last_seen FROM mcp_servers WHERE project = ? AND name = ?`,
+			row.Project, row.Name).Scan(&old.ID, &transport, &old.Title, &old.Version, &old.Protocol, &old.Instructions, &old.Capabilities, &seen)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if row.ID == "" {
+				row.ID = newID()
+			}
+		case err != nil:
+			return err
+		case transport != "stdio":
+			row.ID, row.Name = "", row.Name+"-stdio"
+			continue
+		default:
+			*row = old
+			if seen.Valid {
+				row.Seen = time.UnixMilli(seen.Int64)
+			}
+		}
+		if len(m.taps.servers) >= maxTaps {
+			clear(m.taps.servers) // only for those that are not stored yet
+		}
+		m.taps.servers[key] = row.ID
+		return nil
+	}
+}
+
+// skew is what to add to the times of a tap whose clock differs from ours.
+func skew(head *mcpwire.Frame) time.Duration {
+	if head.Now == nil {
+		return 0
+	}
+	if d := time.Since(*head.Now); d > clockSkew || d < -clockSkew {
+		return d
+	}
+	return 0
+}
+
+// take records the frames of a batch. One sent again is ignored.
+func (t *tap) take(head *mcpwire.Frame, rest []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	add := skew(head)
+	t.silent.Reset(silentFor)
+	t.row.Last = time.Now()
+	t.row.Dropped = head.Dropped
+	if !t.row.Ended.IsZero() && t.row.ExitCode == nil && t.row.Signal == "" { // it was only silent
+		t.row.Ended = time.Time{}
+	}
+	for len(rest) > 0 {
+		var raw []byte
+		raw, rest, _ = bytes.Cut(rest, []byte("\n"))
+		var f mcpwire.Frame
+		if json.Unmarshal(raw, &f) != nil || f.Start != t.row.ID || f.Seq <= t.seq {
+			continue
+		}
+		t.seq = f.Seq
+		t.at = f.At.Add(add)
+		t.frame(&f)
+	}
+	t.save()
+}
+
+func (t *tap) frame(f *mcpwire.Frame) {
+	switch f.Kind {
+	case mcpwire.Message:
+		t.message(f)
+	case mcpwire.Stray:
+		text := ""
+		if t.row.Content {
+			text = secrets.Text(f.Text)
+		}
+		t.row.addStray(text, f.Count)
+	case mcpwire.Stderr:
+		text := ""
+		if t.row.Content {
+			text = secrets.Text(f.Text)
+		}
+		t.row.addStderr(text, f.Size)
+	case mcpwire.End:
+		t.row.Ended, t.row.ExitCode, t.row.Signal = t.at, f.ExitCode, start(f.Signal, 20)
+		t.row.Error = start(secrets.Text(f.Error), startLen)
+		why := "the program ended"
+		switch {
+		case f.Signal != "":
+			why += ": " + t.row.Signal
+		case f.ExitCode != nil:
+			why += " with code " + strconv.Itoa(*f.ExitCode)
+		}
+		t.link.end(byServer, why)
+	}
+}
+
+func (t *tap) message(f *mcpwire.Frame) {
+	l := t.link
+	if f.Dir == mcpwire.In {
+		for _, m := range readMessages(f.Msg) {
+			if m.Method != "" {
+				t.row.LastMethod = start(m.Method, 100)
+			}
+		}
+		l.traced = f.Traced
+		l.fromAgent(f.Msg, f.Size)
+	} else {
+		if t.row.FirstAnswerMs == nil && (f.Msg == nil || hasAnswer(f.Msg)) {
+			ms := max(t.at.Sub(t.row.Started).Milliseconds(), 0)
+			t.row.FirstAnswerMs = &ms
+		}
+		if f.Msg != nil {
+			l.fromServer(kept{body: f.Msg, size: f.Size})
+		} else {
+			l.tooLong(f.Size)
+		}
+	}
+	if name := l.settle(); name != "" {
+		t.row.Client = name
+	}
+}
+
+func hasAnswer(raw []byte) bool {
+	for _, m := range readMessages(raw) {
+		if m.isAnswer() {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *tap) save() {
+	row := t.row
+	t.m.rec.queue.put(write{server: t.link.serverNow(), start: &row}, len(row.Stderr), true)
+}
+
+// gone: the tap was not heard for long. Its end was not seen, so how the
+// program ended is not known.
+func (t *tap) gone() {
+	t.m.taps.mu.Lock()
+	defer t.m.taps.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if time.Since(t.row.Last) < silentFor && !t.row.Last.IsZero() {
+		return // it was heard just now
+	}
+	delete(t.m.taps.starts, t.row.ID)
+	if t.row.Ended.IsZero() && !t.row.Last.IsZero() {
+		t.at = t.row.Last
+		t.row.Ended = t.row.Last
+		safely(func() { t.link.end(byServer, "the program was not heard of any more") })
+		t.save()
+	}
+}
+
+// close stops the clocks. Starts still open are closed by the next restore.
+func (t *taps) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, one := range t.starts {
+		one.silent.Stop()
+	}
+}
