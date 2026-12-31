@@ -619,6 +619,42 @@ func handleTracesFind(db *sql.DB) http.HandlerFunc {
 	}
 }
 
+// parseFindWait reads the query of a wait for traces; now is the store's cursor.
+func parseFindWait(q url.Values, now event.Cursor) (f *traceFind, p waitapi.Params, err error) {
+	if err = waitapi.CheckParams(q, append([]string{"since", "count", "timeout"}, traceFindParams...)...); err != nil {
+		return nil, p, err
+	}
+	if f, err = parseTraceFind(q, time.Now()); err != nil {
+		return nil, p, err
+	}
+	p, err = waitapi.ParseParams(q, now)
+	return f, p, err
+}
+
+// wait waits until p.Count traces that change after p.Since, by default after
+// now, match. With ctx's error too it returns those that came and the cursor to
+// go on from.
+func (f *traceFind) wait(ctx context.Context, db *sql.DB, p waitapi.Params, now event.Cursor) (rows []map[string]any, at event.Cursor, more bool, err error) {
+	at = now
+	if p.Since != nil {
+		at = *p.Since
+	}
+	found := waitapi.Collector[map[string]any]{Count: p.Count}
+	end := false
+	err = waitLooks(ctx, db, func() (bool, error) {
+		since := at
+		var err error
+		at, end, err = f.walk(ctx, db, &since, time.Time{}, func(id string, row map[string]any) bool {
+			return found.Visit(id, row, row != nil)
+		})
+		if found.Full() {
+			return true, nil // also when the time ran out looking for more
+		}
+		return false, err
+	})
+	return found.Items, at, !end, err
+}
+
 // handleTracesFindWait is GET /api/traces/find/wait: the first count traces that
 // change after since, by default from now on, and match.
 func handleTracesFindWait(db *sql.DB) http.HandlerFunc {
@@ -632,36 +668,39 @@ func handleTracesFindWait(db *sql.DB) http.HandlerFunc {
 		var p waitapi.Params
 		q, err := waitapi.Query(r)
 		if err == nil {
-			err = waitapi.CheckParams(q, append([]string{"since", "count", "timeout"}, traceFindParams...)...)
-		}
-		if err == nil {
-			if f, err = parseTraceFind(q, time.Now()); err == nil {
-				p, err = waitapi.ParseParams(q, now)
-			}
+			f, p, err = parseFindWait(q, now)
 		}
 		if err != nil {
 			waitapi.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		at := now
-		if p.Since != nil {
-			at = *p.Since
-		}
 		ctx, cancel := context.WithTimeout(r.Context(), p.Timeout)
 		defer cancel()
-		found := waitapi.Collector[map[string]any]{Count: p.Count}
-		end := false
-		err = waitLooks(ctx, db, func() (bool, error) {
-			since := at
-			var err error
-			at, end, err = f.walk(ctx, db, &since, time.Time{}, func(id string, row map[string]any) bool {
-				return found.Visit(id, row, row != nil)
-			})
-			if found.Full() {
-				return true, nil // also when the time ran out looking for more
-			}
-			return false, err
-		})
-		waitapi.AnswerPage(ctx, w, r, p, "traces", found.Items, at, !end, err)
+		rows, at, more, err := f.wait(ctx, db, p, now)
+		waitapi.AnswerPage(ctx, w, r, p, "traces", rows, at, more, err)
 	}
+}
+
+// WaitTracesForAgent is the MCP tool traces_wait: q is the query of
+// GET /api/traces/find/wait. A wait that ran out of time is no error.
+func WaitTracesForAgent(ctx context.Context, db *sql.DB, q url.Values) (map[string]any, error) {
+	now, err := storage.Now(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	f, p, err := parseFindWait(q, now)
+	if err != nil {
+		return nil, err
+	}
+	waiting, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+	rows, at, more, err := f.wait(waiting, db, p, now)
+	var limit *eventmatch.LimitError
+	if err != nil && (errors.As(err, &limit) || waiting.Err() == nil || ctx.Err() != nil) {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	return map[string]any{"data": rows, "timed_out": err != nil, "meta": map[string]any{"cursor": at.String(), "has_more": more}}, nil
 }

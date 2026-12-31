@@ -1,6 +1,7 @@
 package sentry
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 
 	httpserver "github.com/buggregator/server/v2/internal/server/http"
+	"github.com/buggregator/server/v2/internal/storage"
 )
 
 // The MCP tools sentry_traces_list and sentry_trace_get read the same data
@@ -37,7 +39,12 @@ const (
 )
 
 // TracesForAgent lists traces, newest first, each with its N+1 group count.
-func TracesForAgent(db *sql.DB, in TracesQuery) (map[string]any, error) {
+// meta.cursor is the moment before the list was read: since of traces_wait.
+func TracesForAgent(ctx context.Context, db *sql.DB, in TracesQuery) (map[string]any, error) {
+	now, err := storage.Now(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	limit := in.Limit
 	if limit <= 0 {
 		limit = agentTracesDefault
@@ -90,7 +97,7 @@ func TracesForAgent(db *sql.DB, in TracesQuery) (map[string]any, error) {
 		}
 	}
 
-	meta := map[string]any{"returned": len(data), "total": total}
+	meta := map[string]any{"returned": len(data), "total": total, "cursor": now.String()}
 	if in.NPlusOne {
 		// total counts traces before the N+1 check.
 		meta["scanned"] = scanned
