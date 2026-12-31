@@ -45,7 +45,7 @@ func (s *stand) ask(name, body string) int {
 
 func (s *stand) count(query string, args ...any) (n int) {
 	s.t.Helper()
-	s.m.rec.queue.flush()
+	s.m.rec.queue.Flush()
 	if err := s.db.QueryRow(query, args...).Scan(&n); err != nil {
 		s.t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestServers_Restart(t *testing.T) {
 	for _, name := range []string{"shop", "crm", "old"} {
 		s.ask(name, callOrders)
 	}
-	s.m.rec.queue.flush()
+	s.m.rec.queue.Flush()
 
 	again := standOn(t, db, Config{Servers: []ServerConfig{{Name: "shop", URL: u + "/file"}}})
 	got := map[string]string{}
@@ -284,13 +284,13 @@ func (s *stand) fill(n, size int, from time.Time) {
 	for i := range n {
 		id, at := newID(), from.Add(time.Duration(i)*time.Second)
 		c := &callRow{ID: id, Project: "default", RunID: id, ServerID: "s", Source: "agent", Method: "tools/call", Name: "t", State: stateOK, Started: at, Content: true}
-		s.m.rec.queue.put(write{call: c, run: &runRow{ID: id, Project: "default", By: "time", Started: at, Last: at, Calls: 1},
+		s.m.rec.queue.Put(write{call: c, run: &runRow{ID: id, Project: "default", By: "time", Started: at, Last: at, Calls: 1},
 			parts: []part{{call: id, seq: 1, at: at, kind: "answer", size: size, body: strings.Repeat("x", size)}}}, 0, true)
 		if i%100 == 99 {
-			s.m.rec.queue.flush()
+			s.m.rec.queue.Flush()
 		}
 	}
-	s.m.rec.queue.flush()
+	s.m.rec.queue.Flush()
 }
 
 // TestCaps: under a stream of calls no more is kept than the limits say, and a
@@ -308,7 +308,7 @@ func TestCaps(t *testing.T) {
 			s := newStand(t, tt.cfg)
 			old := time.Now().Add(-24 * time.Hour)
 			for _, state := range []string{stateRunning, stateListening, stateWaiting} {
-				s.m.rec.queue.put(write{call: &callRow{ID: state, Project: "default", ServerID: "s", State: state, Started: old}}, 0, true)
+				s.m.rec.queue.Put(write{call: &callRow{ID: state, Project: "default", ServerID: "s", State: state, Started: old}}, 0, true)
 			}
 			s.fill(1000, tt.size, old.Add(time.Hour))
 			calls := s.count(`SELECT COUNT(*) FROM mcp_calls`)
@@ -336,8 +336,8 @@ func TestCaps(t *testing.T) {
 func TestPruneBefore(t *testing.T) {
 	s := newStand(t, Config{})
 	old := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
-	s.m.rec.queue.put(write{server: &serverRow{ID: "s", Project: "default", Name: "stock", Transport: "stdio", Source: "tap", face: face{State: "ended"}}}, 0, true)
-	s.m.rec.queue.put(write{call: &callRow{ID: "running", Project: "default", ServerID: "other", State: stateRunning, Started: old}}, 0, true)
+	s.m.rec.queue.Put(write{server: &serverRow{ID: "s", Project: "default", Name: "stock", Transport: "stdio", Source: "tap", face: face{State: "ended"}}}, 0, true)
+	s.m.rec.queue.Put(write{call: &callRow{ID: "running", Project: "default", ServerID: "other", State: stateRunning, Started: old}}, 0, true)
 	s.fill(1200, 10, old)
 	if last, err := s.m.OldestShare(t.Context(), 0.5); err != nil || !last.Equal(old.Add(599*time.Second)) {
 		t.Errorf("half of the calls end at %v, %v", last, err)

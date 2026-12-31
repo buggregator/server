@@ -1,16 +1,21 @@
-package mcpdebug
+// Package batch holds the queue between what arrives fast and the one writer of
+// the database.
+package batch
 
 import (
 	"sync"
 	"time"
 )
 
-// queue hands items to one writer in batches: SQLite has one writer, so a
+// Queue hands items to one writer in batches: SQLite has one writer, so a
 // transaction per item would hold up everything else that is stored.
 //
-// put never waits. With the queue full the item is dropped and counted, unless
+// Put never waits. With the queue full the item is dropped and counted, unless
 // it must stay: small items that end what others began.
-type queue[T any] struct {
+//
+// write is called by one goroutine, one batch at a time; it does not keep the
+// slice.
+type Queue[T any] struct {
 	maxItems, maxSize int // of those that may be dropped
 	batch             int
 	batchSize         int // about: a long transaction holds up the other writers
@@ -25,7 +30,7 @@ type queue[T any] struct {
 	written uint64
 	dropped int
 	closed  bool
-	hurry   bool // someone waits in flush
+	hurry   bool // someone waits in Flush
 	wake    chan struct{}
 	done    chan struct{}
 	settled *sync.Cond
@@ -34,15 +39,15 @@ type queue[T any] struct {
 // mustFactor bounds the items that must stay as well.
 const mustFactor = 10
 
-func newQueue[T any](maxItems, maxSize, batch int, every time.Duration, write func([]T)) *queue[T] {
-	q := &queue[T]{maxItems: maxItems, maxSize: maxSize, batch: batch, batchSize: 8 << 20, every: every, write: write,
+func New[T any](maxItems, maxSize, batch int, every time.Duration, write func([]T)) *Queue[T] {
+	q := &Queue[T]{maxItems: maxItems, maxSize: maxSize, batch: batch, batchSize: 8 << 20, every: every, write: write,
 		wake: make(chan struct{}, 1), done: make(chan struct{})}
 	q.settled = sync.NewCond(&q.mu)
 	go q.run()
 	return q
 }
 
-func (q *queue[T]) put(item T, size int, must bool) bool {
+func (q *Queue[T]) Put(item T, size int, must bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	full := len(q.items) >= q.maxItems || q.size+size > q.maxSize && q.size > 0
@@ -58,26 +63,26 @@ func (q *queue[T]) put(item T, size int, must bool) bool {
 	return true
 }
 
-func (q *queue[T]) signal() {
+func (q *Queue[T]) signal() {
 	select {
 	case q.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (q *queue[T]) lost(n int) {
+func (q *Queue[T]) Lost(n int) {
 	q.mu.Lock()
 	q.dropped += n
 	q.mu.Unlock()
 }
 
-func (q *queue[T]) droppedCount() int {
+func (q *Queue[T]) Dropped() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.dropped
 }
 
-func (q *queue[T]) run() {
+func (q *Queue[T]) run() {
 	defer close(q.done)
 	timer := time.NewTimer(0)
 	<-timer.C
@@ -110,7 +115,7 @@ func (q *queue[T]) run() {
 }
 
 // writeBatch writes up to a batch and reports whether another one is due now.
-func (q *queue[T]) writeBatch() bool {
+func (q *Queue[T]) writeBatch() bool {
 	q.mu.Lock()
 	n, size := 0, 0
 	for n < min(len(q.items), q.batch) && (n == 0 || size+q.sizes[n] <= q.batchSize) {
@@ -142,13 +147,13 @@ func (q *queue[T]) writeBatch() bool {
 		return true
 	}
 	if left > 0 {
-		q.signal() // put does so for the first item only
+		q.signal() // Put does so for the first item only
 	}
 	return false
 }
 
-// flush returns when all that was put before it is written.
-func (q *queue[T]) flush() {
+// Flush returns when all that was put before it is written.
+func (q *Queue[T]) Flush() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	target := q.taken
@@ -159,8 +164,8 @@ func (q *queue[T]) flush() {
 	}
 }
 
-// close writes what is left and ends the writer.
-func (q *queue[T]) close() {
+// Close writes what is left and ends the writer.
+func (q *Queue[T]) Close() {
 	q.mu.Lock()
 	q.closed = true
 	q.signal()

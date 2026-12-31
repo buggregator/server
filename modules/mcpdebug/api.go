@@ -106,7 +106,7 @@ func (m *Module) status(r *http.Request) (any, error) {
 		lastCall = stamp(time.UnixMilli(last.Int64))
 	}
 	return map[string]any{
-		"enabled": true, "content": content, "calls": calls, "servers": servers, "dropped": m.rec.queue.droppedCount(),
+		"enabled": true, "content": content, "calls": calls, "servers": servers, "dropped": m.rec.queue.Dropped(),
 		"last_call_at": lastCall, "slow_ms": m.cfg.SlowMs, "forward": forward,
 		"repeat": false, "rules_on": 0, // not built yet
 		"base_url": baseURL(r),
@@ -396,6 +396,6 @@ func (m *Module) clearCalls(r *http.Request) (any, error) {
 		return nil, inputError(err.Error())
 	}
 	m.rec.forget(strings.TrimSpace(q.Get("project")))
-	m.rec.queue.flush()
+	m.rec.queue.Flush()
 	return map[string]any{"status": true}, nil
 }

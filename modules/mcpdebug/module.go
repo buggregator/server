@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/batch"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/retention"
 	"github.com/buggregator/server/v2/internal/secrets"
@@ -118,11 +119,11 @@ func (m *Module) OnInit(db *sql.DB) error {
 			m.live.changed(projects...)
 			return err
 		}}
-	m.rec.queue = newQueue(2000, 64<<20, 200, 100*time.Millisecond, m.store)
+	m.rec.queue = batch.New(2000, 64<<20, 200, 100*time.Millisecond, m.store)
 	if err := m.restore(context.Background()); err != nil {
 		return fmt.Errorf("mcp-debug: %w", err)
 	}
-	m.rec.queue.put(write{}, 0, true) // the limits may be lower than before
+	m.rec.queue.Put(write{}, 0, true) // the limits may be lower than before
 	return nil
 }
 
@@ -136,7 +137,7 @@ func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
 // Close writes what is still to be written.
 func (m *Module) Close() {
 	if m.rec.queue != nil {
-		m.rec.queue.close()
+		m.rec.queue.Close()
 	}
 }
 

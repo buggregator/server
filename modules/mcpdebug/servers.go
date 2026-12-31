@@ -142,7 +142,7 @@ func (m *Module) putServer(r *http.Request) (any, error) {
 			return nil, inputError("url: address not allowed: " + err.Error())
 		}
 	}
-	m.rec.queue.flush() // what others stored under this name
+	m.rec.queue.Flush() // what others stored under this name
 	transport, err := m.loadServer(r.Context(), &s.row)
 	switch {
 	case err != nil:
@@ -167,9 +167,9 @@ func (m *Module) putServer(r *http.Request) (any, error) {
 	}
 	cur.told = face{}
 	id := cur.row.ID
-	m.rec.queue.put(cur.written(), 0, true)
+	m.rec.queue.Put(cur.written(), 0, true)
 	m.rec.mu.Unlock()
-	m.rec.queue.flush()
+	m.rec.queue.Flush()
 	var stored string
 	if err := m.db.QueryRowContext(r.Context(), `SELECT url FROM mcp_servers WHERE id = ?`, id).Scan(&stored); err != nil || stored != c.URL {
 		return nil, fmt.Errorf("the server works, but is not stored: it is gone after a restart")
@@ -181,7 +181,7 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	id := r.PathValue("id")
-	m.rec.queue.flush()
+	m.rec.queue.Flush()
 	row := serverRow{ID: id}
 	err := m.db.QueryRowContext(r.Context(), `SELECT project, name FROM mcp_servers WHERE id = ?`, id).Scan(&row.Project, &row.Name)
 	if err == sql.ErrNoRows {
@@ -201,7 +201,7 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	}
 	m.rec.mu.Unlock()
 	m.rec.dropServer(row)
-	m.rec.queue.flush()
+	m.rec.queue.Flush()
 	var left int
 	if err := m.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mcp_servers WHERE id = ?`, id).Scan(&left); err != nil {
 		return nil, err
