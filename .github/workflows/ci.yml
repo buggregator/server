@@ -31,12 +31,6 @@ jobs:
       - name: Build
         run: go build ./cmd/buggregator
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: buggregator-linux-amd64
-          path: buggregator
-          retention-days: 1
-
       - name: Build (windows/amd64)
         env:
           GOOS: windows
