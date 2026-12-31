@@ -282,10 +282,11 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 	if exchange != nil {
 		copies = io.MultiWriter(capture, exchange.ResponseBody(resp.StatusCode, resp.Header))
 	}
+	upstream := &errReader{r: resp.Body}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.TeeReader(resp.Body, copies), resp.Body}
+	}{io.TeeReader(upstream, copies), resp.Body}
 	upstreamHeaders := resp.Header
 	if clientClose {
 		// Said to the client, or it sends its next request into a closed connection.
@@ -308,6 +309,12 @@ func (s *proxyServer) proxyAndRecord(ctx context.Context, w io.Writer, req *http
 		StatusCode: resp.StatusCode,
 		Headers:    upstreamHeaders,
 		Body:       capture.Bytes(),
+	}
+	if writeErr != nil {
+		capturedResp.Cut = &Cut{By: CutByClient, Error: writeErr.Error()}
+		if upstream.err != nil {
+			capturedResp.Cut = &Cut{By: CutByServer, Error: upstream.err.Error()}
+		}
 	}
 
 	finish(exchange, captured, eventUUID, "")
@@ -333,6 +340,21 @@ func writeResponse(w io.Writer, resp *http.Response, clientHTTP11 bool) error {
 		}
 	}
 	return resp.Write(w)
+}
+
+// errReader remembers the error that ended r, if it was not its end: it tells a
+// failing upstream from a failing client.
+type errReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && err != io.EOF {
+		e.err = err
+	}
+	return n, err
 }
 
 // CappedBuffer keeps the first bytes written (up to its limit) to it and drops the rest,

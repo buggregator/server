@@ -313,6 +313,40 @@ func TestExport_HAR(t *testing.T) {
 	}
 }
 
+// An answer that broke off does not pass for a whole one with its status.
+func TestCutAnswerIsTold(t *testing.T) {
+	env := newMockEnv(t, nil)
+	whole := proxied(t, env, "GET", "https://api.example.com/whole", nil, "")
+	cut := storePayload(t, env, proxy.DumpPayload(
+		&proxy.CapturedRequest{Method: "GET", URL: "https://api.example.com/cut", URI: "/cut", Host: "api.example.com", Scheme: "https"},
+		&proxy.CapturedResponse{StatusCode: 200, Body: []byte("par"), Cut: &proxy.Cut{By: proxy.CutByServer, Error: "unexpected EOF"}}, 12, ""))
+
+	var har struct{ Log struct{ Entries []harEntry } }
+	if err := json.Unmarshal([]byte(export(t, env, "har", whole, cut)), &har); err != nil {
+		t.Fatal(err)
+	}
+	if got := har.Log.Entries[0].Response.Comment; got != "" {
+		t.Errorf("whole answer in HAR: %q", got)
+	}
+	if got := har.Log.Entries[1].Response.Comment; got != "not whole, cut by the server: unexpected EOF" {
+		t.Errorf("cut answer in HAR: %q", got)
+	}
+
+	list, err := listHTTP(context.Background(), env.mod.db, httpListInput{})
+	if err != nil || len(list) != 2 {
+		t.Fatalf("%v %v", list, err)
+	}
+	for _, item := range list {
+		want := any(nil)
+		if item["uuid"] == cut {
+			want = "server"
+		}
+		if item["cut_by"] != want {
+			t.Errorf("http_list %v: cut_by %v, want %v", item["path"], item["cut_by"], want)
+		}
+	}
+}
+
 // An export of a request sent to Buggregator itself can be sent again: it keeps
 // the path and what names the type and the project, not the pipeline's headers.
 func TestExport_DirectDumpKeepsTypeAndProject(t *testing.T) {

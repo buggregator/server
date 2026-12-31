@@ -40,7 +40,7 @@ func registerHTTPTools(server *sdkmcp.Server, db *sql.DB) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "http_list",
 		Description: "HTTP requests Buggregator captured, newest first, without headers and bodies: dumps sent to it, calls your app made through its HTTP proxy (is_proxy, with status and duration_ms), requests sent again with http_dump_replay and requests to the mock server. " +
-			"trace_id is set when the request carried a sentry-trace, traceparent or X-Trace-Id header. Then call http_get with a uuid.",
+			"trace_id is set when the request carried a sentry-trace, traceparent or X-Trace-Id header. cut_by (server or client) is set when a proxied answer broke off in the middle, whatever its status. Then call http_get with a uuid.",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in httpListInput) (*sdkmcp.CallToolResult, any, error) {
 		list, err := listHTTP(ctx, db, in)
 		if err != nil {
@@ -51,7 +51,7 @@ func registerHTTPTools(server *sdkmcp.Server, db *sql.DB) {
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "http_get",
-		Description: "One captured HTTP request with headers, query, body and files, and the response when it went through the proxy or was sent again with http_dump_replay (what the mock server sent is under mock). Long bodies are cut (body_total_bytes tells the full size).",
+		Description: "One captured HTTP request with headers, query, body and files, and the response when it went through the proxy or was sent again with http_dump_replay (what the mock server sent is under mock). response.cut is set when the answer broke off: the body is the part that arrived. Long bodies are cut (body_total_bytes tells the full size).",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in httpGetInput) (*sdkmcp.CallToolResult, any, error) {
 		res, err := getHTTP(ctx, db, in.UUID, mcptool.Limit(in.MaxBodyChars, httpBodyDefault, httpBodyMax))
 		if err != nil {
@@ -69,6 +69,7 @@ func listHTTP(ctx context.Context, db *sql.DB, in httpListInput) ([]map[string]a
 	query := `SELECT uuid, CAST(timestamp AS REAL), project, json_extract(payload, '$.request.method'),
 			json_extract(payload, '$.host'), json_extract(payload, '$.request.uri'), ` + httpStatusSQL + `,
 			json_extract(payload, '$.duration_ms'), json_extract(payload, '$.error'),
+			json_extract(payload, '$.response.cut.by'),
 			COALESCE(json_extract(payload, '$.proxy'), 0), json_type(payload, '$.mock') IS NOT NULL,
 			(SELECT value FROM event_facets f WHERE f.uuid = events.uuid AND f.key = 'trace' LIMIT 1)
 		FROM events WHERE type = 'http-dump' AND json_valid(payload)`
@@ -117,14 +118,14 @@ func listHTTP(ctx context.Context, db *sql.DB, in httpListInput) ([]map[string]a
 	out := []map[string]any{}
 	for rows.Next() {
 		var (
-			uuid                                      string
-			ts                                        float64
-			project, method, host, uri, failed, trace sql.NullString
-			status                                    sql.NullInt64
-			duration                                  sql.NullFloat64
-			proxy, mock                               bool
+			uuid                                             string
+			ts                                               float64
+			project, method, host, uri, failed, cutBy, trace sql.NullString
+			status                                           sql.NullInt64
+			duration                                         sql.NullFloat64
+			proxy, mock                                      bool
 		)
-		if err := rows.Scan(&uuid, &ts, &project, &method, &host, &uri, &status, &duration, &failed, &proxy, &mock, &trace); err != nil {
+		if err := rows.Scan(&uuid, &ts, &project, &method, &host, &uri, &status, &duration, &failed, &cutBy, &proxy, &mock, &trace); err != nil {
 			return nil, err
 		}
 		item := map[string]any{
@@ -140,6 +141,9 @@ func listHTTP(ctx context.Context, db *sql.DB, in httpListInput) ([]map[string]a
 		}
 		if failed.String != "" {
 			item["error"] = failed.String
+		}
+		if cutBy.String != "" {
+			item["cut_by"] = cutBy.String
 		}
 		if mock {
 			item["is_mock"] = true

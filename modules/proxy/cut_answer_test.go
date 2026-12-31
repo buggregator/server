@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -133,7 +134,64 @@ func TestProxy_UpstreamCutsAnswer(t *testing.T) {
 			if got := storedBody(t, stored, "response"); got != part {
 				t.Errorf("recorded body %q, want %q", got, part)
 			}
+			if cut := storedCut(t, stored); cut == nil || cut.By != CutByServer || cut.Error == "" {
+				t.Errorf("recorded cut %+v, want one by the server", cut)
+			}
+			spy.mu.Lock()
+			defer spy.mu.Unlock()
+			for _, inc := range spy.got {
+				if strings.Contains(string(inc.Payload), `"uri":"/whole"`) && storedCut(t, inc.Payload) != nil {
+					t.Error("a whole answer is recorded as cut")
+				}
+			}
 		})
+	}
+}
+
+func storedCut(t *testing.T, payload []byte) *Cut {
+	t.Helper()
+	var p struct {
+		Response struct {
+			Cut *Cut `json:"cut"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p.Response.Cut
+}
+
+// failingWriter is a client that leaves after the first bytes.
+type failingWriter struct{ left int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.left -= len(p); w.left < 0 {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+// A client that leaves in the middle is not the server's failure.
+func TestProxyAndRecord_ClientLeavesMidAnswer(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("x", 1<<20))
+	}))
+	defer up.Close()
+	spy := &spyStorer{}
+	s := newProxyServer("127.0.0.1:0", spy)
+	defer s.transport.CloseIdleConnections()
+	req, err := http.NewRequest("GET", up.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.proxyAndRecord(context.Background(), &failingWriter{left: 64 << 10}, req, "http") {
+		t.Error("the connection is kept")
+	}
+	if len(spy.got) != 1 {
+		t.Fatalf("%d calls recorded", len(spy.got))
+	}
+	if cut := storedCut(t, spy.got[0].Payload); cut == nil || cut.By != CutByClient {
+		t.Errorf("recorded cut %+v, want one by the client", cut)
 	}
 }
 

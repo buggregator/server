@@ -44,6 +44,7 @@ type dumpResponse struct {
 	Status  int
 	Headers http.Header
 	Body    string
+	Cut     *proxy.Cut // set when the answer broke off
 }
 
 type dumpPayload struct {
@@ -66,6 +67,7 @@ type dumpPayload struct {
 		StatusCode int                 `json:"status_code"`
 		Headers    map[string][]string `json:"headers"`
 		Body       string              `json:"body"`
+		Cut        *proxy.Cut          `json:"cut"`
 	} `json:"response"`
 	Mock *struct {
 		Status    int               `json:"status"`
@@ -142,7 +144,7 @@ func parseDump(raw []byte) (*dumpRequest, error) {
 		for k, v := range p.Response.Headers {
 			h[http.CanonicalHeaderKey(k)] = v
 		}
-		d.Response = &dumpResponse{Status: p.Response.StatusCode, Headers: h, Body: p.Response.Body}
+		d.Response = &dumpResponse{Status: p.Response.StatusCode, Headers: h, Body: p.Response.Body, Cut: p.Response.Cut}
 	case p.Mock != nil && p.Mock.Status != 0:
 		h := http.Header{}
 		for k, v := range p.Mock.Headers {
