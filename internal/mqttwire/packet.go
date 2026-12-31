@@ -159,6 +159,7 @@ func (r *Reader) read(p *Packet, first byte, header int, partly bool) {
 		return
 	}
 	p.Props = nil
+	r.spoiled = true
 	p.hide(max(header, c.public), len(r.raw), "unreadable rest")
 }
 
@@ -296,6 +297,10 @@ func (r *Reader) publish(p *Packet, c *cursor, first byte, v5 bool) {
 		p.Props = c.props()
 	}
 	if c.err != nil {
+		if c.aliased { // the old topic would be a wrong one
+			r.aliasBytes -= len(r.aliases[c.alias])
+			delete(r.aliases, c.alias)
+		}
 		return
 	}
 	switch {
@@ -407,7 +412,10 @@ func (c *cursor) secret(name string) {
 	if c.err != nil {
 		to = len(c.b)
 	}
-	c.secrets = append(c.secrets, span{from, to, name})
+	// Past the head there is nothing to overwrite, the name is enough.
+	if n := len(c.secrets); from < headLen || n == 0 || c.secrets[n-1].name != name {
+		c.secrets = append(c.secrets, span{from, to, name})
+	}
 }
 
 func (c *cursor) filter(options, v5 bool) Filter {

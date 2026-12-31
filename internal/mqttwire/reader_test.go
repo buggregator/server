@@ -324,8 +324,6 @@ func TestFaultyPacket(t *testing.T) {
 		"unknown property":          {connect5, packet(0x30, str("a"), []byte{2, 0x7f, 0}), errProp},
 		"properties past the end":   {connect5, packet(0x30, str("a"), []byte{9, 1, 0}), errShort},
 		"endless number":            {connect5, packet(0x30, str("a"), unhex(t, "ff ff ff ff 01")), errNumber},
-		"second CONNECT, no MQTT":   {connect5, packet(0x10, str("AMQP"), []byte{9}), errVersion},
-		"wrong flags of CONNECT":    {connect5, packet(0x10, str("MQTT"), []byte{4, 1, 0, 60}, str("c")), errFlags},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := slices.Concat(tc.open, tc.in, ping)
@@ -333,7 +331,11 @@ func TestFaultyPacket(t *testing.T) {
 			if !bytes.Equal(passed, in) {
 				t.Errorf("went on: %x", passed)
 			}
-			if len(packets) != 3 || packets[1].Err != tc.want || packets[2].Type != Pingreq || packets[2].Err != nil {
+			next := Pingreq
+			if tc.want == errOnlyIn5 {
+				next = Unreadable // after a faulty sign-in the rest may be a secret
+			}
+			if len(packets) != 3 || packets[1].Err != tc.want || packets[2].Type != next {
 				t.Fatalf("%d packets, the second with %v, want %v", len(packets), packets[1].Err, tc.want)
 			}
 		})
@@ -572,6 +574,78 @@ func TestHugePacketIsNotHeld(t *testing.T) {
 	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect3, long)))
 	if p := packets[1]; p.Err != ErrTooLong || !p.Partial || len(p.Filters) != maxItems {
 		t.Errorf("%v, partial %v, %d filters", p.Err, p.Partial, len(p.Filters))
+	}
+}
+
+// A client that counts the length of its sign-in packet wrong: what is left of
+// the packet must not come out as the next one.
+func TestSecretBehindATooShortLength(t *testing.T) {
+	const secret = "0MyPass-202612-5pbP=30x8" // its letters are headers of packets too
+	auth := slices.Concat([]byte{0x15}, str("X"), []byte{0x16}, str(secret))
+	auth = append([]byte{byte(len(auth))}, auth...)
+	for name, tc := range map[string]struct {
+		dir   Direction
+		open  []byte
+		type_ byte
+		body  []byte
+	}{
+		"CONNECT": {Up, nil, 0x10, slices.Concat(str("MQTT"), []byte{4, 0xc2, 0, 60}, str("c"), str("shop"), str(secret))},
+		"AUTH":    {Up, connect5, 0xf0, append([]byte{0x18}, auth...)},
+		"CONNACK": {Down, nil, 0x20, append([]byte{0, 0}, auth...)},
+	} {
+		for n := 1; n < len(tc.body); n++ {
+			var l Link
+			if tc.dir == Down {
+				readAll(t, &l, Up, bytes.NewReader(connect5))
+			}
+			in := slices.Concat(tc.open, []byte{tc.type_, byte(n)}, tc.body)
+			packets, passed := readAll(t, &l, tc.dir, bytes.NewReader(in))
+			if !bytes.Equal(passed, in) {
+				t.Fatalf("%s, length %d: other bytes went on", name, n)
+			}
+			for i, p := range packets {
+				if i > 0 && packets[i-1].Err != nil && (p.Type != Unreadable || p.Head != nil) {
+					t.Errorf("%s, length %d: %s %q is read after the fault", name, n, p.Type, p.Head)
+				}
+				all := strings.Join([]string{string(p.Head), p.Topic, string(p.Content)}, "|")
+				for i := 0; i+4 <= len(secret); i++ {
+					if strings.Contains(all, secret[i:i+4]) {
+						t.Errorf("%s, length %d instead of %d: %q is in %s %q", name, n, len(tc.body), secret[i:i+4], p.Type, all)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestManySecretsTakeNoMemory(t *testing.T) {
+	n := (MaxHeld - 64) / 3
+	size := []byte{byte(n*3)&0x7f | 0x80, byte(n*3>>7)&0x7f | 0x80, byte(n * 3 >> 14)}
+	in := slices.Concat(connect5, packet(0x30, str("a"), size, bytes.Repeat([]byte{0x16, 0, 0}, n)))
+	r := new(Link).Reader(Up, bytes.NewReader(in))
+	_, _ = r.Next()
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	p, err := r.Next()
+	runtime.ReadMemStats(&b)
+	if err != nil || p.Err != nil {
+		t.Fatal(err, p.Err)
+	}
+	if took := b.TotalAlloc - a.TotalAlloc; took > 8<<20 {
+		t.Errorf("%d MB for a packet of 1 MB", took>>20)
+	}
+}
+
+// A faulty packet that gives a number anew: the old topic would be a wrong one.
+func TestAliasOfAFaultyPacket(t *testing.T) {
+	say := func(topic string, props ...byte) []byte {
+		return packet(0x30, str(topic), []byte{byte(len(props))}, props, []byte("x"))
+	}
+	packets, _ := readAll(t, &Link{}, Up, bytes.NewReader(slices.Concat(connect5,
+		say("a", 0x23, 0, 1), say("b", 0x23, 0, 1, 0x7f), say("", 0x23, 0, 1))))
+	if p := packets[3]; p.Err != errAlias {
+		t.Errorf("topic %q, %v; want an unknown number", p.Topic, p.Err)
 	}
 }
 

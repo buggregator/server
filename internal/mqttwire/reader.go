@@ -52,6 +52,7 @@ type Reader struct {
 	src  *bufio.Reader
 
 	begun      bool
+	spoiled    bool              // a sign-in packet was faulty: its length may be wrong, and the rest of it comes next
 	aliases    map[uint16]string // 5.0: numbers instead of topics, own ones for each direction
 	aliasBytes int
 
@@ -135,7 +136,7 @@ func (r *Reader) hold(n int) {
 func (r *Reader) possible(first byte) bool {
 	t, flags := Type(first>>4), first&0x0f
 	switch {
-	case t == Unreadable,
+	case t == Unreadable, r.spoiled,
 		!r.begun && r.dir == Up && t != Connect,
 		!r.begun && r.dir == Down && t != Connack && t != Auth:
 		return false
@@ -152,6 +153,10 @@ func (r *Reader) giveUp() *Packet {
 	p := r.packet
 	p.Type, p.Err, r.lost = Unreadable, ErrNotMQTT, true
 	p.Size = int64(len(r.raw))
+	if r.spoiled {
+		p.Hidden = []string{"unreadable rest"}
+		return p
+	}
 	// Three bytes tell «GET» from a TLS hello, and are too few for a secret.
 	p.Head = slices.Clone(r.raw)
 	if more, _ := r.src.Peek(min(r.src.Buffered(), 2)); len(p.Head) < 3 {
