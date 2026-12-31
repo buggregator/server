@@ -195,6 +195,96 @@ func TestProxyAndRecord_ClientLeavesMidAnswer(t *testing.T) {
 	}
 }
 
+// Who is blamed for the end of an exchange over real connections.
+func TestProxy_WhoCutTheAnswer(t *testing.T) {
+	const upload = 4 << 20
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		_, _ = io.WriteString(w, "started\n")
+		w.(http.Flusher).Flush()
+		switch r.URL.Path {
+		case "/ends":
+			time.Sleep(5 * time.Millisecond) // the app has left by now
+		case "/reads":
+			_, _ = io.Copy(io.Discard, r.Body)
+			time.Sleep(200 * time.Millisecond)
+			_, _ = io.WriteString(w, "finished\n")
+		case "/breaks":
+			time.Sleep(50 * time.Millisecond)
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	defer up.Close()
+
+	for _, tc := range []struct {
+		name, request string
+		sent          int
+		leaves        bool
+		want          string // "" = not cut
+	}{
+		{"the app has the whole stream and leaves before its end mark", "GET /ends", 0, true, ""},
+		{"the app leaves during its upload", "POST /reads", 1 << 20, true, CutByClient},
+		{"the API breaks off during the upload", "POST /breaks", 1 << 20, false, CutByServer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &spyStorer{}
+			s := newProxyServer("127.0.0.1:0", spy)
+			ctx, cancel := context.WithCancel(context.Background())
+			if err := s.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop()
+			defer cancel()
+			conn, err := net.Dial("tcp", s.listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+			method, path, _ := strings.Cut(tc.request, " ")
+			length := 0
+			if tc.sent > 0 {
+				length = upload
+			}
+			fmt.Fprintf(conn, "%s %s%s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", method, up.URL, path, length)
+			_, _ = conn.Write(make([]byte, tc.sent))
+			for br := bufio.NewReader(conn); ; {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					t.Fatal(err)
+				}
+				if line == "started\n" {
+					break
+				}
+			}
+			if tc.leaves {
+				conn.Close()
+			}
+
+			var stored []byte
+			for i := 0; i < 500 && stored == nil; i++ {
+				time.Sleep(10 * time.Millisecond)
+				spy.mu.Lock()
+				if len(spy.got) > 0 {
+					stored = spy.got[0].Payload
+				}
+				spy.mu.Unlock()
+			}
+			if stored == nil {
+				t.Fatal("the call is not recorded")
+			}
+			got := ""
+			if cut := storedCut(t, stored); cut != nil {
+				got = cut.By
+			}
+			if got != tc.want {
+				t.Errorf("cut by %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // On plain HTTP the proxy ends the connection after each answer and says so:
 // else a keep-alive client sends its next request into a closed connection.
 func TestProxy_PlainHTTPSaysClose(t *testing.T) {

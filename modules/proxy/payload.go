@@ -116,7 +116,7 @@ type capturedResponse struct {
 	StatusCode int
 	Headers    http.Header
 	Body       []byte
-	Cut        *Cut // nil = the whole answer reached the client
+	Cut        *Cut // nil = the answer is whole
 }
 
 // Who cut an answer.
