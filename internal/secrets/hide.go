@@ -126,12 +126,20 @@ func hasAny(s string, words ...string) bool {
 // hideNamed hides what a name before it gives away.
 func hideNamed(s string) string {
 	s = pemKey.ReplaceAllString(s, "-----BEGIN ${1}-----"+Mark+"-----END ${1}-----")
+	lineEnd := -1 // of the line last looked at: one long line is not read again for each header
 	s = hideAfter(named, s, func(m []string, before, rest string) int {
 		if !Field(m[1]) {
 			return 0
 		}
 		if isHeader(m[1], m[2], rest) {
-			return headerLen(before, rest)
+			at := len(s) - len(rest)
+			if at > lineEnd {
+				lineEnd = len(s)
+				if n := strings.IndexAny(rest, "\r\n"); n >= 0 {
+					lineEnd = at + n
+				}
+			}
+			return headerLen(before, rest, lineEnd-at)
 		}
 		return valueLen(rest)
 	})
@@ -157,17 +165,24 @@ func isHeader(name, sep, rest string) bool {
 	case openingQuote(rest) != "": // "Cookie": "a=b" is a string, Cookie: "a"; b=c is not
 		return !strings.ContainsAny(sep, `"'`)
 	}
-	return valueLen(rest) > 0 || strings.IndexByte(",;&<>", rest[0]) >= 0
+	if valueLen(rest) > 0 || strings.IndexByte(",;&<>", rest[0]) >= 0 {
+		return true
+	}
+	// «undefined a1b2c3» is a scheme that got lost, «null» alone is no value.
+	// Those words are short: the rest of a long line is not read for them.
+	n := strings.IndexAny(rest[:min(len(rest), 16)], " \t\r\n;")
+	if n < 1 || rest[n-1] == ',' { // "Authorization": null, "page": 2
+		return false
+	}
+	more := strings.TrimLeft(rest[n:], " \t;")
+	return more != "" && more[0] != '\r' && more[0] != '\n'
 }
 
 // headerLen is the length of a header's value: to the end of the line, or to
 // the quote that closes the one right before the header's name. Its own quotes
-// do not end it. In doubt it is too long: a key must not stay.
-func headerLen(before, rest string) int {
-	line := strings.IndexAny(rest, "\r\n")
-	if line < 0 {
-		line = len(rest)
-	}
+// do not end it. In doubt it is too long: a key must not stay. line is where
+// the line of rest ends.
+func headerLen(before, rest string, line int) int {
 	if before == "" || !isQuote(before[len(before)-1]) {
 		return line
 	}
