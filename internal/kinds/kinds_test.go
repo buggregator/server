@@ -13,6 +13,7 @@ import (
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/genai"
+	"github.com/buggregator/server/v2/modules/mcpdebug"
 	"github.com/buggregator/server/v2/modules/sentry"
 )
 
@@ -70,7 +71,9 @@ const feedRows = `INSERT INTO events (uuid, type, payload, timestamp, project) V
 	('c', 'smtp', '{}', '1766000002.000000', 'default')`
 
 func TestKinds(t *testing.T) {
-	db := openDB(t, sentry.New(), genai.New(nil))
+	mcp := mcpdebug.New(mcpdebug.Config{})
+	t.Cleanup(mcp.Close)
+	db := openDB(t, sentry.New(), genai.New(nil), mcp)
 	if got := get(t, db, ""); got != "" {
 		t.Errorf("empty database: %q", got)
 	}
@@ -84,7 +87,9 @@ func TestKinds(t *testing.T) {
 		`INSERT INTO sentry_queue_jobs (transaction_id, message_id, trace_id, project_id, finished_at) VALUES
 			('t1', 'job', 'tr1', 'shop', '2025-12-17T19:33:20Z'), ('t2', 'job', 'tr1', 'shop', '2025-12-17T19:33:22Z')`,
 		`INSERT INTO cron_monitors (project_id, slug, source, created_at) VALUES ('shop', 'nightly', 'ping', '2025-12-17T19:33:20.000Z')`,
-		`INSERT INTO genai_calls (id, chat_id, source, project, started_at) VALUES ('g1', 'g1', 'proxy', 'default', 1766000000250)`)
+		`INSERT INTO genai_calls (id, chat_id, source, project, started_at) VALUES ('g1', 'g1', 'proxy', 'default', 1766000000250)`,
+		`INSERT INTO mcp_calls (id, project, server_id, source, method, state, started_at, service) VALUES
+			('m1', 'default', 's', 'agent', 'tools/call', 'ok', 1766000000250, 0), ('m2', 'other', 's', 'agent', 'ping', 'ok', 1766000000250, 1)`)
 
 	const shop = `shop crons 1 -
 shop feedback 1 2025-12-17T19:33:20.000Z
@@ -94,6 +99,7 @@ shop monolog 2 2025-12-17T19:33:21.000Z
 shop queues 1 2025-12-17T19:33:22.000Z
 shop traces 1 2025-12-17T19:33:21.250Z`
 	const all = `default llm 1 2025-12-17T19:33:20.250Z
+default mcp 1 2025-12-17T19:33:20.250Z
 default smtp 1 2025-12-17T19:33:22.000Z
 other logs 1 2025-12-17T19:33:20.000Z
 ` + shop
@@ -110,6 +116,7 @@ other logs 1 2025-12-17T19:33:20.000Z
 		`SELECT project_id, COUNT(*), MAX(log_ts) FROM sentry_logs GROUP BY project_id`,
 		`SELECT project_id, COUNT(*), MAX(metric_ts) FROM sentry_metrics GROUP BY project_id`,
 		`SELECT project, COUNT(*), MAX(started_at) FROM genai_calls GROUP BY project`,
+		`SELECT project, COUNT(*), MAX(started_at) FROM mcp_calls WHERE service = 0 GROUP BY project`,
 	} {
 		var id, parent, unused int
 		var step string
@@ -130,7 +137,7 @@ func TestKinds_FeedOnly(t *testing.T) {
 		`INSERT INTO sentry_transactions VALUES ('t1', 'a', '2025-12-17T19:33:20Z')`)
 	const want = `default smtp 1 2025-12-17T19:33:22.000Z
 shop monolog 2 2025-12-17T19:33:21.000Z`
-	if got := get(t, db, "", "sentry", "genai"); got != want {
+	if got := get(t, db, "", "sentry", "genai", "mcp-debug"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

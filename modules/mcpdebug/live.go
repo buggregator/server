@@ -10,6 +10,7 @@ import (
 // Notices on the project's channel, beside the events of the feed.
 const (
 	CallEvent    = "mcp.call"    // a call began, went on or ended
+	ServerEvent  = "mcp.server"  // a server is new, or another state or description of one
 	ChangedEvent = "mcp.changed" // read the lists again
 )
 
@@ -51,6 +52,12 @@ func (l *live) calls(list []write) {
 			data["run"] = runJSON(w.run)
 		}
 		to.Broadcast("events.project."+project, CallEvent, data)
+	}
+}
+
+func (l *live) server(s *serverRow) {
+	if to := l.to(); to != nil {
+		to.Broadcast("events.project."+s.Project, ServerEvent, map[string]string{"id": s.ID, "name": s.Name, "state": s.State})
 	}
 }
 

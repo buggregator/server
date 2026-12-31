@@ -148,8 +148,12 @@ type MCPDebugConfig struct {
 	// Content: "keep" (default), or "names" for names, sizes and times only.
 	Content string `yaml:"content"`
 	// SlowMs: a call that took longer is slow; default 5000.
-	SlowMs  int                 `yaml:"slow_ms"`
-	Servers []MCPDebugServerDef `yaml:"servers"`
+	SlowMs int `yaml:"slow_ms"`
+	// MaxCalls and MaxSizeMB: what is kept at most, the oldest calls go first;
+	// default 20000 and 256, 0 = no limit.
+	MaxCalls  *int                `yaml:"max_calls"`
+	MaxSizeMB *int                `yaml:"max_size_mb"`
+	Servers   []MCPDebugServerDef `yaml:"servers"`
 }
 
 // MCPDebugServerDef is an MCP server: agents reach it at /mcp/{name}.
@@ -932,6 +936,12 @@ func mcpDebugConfig(c MCPDebugConfig) MCPDebugConfig {
 	c.Content = contentMode("mcp_debug.content", coalesce(os.Getenv("MCP_DEBUG_CONTENT"), c.Content, "keep"))
 	if c.SlowMs <= 0 {
 		c.SlowMs = 5000
+	}
+	if c.MaxCalls == nil {
+		c.MaxCalls = new(20_000)
+	}
+	if c.MaxSizeMB == nil {
+		c.MaxSizeMB = new(256)
 	}
 	c.Servers = slices.Clone(c.Servers)
 	for i := range c.Servers {
