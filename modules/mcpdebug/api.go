@@ -38,7 +38,11 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("GET /api/mcp/runs", answer(m.listRuns))
 	mux.Handle("GET /api/mcp/calls", answer(m.listCalls))
 	mux.Handle("GET /api/mcp/calls/{id}", answer(m.getCall))
-	mux.Handle("DELETE /api/mcp/calls", answer(m.deleteCalls))
+	mux.Handle("DELETE /api/mcp/calls", answer(m.clearCalls))
+	mux.Handle("GET /api/mcp/servers", answer(m.listServers))
+	mux.Handle("GET /api/mcp/servers/{id}", answer(m.getServer))
+	mux.Handle("PUT /api/mcp/servers/{id}", answer(m.putServer))
+	mux.Handle("DELETE /api/mcp/servers/{id}", answer(m.deleteServer))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
 }
 
@@ -51,15 +55,23 @@ type notFoundError string
 
 func (e notFoundError) Error() string { return string(e) }
 
+// conflictError is a change that what there is does not allow.
+type conflictError string
+
+func (e conflictError) Error() string { return string(e) }
+
 func writeError(w http.ResponseWriter, err error) {
 	var bad inputError
 	var missing notFoundError
+	var conflict conflictError
 	code := http.StatusInternalServerError
 	switch {
 	case errors.As(err, &bad):
 		code = http.StatusBadRequest
 	case errors.As(err, &missing):
 		code = http.StatusNotFound
+	case errors.As(err, &conflict):
+		code = http.StatusConflict
 	}
 	apierror.Write(w, err.Error(), code)
 }
@@ -93,16 +105,21 @@ func (m *Module) status(r *http.Request) (any, error) {
 	if last.Valid {
 		lastCall = stamp(time.UnixMilli(last.Int64))
 	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
 	return map[string]any{
 		"enabled": true, "content": content, "calls": calls, "servers": servers, "dropped": m.rec.queue.droppedCount(),
 		"last_call_at": lastCall, "slow_ms": m.cfg.SlowMs, "forward": forward,
 		"repeat": false, "rules_on": 0, // not built yet
-		"base_url": scheme + "://" + r.Host + "/mcp/",
+		"base_url": baseURL(r),
 	}, nil
+}
+
+// baseURL and a name are the address of a server for agents.
+func baseURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + "/mcp/"
 }
 
 func callJSON(c *callRow) map[string]any {
@@ -355,10 +372,9 @@ func (m *Module) listRuns(r *http.Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		left := max(run.Calls-len(calls), 0)
-		if filtered && len(calls) < callsPerRun {
-			left = 0
-		} else if filtered {
+		// Not by calls_total: the oldest may be deleted.
+		left := 0
+		if len(calls) == callsPerRun {
 			if err := m.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mcp_calls c WHERE `+filter.and(), args...).Scan(&left); err != nil {
 				return nil, err
 			}
@@ -373,7 +389,7 @@ func (m *Module) listRuns(r *http.Request) (any, error) {
 	return map[string]any{"data": data, "meta": pageMeta(more, next)}, nil
 }
 
-func (m *Module) deleteCalls(r *http.Request) (any, error) {
+func (m *Module) clearCalls(r *http.Request) (any, error) {
 	// Without a project it cannot read, it would delete the calls of all.
 	q, err := waitapi.Query(r)
 	if err != nil {

@@ -31,17 +31,21 @@ const (
 	serverError = -32000
 )
 
+// addressPolicy says where a server may be in a mode of mcp_debug.forward.
+func addressPolicy(mode string) netguard.Policy {
+	if mode == "any" || mode == "" {
+		return netguard.AnyAddress
+	}
+	return netguard.PublicOnly
+}
+
 // newClient is the client for a mode of mcp_debug.forward, nil when off. Only
 // dialling has a time limit: a slow tool is what one wants to see.
 func newClient(mode string) *http.Client {
-	policy := netguard.PublicOnly
-	switch mode {
-	case "off":
+	if mode == "off" {
 		return nil
-	case "any", "":
-		policy = netguard.AnyAddress
 	}
-	dialer := &net.Dialer{Timeout: dialTimeout, Control: policy.Control}
+	dialer := &net.Dialer{Timeout: dialTimeout, Control: addressPolicy(mode).Control}
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:               nil, // the check must see the real target
@@ -70,10 +74,10 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	srv := m.servers[name]
+	srv, address, shown := m.find(name)
 	switch {
 	case srv == nil || r.PathValue("rest") != "":
-		refuse(w, http.StatusNotFound, body, fmt.Sprintf("Buggregator knows no MCP server at %s: add it to mcp_debug.servers in buggregator.yaml, {name: shop, url: \"http://127.0.0.1:3000/mcp\"} is /mcp/shop", r.URL.Path))
+		refuse(w, http.StatusNotFound, body, fmt.Sprintf("Buggregator knows no MCP server at %s: add it on the page /mcp-servers, or to mcp_debug.servers in buggregator.yaml, {name: shop, url: \"http://127.0.0.1:3000/mcp\"} is /mcp/shop", r.URL.Path))
 		return
 	case m.client == nil:
 		refuse(w, http.StatusForbidden, body, "passing on to MCP servers is off in Buggregator (mcp_debug.forward)")
@@ -107,13 +111,13 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		return byServer
 	}
 
-	resp, err := m.send(ctx, r, srv, body)
+	resp, err := m.send(ctx, r, address, body)
 	<-recorded
 	if err != nil {
 		by = whoEnded()
 		why = reason(err)
 		if by != byAgent {
-			refuse(w, http.StatusBadGateway, body, fmt.Sprintf("Buggregator got no answer from the MCP server «%s» at %s: %s", name, srv.row.Target, why))
+			refuse(w, http.StatusBadGateway, body, fmt.Sprintf("Buggregator got no answer from the MCP server «%s» at %s: %s", name, shown, why))
 		}
 		return
 	}
@@ -174,8 +178,8 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 
 // send asks the server. It follows a redirect within the same origin: passed
 // back, the agent would leave Buggregator without a word.
-func (m *Module) send(ctx context.Context, r *http.Request, srv *server, body []byte) (*http.Response, error) {
-	target := *srv.url
+func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, body []byte) (*http.Response, error) {
+	target := *address
 	if r.URL.RawQuery != "" {
 		if target.RawQuery != "" {
 			target.RawQuery += "&"
