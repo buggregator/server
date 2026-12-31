@@ -21,12 +21,13 @@ const Mark = "***"
 // separators: stripe_api_key, refreshToken, X-Auth-Token.
 var secretEndings = []string{
 	"token", "password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey",
-	"accesskeyid", "secretkey", "privatekey", "authorization", "cookie", "credential", "credentials",
+	"accesskeyid", "secretkey", "secretkeybase", "privatekey", "authorization", "cookie", "credential", "credentials",
+	"passwords", "secrets", "apikeys", "accesskeys", "privatekeys", "cookies",
 }
 
 // plainEndings end names that only look like one: a place in a list or the
 // number of a progress report.
-var plainEndings = []string{"progresstoken", "pagetoken", "continuationtoken", "cursortoken", "synctoken"}
+var plainEndings = []string{"progresstoken", "nexttoken", "pagetoken", "continuationtoken", "cursortoken", "synctoken"}
 
 var separators = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
 
@@ -59,19 +60,18 @@ func Header(name string) bool {
 	return Field(name)
 }
 
+// secretName is a name Field may know, as it stands in a text.
+const secretName = `[\w.-]*(?:token|passwords?|passwd|pwd|passphrase|secrets?|(?:api|access|private)[_.-]?keys?|access[_.-]?key[_.-]?id|secret[_.-]?key(?:[_.-]?base)?|authorization|cookies?|credentials?)`
+
 var (
-	// Headers in a text whose whole line is a secret.
-	headerLine = regexp.MustCompile(`(?im)^([ \t]*(?:set-cookie|cookie|(?:proxy-)?authorization)[ \t]*:[ \t]*)[^\s:].*$`)
-	pemKey     = regexp.MustCompile(`(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
-	scheme     = regexp.MustCompile(`(?i)\b(bearer|basic|digest)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
-	// "name": "value" or a number, also inside a string of JSON (\"name\": \"value\").
-	jsonField = regexp.MustCompile(`(\\*")([\w.-]+)(\\*"\s*:\s*)(?:\\+"(?:[^"\\]|\\[^"])*\\+"|"(?:[^"\\]|\\.)*(?:"|$)|-?\d[\d.eE+-]*)`)
-	// name=value, name: value. A value never starts with ":", so Class::method stays.
-	textField = regexp.MustCompile(`([\w.-]+)(\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s&,;"'<>:][^\s&,;"'<>]*)`)
+	pemKey = regexp.MustCompile(`(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic|digest)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
+	// name=, name: , "name": , \"name\": , 'name' =>
+	named = regexp.MustCompile(`(?i)(` + secretName + `)(\\*["']?[ \t]*(?:=>|[=:])[ \t]*)`)
 	// --name value
-	flag = regexp.MustCompile(`(^|\s)(--?[\w-]+)(\s+)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'-]\S*)`)
+	flag = regexp.MustCompile(`(?i)(?:^|[\s"'])--?` + secretName + `[ \t]+`)
 	// Beginnings of known keys that tokenShape lacks.
-	moreShapes = regexp.MustCompile(`\b(?:github_pat_[A-Za-z0-9_]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|ASIA[0-9A-Z]{16})`)
+	moreShapes = regexp.MustCompile(`\b(?:github_pat_[A-Za-z0-9_]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|ASIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|whsec_[A-Za-z0-9+/=]{20,})`)
 )
 
 // Text hides the secrets of a plain text: name=value and name: value by the
@@ -99,10 +99,15 @@ func Text(s string) string {
 	if hasAny(low, "token", "pass", "pwd", "secret", "key", "auth", "cookie", "credential") {
 		s = hideNamed(s)
 	}
+	return hideShapes(s)
+}
+
+// hideShapes hides keys with a known beginning.
+func hideShapes(s string) string {
 	if hasAny(s, "sk-", "gh", "xox", "AKIA", "h2a_", "eyJ") {
 		s = tokenShape.ReplaceAllString(s, Mark)
 	}
-	if hasAny(s, "github_pat_", "k_live_", "k_test_", "glpat-", "AIza", "ASIA") {
+	if hasAny(s, "github_pat_", "k_live_", "k_test_", "glpat-", "AIza", "ASIA", "npm_", "hf_", "whsec_") {
 		s = moreShapes.ReplaceAllString(s, Mark)
 	}
 	return s
@@ -120,27 +125,132 @@ func hasAny(s string, words ...string) bool {
 // hideNamed hides what a name before it gives away.
 func hideNamed(s string) string {
 	s = pemKey.ReplaceAllString(s, "-----BEGIN ${1}-----"+Mark+"-----END ${1}-----")
-	s = headerLine.ReplaceAllString(s, "${1}"+Mark)
-	s = replace(jsonField, s, func(m []string) string {
-		if !Field(m[2]) {
-			return m[0]
+	s = hideAfter(named, s, func(m []string, rest string) int {
+		name, sep := strings.ToLower(m[1]), m[2]
+		if !Field(name) {
+			return 0
 		}
-		quote := m[1]
-		return m[1] + m[2] + m[3] + quote + Mark + quote
-	})
-	s = replace(textField, s, func(m []string) string {
-		if !Field(m[1]) || strings.HasPrefix(m[3], Mark) || strings.Contains(m[2], ":") && isErrorName(m[1]) {
-			return m[0]
+		// A header takes its whole line, or the quotes it stands in: the scheme
+		// before the key, every cookie.
+		if (strings.HasSuffix(name, "authorization") || strings.HasSuffix(name, "cookie")) && strings.TrimSpace(sep) == ":" && rest != "" && !strings.ContainsRune(`"'\[{`, rune(rest[0])) {
+			if end := strings.IndexAny(rest, "\"'\\\r\n"); end >= 0 {
+				return end
+			}
+			return len(rest)
 		}
-		return m[1] + m[2] + Mark
+		return valueLen(rest)
 	})
-	s = replace(flag, s, func(m []string) string {
-		if !Field(m[2]) {
-			return m[0]
+	return hideAfter(flag, s, func(m []string, rest string) int {
+		n := valueLen(rest)
+		if strings.HasPrefix(rest, "-") || proseWords[strings.ToLower(rest[:n])] || !Field(strings.Trim(m[0], " \t\r\n\"'-")) {
+			return 0
 		}
-		return m[1] + m[2] + m[3] + Mark
+		return n
 	})
-	return s
+}
+
+// proseWords follow a flag in a sentence: «use --token or --password to log in».
+var proseWords = map[string]bool{"or": true, "and": true, "to": true, "is": true, "for": true, "in": true, "with": true, "must": true, "was": true, "flag": true, "option": true}
+
+// hideAfter puts Mark in place of what follows each match of re; length tells
+// how much of rest that is, 0 to leave it. Quotes around it stay, and a list or
+// an object in JSON becomes a string, so that JSON stays JSON.
+func hideAfter(re *regexp.Regexp, s string, length func(m []string, rest string) int) string {
+	var b strings.Builder
+	copied := 0
+	for _, at := range re.FindAllStringSubmatchIndex(s, -1) {
+		if at[0] < copied {
+			continue // inside a value hidden before
+		}
+		var m []string
+		for i := 0; i < len(at); i += 2 {
+			m = append(m, s[at[i]:at[i+1]])
+		}
+		n := length(m, s[at[1]:])
+		if n == 0 {
+			continue
+		}
+		quote := openingQuote(s[at[1] : at[1]+n])
+		if quote == "" && len(m) > 2 {
+			quote = openingQuote(m[2])
+		}
+		b.WriteString(s[copied:at[1]] + quote + Mark + quote)
+		copied = at[1] + n
+	}
+	if copied == 0 {
+		return s
+	}
+	return b.String() + s[copied:]
+}
+
+// openingQuote is the quote s starts with, with the backslashes before it.
+func openingQuote(s string) string {
+	i := 0
+	for i < len(s) && s[i] == '\\' {
+		i++
+	}
+	if i < len(s) && (s[i] == '"' || s[i] == '\'') {
+		return s[:i+1]
+	}
+	return ""
+}
+
+// valueLen is the length of the value at the start of s: a string in quotes, a
+// list, an object, or a word; 0 when there is none to hide. A value that is cut
+// goes to the end.
+func valueLen(s string) int {
+	if s == "" {
+		return 0
+	}
+	if q := openingQuote(s); q != "" {
+		return stringLen(s, q)
+	}
+	switch s[0] {
+	case '[', '{':
+		depth := 0
+		for i := 0; i < len(s); {
+			if q := openingQuote(s[i:]); q != "" {
+				i += stringLen(s[i:], q)
+				continue
+			}
+			switch s[i] {
+			case '[', '{':
+				depth++
+			case ']', '}':
+				depth--
+			}
+			i++
+			if depth == 0 {
+				return i
+			}
+		}
+		return len(s)
+	case ':', '=', '}', ']', ')', '<', '>', ',', ';', '&': // Class::method, token == null, «Unexpected token: }»
+		return 0
+	}
+	n := strings.IndexAny(s, " \t\r\n&,;\"'<>")
+	if n < 0 {
+		n = len(s)
+	}
+	switch strings.ToLower(strings.TrimRight(s[:n], "}])")) {
+	case "null", "none", "nil", "undefined", "true", "false":
+		return 0
+	}
+	// {token: abc}
+	return len(strings.TrimRight(s[:n], "}])"))
+}
+
+// stringLen is the length of the string at the start of s, in quotes of q.
+func stringLen(s, q string) int {
+	for i := len(q); i < len(s); i++ {
+		if strings.HasPrefix(s[i:], q) {
+			return i + len(q)
+		}
+		if s[i] == '\\' && len(q) == 1 {
+			i++
+		}
+	}
+	return len(s)
 }
 
 func replace(re *regexp.Regexp, s string, f func(groups []string) string) string {
@@ -156,11 +266,17 @@ func likeKey(s string) bool {
 // parameters, by their names. The rest stays as it was written.
 func URL(raw string) string {
 	raw = urlCreds.ReplaceAllString(raw, "${1}"+Mark+"@")
-	base, query, ok := strings.Cut(raw, "?")
-	if !ok {
-		return raw
+	raw, fragment, hasFragment := strings.Cut(raw, "#")
+	if base, query, ok := strings.Cut(raw, "?"); ok {
+		raw = base + "?" + hideParams(query)
 	}
-	query, fragment, hasFragment := strings.Cut(query, "#")
+	if hasFragment {
+		raw += "#" + hideParams(fragment)
+	}
+	return hideShapes(raw)
+}
+
+func hideParams(query string) string {
 	params := strings.Split(query, "&")
 	for i, p := range params {
 		name, value, _ := strings.Cut(p, "=")
@@ -173,11 +289,7 @@ func URL(raw string) string {
 			params[i] = name + "=" + Mark
 		}
 	}
-	raw = base + "?" + strings.Join(params, "&")
-	if hasFragment {
-		raw += "#" + fragment
-	}
-	return raw
+	return strings.Join(params, "&")
 }
 
 // JSON hides the secrets of a JSON document: the values of fields by their
@@ -200,7 +312,21 @@ type level struct {
 	isName bool   // the next string is a field's name
 	path   string // where the level stands
 	secret bool   // it is the value of a secret field
+	schema bool   // a secret field's schema, not its value
+	below  int    // how deep under the secret field
 }
+
+const (
+	// schemaDepth bounds the search for a schema under a secret field: each
+	// level is read again.
+	schemaDepth = 8
+	maxPath     = 64 // levels
+	maxHidden   = 100
+)
+
+// schemaWords say what a field is, not what is in it.
+var schemaWords = map[string]bool{"type": true, "title": true, "description": true, "format": true, "$ref": true, "$schema": true,
+	"minLength": true, "maxLength": true, "minimum": true, "maximum": true, "pattern": true, "required": true, "nullable": true}
 
 // hideJSON copies the document and replaces single values on the way.
 func hideJSON(raw []byte) (out []byte, hidden []string, ok bool) {
@@ -239,13 +365,23 @@ func hideJSON(raw []byte) (out []byte, hidden []string, ok bool) {
 			top.isName = false
 			continue
 		}
-		path, secret := "", false
+		path, secret, below := "", false, 0
 		if top != nil {
+			path, secret, below = top.path, top.secret, top.below+1
 			if top.array {
-				path, secret = top.path+"["+strconv.Itoa(top.index)+"]", top.secret
+				if len(stack) <= maxPath {
+					path += "[" + strconv.Itoa(top.index) + "]"
+				}
 				top.index++
 			} else {
-				path, secret = strings.TrimPrefix(top.path+"."+top.name, "."), top.secret || Field(top.name)
+				if len(stack) <= maxPath {
+					path = strings.TrimPrefix(path+"."+top.name, ".")
+				}
+				if !secret && Field(top.name) {
+					secret, below = true, 0
+				} else if top.schema && schemaWords[top.name] {
+					secret = false
+				}
 				top.isName = true
 			}
 		}
@@ -254,21 +390,25 @@ func hideJSON(raw []byte) (out []byte, hidden []string, ok bool) {
 			buf.WriteString(value)
 			copied = end
 		}
+		hide := func() {
+			put(`"` + Mark + `"`)
+			if len(hidden) < maxHidden {
+				hidden = append(hidden, path)
+			}
+		}
 		switch v := tok.(type) {
 		case json.Delim:
-			// {"password": {"type": "string"}} is a schema: a field's name, no secret.
-			secret = secret && !(v == '{' && isSchema(raw[start:]))
-			stack = append(stack, level{array: v == '[', isName: v == '{', path: path, secret: secret})
+			// {"password": {"type": "string"}} says what the field is.
+			schema := secret && v == '{' && below < schemaDepth && isSchema(raw[start:])
+			stack = append(stack, level{array: v == '[', isName: v == '{', path: path, secret: secret, schema: schema, below: below})
 		case json.Number:
 			if secret {
-				put(`"` + Mark + `"`)
-				hidden = append(hidden, path)
+				hide()
 			}
 		case string:
 			if secret {
 				if v != "" {
-					put(`"` + Mark + `"`)
-					hidden = append(hidden, path)
+					hide()
 				}
 			} else if clean := Text(v); clean != v {
 				put(quote(clean))
