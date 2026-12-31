@@ -34,11 +34,13 @@ func (m *message) isAnswer() bool  { return m.Method == "" && (m.Result != nil |
 // readMessages reads a message or, up to 2025-03-26, a batch of them.
 func readMessages(raw []byte) []*message {
 	raw = bytes.TrimSpace(raw)
-	parts := []json.RawMessage{raw}
+	var parts []json.RawMessage // not one with raw in it: Unmarshal would write into raw
 	if len(raw) > 0 && raw[0] == '[' {
 		if json.Unmarshal(raw, &parts) != nil {
 			return nil
 		}
+	} else {
+		parts = append(parts, raw)
 	}
 	var out []*message
 	for _, part := range parts {
