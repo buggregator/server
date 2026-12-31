@@ -56,7 +56,8 @@ var propKinds = [256]propKind{
 }
 
 // Prop is one property: a number, a text (or bytes), or a pair of texts.
-// Authentication data is there without its text.
+// Authentication data is there without its text, a user property with the name
+// of a secret with secrets.Mark.
 type Prop struct {
 	ID   PropID
 	Num  uint32

@@ -282,7 +282,9 @@ otlp:
 #   forward: ${MCP_DEBUG_FORWARD:any}   # any, public (no local addresses) or off
 #   content: ${MCP_DEBUG_CONTENT:keep}  # keep, or names: only names, sizes and times
 #   slow_ms: 5000                       # a longer call is slow
-#   servers:                            # names: small letters, digits and -
+#   max_calls: 20000                    # kept at most, the oldest go first; 0 = no limit
+#   max_size_mb: 256                    # and at most this much of them; 0 = no limit
+#   servers:                            # names: small letters, digits and -; the UI can add more
 #     - name: shop
 #       url: http://127.0.0.1:3000/mcp  # in Docker: http://host.docker.internal:3000/mcp
 #     - name: crm

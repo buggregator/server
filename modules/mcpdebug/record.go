@@ -2,6 +2,7 @@ package mcpdebug
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -72,9 +73,31 @@ type part struct {
 
 type serverRow struct {
 	ID, Project, Name, Transport, Source, Target string
-	Title, Version, Protocol, Instructions       string
-	Capabilities                                 string
+	URL                                          string // as given over the API, keys included
+	Instructions, Capabilities                   string
 	Seen                                         time.Time
+	face
+}
+
+// face is what the list of servers shows of what a server said and did: a
+// change of it is told to the pages.
+type face struct {
+	State, Title, Version, Protocol string
+	Tools, Resources, Prompts       sql.NullInt64 // how many
+}
+
+// States of a server: what was last seen of it, nobody asks it. Programs have
+// others.
+const (
+	serverNeverCalled = "never_called"
+	serverAnswers     = "answers"
+	serverUnreachable = "unreachable" // the last request got no answer
+	serverNeedsKey    = "needs_key"   // it answered 401
+)
+
+// unlearn forgets what was seen of the server at another address.
+func (s *serverRow) unlearn() {
+	s.face, s.Instructions, s.Capabilities, s.Seen = face{State: serverNeverCalled}, "", "", time.Time{}
 }
 
 type runRow struct {
@@ -115,7 +138,9 @@ type write struct {
 	start  *startRow
 	parts  []part
 	notify bool // tell the pages about the call
+	news   bool // and about the server
 	clear  *string
+	drop   *serverRow // delete it with its calls
 }
 
 // recorder turns the messages seen on the way into calls. What it stores has
@@ -140,19 +165,27 @@ type session struct {
 }
 
 type server struct {
-	row  serverRow
-	keep bool // the contents, not only the names
-	url  *url.URL
+	row         serverRow
+	keep        bool // the contents, not only the names
+	url         *url.URL
+	told        face // to the pages
+	gone        bool // deleted: nothing is recorded any more
+	last        *tap // of a program: the start whose state it has, and when that began
+	lastStarted time.Time
 }
 
 type run struct {
 	runRow
-	names     []string // of its calls, for the title
-	parent    string   // see link
+	names     []string          // of its calls, for the title
+	of        map[string]*share // by server id
+	parent    string            // see link
 	open      int
 	lastEnd   time.Time
 	askedTill time.Time
 }
+
+// share are the calls of one server in a run.
+type share struct{ calls, failed int }
 
 type call struct {
 	callRow
@@ -173,6 +206,7 @@ type call struct {
 	shown      time.Time // progress was
 	ended      time.Time
 	left       bool // the agent closed the exchange
+	paged      bool // asks for the next page of a list
 }
 
 func (c *call) done() bool { return !c.ended.IsZero() }
@@ -236,8 +270,8 @@ func (l *link) fromAgent(raw []byte, size int) {
 // request begins a call, or goes on with one that waited for a person.
 func (l *link) request(m *message, p *params) {
 	srv, now := l.srv, l.now()
-	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now}
-	c.callRow = callRow{ID: newID(), Project: srv.row.Project, ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
+	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
+	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
 		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
 		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: srv.keep}
 	if m.Method == "subscriptions/listen" {
@@ -290,7 +324,10 @@ func (l *link) request(m *message, p *params) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	srv.row.Seen = now
+	if srv.gone {
+		return
+	}
+	c.Project, srv.row.Seen = srv.row.Project, now
 	client := p.Meta.Client
 	if m.Method == "initialize" {
 		client, c.Protocol = p.ClientInfo, p.ProtocolVer
@@ -476,6 +513,13 @@ func (r *run) add(c *call) {
 		r.parent = c.parent
 	}
 	r.Calls++
+	if r.of == nil {
+		r.of = map[string]*share{}
+	}
+	if r.of[c.ServerID] == nil {
+		r.of[c.ServerID] = &share{}
+	}
+	r.of[c.ServerID].calls++
 	r.open++
 	r.Last = c.Started
 	if !slices.Contains(r.Servers, c.ServerName) {
@@ -499,8 +543,11 @@ func runTitle(names []string) string {
 // save hands the call as it is now to the writer. r.mu is held: the order of
 // the writes is that of the changes.
 func (c *call) save(parts []part, notify bool) {
-	row, srv := c.callRow, c.srv.row
-	w := write{server: &srv, call: &row, notify: notify}
+	if c.srv.gone {
+		return
+	}
+	row, w := c.callRow, c.srv.written()
+	w.call, w.notify = &row, notify
 	if c.run != nil {
 		run := c.run.runRow
 		w.run = &run
@@ -516,6 +563,22 @@ func (c *call) save(parts []part, notify bool) {
 	if len(parts) > 0 {
 		c.rec.queue.Put(write{parts: parts}, size, false)
 	}
+}
+
+// written is the row of the server for the writer. r.mu is held.
+func (s *server) written() write {
+	row, news := s.row, s.row.face != s.told
+	s.told = row.face
+	return write{server: &row, news: news}
+}
+
+// seen keeps how the server took the last request. r.mu is held.
+func (r *recorder) seen(s *server, state string) {
+	if s.gone || s.row.State == state {
+		return
+	}
+	s.row.State = state
+	r.queue.Put(s.written(), 0, true)
 }
 
 // cancelled: the agent does not want the answer any more.
@@ -546,6 +609,11 @@ func (l *link) head(status int, h http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l.status = status
+	if status == http.StatusUnauthorized {
+		r.seen(l.srv, serverNeedsKey)
+	} else {
+		r.seen(l.srv, serverAnswers)
+	}
 	if s := h.Get("Mcp-Session-Id"); s != "" {
 		l.session = s
 	}
@@ -692,8 +760,8 @@ func (l *link) answer(c *call, m *message) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.done() && c.State != stateLost {
-		return // cancelled meanwhile
+	if c.done() && c.State != stateLost || c.srv.gone {
+		return // cancelled or deleted meanwhile
 	}
 	c.BytesOut += m.size
 	if m.Error != nil {
@@ -787,11 +855,17 @@ func (c *call) end(state string) {
 	if first {
 		c.run.open--
 	}
+	of := c.run.of[c.ServerID]
+	if of == nil {
+		of = &share{} // the server is deleted
+	}
 	if isFailed(was) {
 		c.run.Failed--
+		of.failed--
 	}
 	if isFailed(state) {
 		c.run.Failed++
+		of.failed++
 	}
 	c.run.lastEnd, c.run.Last = now, now
 }
@@ -811,6 +885,24 @@ func (l *link) learn(c *call, res *result) {
 	}
 	if c.Protocol != "" {
 		row.Protocol = c.Protocol
+	}
+	if c.State == stateOK && !c.paged {
+		// Of a list in pages only one page is here.
+		count := func(list []json.RawMessage) sql.NullInt64 {
+			whole := idKey(res.NextCursor) == ""
+			if !whole {
+				list = nil
+			}
+			return sql.NullInt64{Int64: int64(len(list)), Valid: whole}
+		}
+		switch c.Method {
+		case "tools/list":
+			row.Tools = count(res.Tools)
+		case "resources/list":
+			row.Resources = count(res.Resources)
+		case "prompts/list":
+			row.Prompts = count(res.Prompts)
+		}
 	}
 	if c.Method != "initialize" && c.Method != "server/discover" || c.State != stateOK {
 		return
@@ -930,6 +1022,9 @@ func (l *link) end(by ending, why string) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if by == byServer && l.status == 0 && !l.stdio {
+		r.seen(l.srv, serverUnreachable)
+	}
 	for _, c := range l.calls {
 		if c.done() || c.State == stateWaiting {
 			continue
@@ -1019,13 +1114,6 @@ func (l *link) shift(d time.Duration) {
 	}
 }
 
-func (l *link) serverNow() *serverRow {
-	l.rec.mu.Lock()
-	defer l.rec.mu.Unlock()
-	row := l.srv.row
-	return &row
-}
-
 // forget drops the runs of a project, "" for all, that are being deleted. A
 // call still open begins its run anew.
 func (r *recorder) forget(project string) {
@@ -1042,4 +1130,38 @@ func (r *recorder) forget(project string) {
 			c.save(nil, false)
 		}
 	}
+}
+
+// dropServer ends what goes on with a server and has it deleted with its calls.
+func (r *recorder) dropServer(row serverRow) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := row.ID
+	for c := range r.open {
+		if c.ServerID == id {
+			delete(r.open, c)
+			c.ended = r.now() // what still comes is for nobody
+			if c.run != nil {
+				c.run.open--
+			}
+		}
+	}
+	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return c.ServerID == id })
+	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return c.ServerID == id })
+	r.queue.Put(write{drop: &row}, 0, true)
+	// The writer does the same to the stored runs. They are not written here: one
+	// may be deleted with its calls by now.
+	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool {
+		of := run.of[id]
+		if of == nil {
+			if run.Project != row.Project {
+				return false
+			}
+			of = &share{} // its calls went before, its name may be left
+		}
+		delete(run.of, id)
+		run.Calls, run.Failed = run.Calls-of.calls, run.Failed-of.failed
+		run.Servers = slices.DeleteFunc(slices.Clone(run.Servers), func(name string) bool { return name == row.Name })
+		return of.calls > 0 && run.Calls <= 0
+	})
 }

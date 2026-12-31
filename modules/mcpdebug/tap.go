@@ -32,7 +32,7 @@ const (
 type taps struct {
 	mu      sync.Mutex
 	starts  map[string]*tap
-	servers map[string]string // ids by project and name
+	servers map[string]*server // by project and name: two agents may run one
 }
 
 // tap is one run of a program behind buggregator mcp-tap: a connection that
@@ -111,9 +111,8 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	if head.Content == "names" && len(command) > 1 {
 		command = command[:1]
 	}
-	srv := &server{keep: !m.cfg.Names && head.Content != "names", row: serverRow{Project: project, Name: name, Transport: "stdio", Source: "tap",
-		Target: start(strings.Join(command, " "), 2000)}}
-	if err := m.findTapServer(ctx, &srv.row); err != nil {
+	srv, err := m.tapServer(ctx, project, name, start(strings.Join(command, " "), 2000), !m.cfg.Names && head.Content != "names")
+	if err != nil {
 		return nil, err
 	}
 
@@ -128,7 +127,7 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	default:
 		return nil, err
 	}
-	t.row.ServerID, t.row.Project, t.row.Command, t.row.Content = srv.row.ID, project, srv.row.Target, srv.keep
+	t.row.ServerID, t.row.Project, t.row.Command, t.row.Content = srv.row.ID, project, start(strings.Join(command, " "), 2000), srv.keep
 	t.link = m.rec.link(srv, http.Header{})
 	t.link.session, t.link.stdio = head.Start, true
 	t.link.now = func() time.Time { return t.at }
@@ -140,40 +139,58 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	return t, nil
 }
 
-// findTapServer gives a server its id. An HTTP server of the same name is
-// another one: this gets a name beside it.
-func (m *Module) findTapServer(ctx context.Context, row *serverRow) error {
+// tapServer is the server of a program. An HTTP server of the same name is
+// another one: this gets a name beside it. taps.mu is held.
+func (m *Module) tapServer(ctx context.Context, project, name, command string, keep bool) (*server, error) {
 	for {
-		key := row.Project + "\n" + row.Name
-		if id := m.taps.servers[key]; id != "" {
-			row.ID = id
+		key := project + "\n" + name
+		s := &server{keep: keep, row: serverRow{Project: project, Name: name, Transport: "stdio", Source: "tap", Target: command, face: face{State: serverNeverCalled}}}
+		transport, err := m.loadServer(ctx, &s.row)
+		if err != nil {
+			return nil, err
 		}
-		var transport string
-		var seen sql.NullInt64
-		old := *row
-		err := m.db.QueryRowContext(ctx, `SELECT id, transport, title, version, protocol, instructions, capabilities, last_seen FROM mcp_servers WHERE project = ? AND name = ?`,
-			row.Project, row.Name).Scan(&old.ID, &transport, &old.Title, &old.Version, &old.Protocol, &old.Instructions, &old.Capabilities, &seen)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			if row.ID == "" {
-				row.ID = newID()
-			}
-		case err != nil:
-			return err
-		case transport != "stdio":
-			row.ID, row.Name = "", row.Name+"-stdio"
+		if transport != "" && transport != "stdio" {
+			name += "-stdio"
 			continue
-		default:
-			*row = old
-			if seen.Valid {
-				row.Seen = time.UnixMilli(seen.Int64)
+		}
+		s.told = s.row.face
+		if old := m.taps.servers[key]; old != nil && (transport == "" || old.row.ID == s.row.ID) {
+			if old.keep == keep {
+				m.rec.mu.Lock()
+				old.row.Target = command
+				m.rec.mu.Unlock()
+				return old, nil
 			}
+			s.row.ID = old.row.ID // it may not be stored yet
+		}
+		if s.row.ID == "" {
+			s.row.ID = newID()
 		}
 		if len(m.taps.servers) >= maxTaps {
-			clear(m.taps.servers) // only for those that are not stored yet
+			clear(m.taps.servers)
 		}
-		m.taps.servers[key] = row.ID
-		return nil
+		m.taps.servers[key] = s
+		return s, nil
+	}
+}
+
+// forget lets go of a server that is being deleted. What still runs of it is
+// not recorded any more, its next start is.
+func (t *taps) forget(r *recorder, id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, s := range t.servers {
+		if s.row.ID == id {
+			s.gone = true
+			delete(t.servers, key)
+		}
+	}
+	for _, one := range t.starts {
+		if one.link.srv.row.ID == id {
+			one.link.srv.gone = true
+		}
 	}
 }
 
@@ -286,9 +303,25 @@ func hasAnswer(raw []byte) bool {
 	return false
 }
 
+// save hands the start to the writer. Its server has the state of its newest
+// start.
 func (t *tap) save() {
-	row := t.row
-	t.m.rec.queue.Put(write{server: t.link.serverNow(), start: &row}, len(row.Stderr), true)
+	row, r := t.row, t.m.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := t.link.srv
+	if s.gone {
+		return
+	}
+	if s.last == nil || s.last == t || !row.Started.Before(s.lastStarted) {
+		s.last, s.lastStarted, s.row.State = t, row.Started, row.state()
+	}
+	if row.Last.After(s.row.Seen) {
+		s.row.Seen = row.Last
+	}
+	w := s.written()
+	w.start = &row
+	r.queue.Put(w, len(row.Stderr), true)
 }
 
 // gone: the tap was not heard for long. Its end was not seen, so how the

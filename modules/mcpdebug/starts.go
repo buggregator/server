@@ -152,6 +152,10 @@ func (m *Module) listStarts(r *http.Request) (any, error) {
 // closeStarts: nobody saw the end of the starts that were open when
 // Buggregator stopped. A tap that is still there opens its own again.
 func closeStarts(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_servers SET state = CASE state WHEN 'running' THEN 'did_not_start' WHEN 'answers' THEN 'ended' ELSE state END
+		WHERE transport = 'stdio'`); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE mcp_starts SET ended_at = last_at WHERE ended_at IS NULL`)
 	return err
 }

@@ -251,6 +251,75 @@ func TestTap_TraceIsNoRun(t *testing.T) {
 	}
 }
 
+// A program is in the list of servers, with the state of its newest start.
+func TestTap_IsAServer(t *testing.T) {
+	db := openDB(t)
+	s := standOn(t, db, Config{})
+	one := func() map[string]any {
+		t.Helper()
+		s.m.rec.queue.Flush()
+		list := s.list("servers")
+		if len(list) != 1 {
+			t.Fatalf("servers: %v", list)
+		}
+		return list[0].(map[string]any)
+	}
+	f := s.tap("files")
+	f.send()
+	check(t, one(), "running", "state")
+	f.send(f.msg(1, "in", hello), f.msg(2, "out", helloA), f.msg(3, "in", `{"id":8,"method":"tools/list"}`), f.msg(4, "out", `{"id":8,"result":{"tools":[{},{}]}}`))
+	for path, want := range map[string]any{"state": "answers", "transport": "stdio", "source": "tap", "target": "npx -y files", "tools": 2, "address": nil, "read_only": false} {
+		check(t, one(), want, path)
+	}
+	id := one()["id"].(string)
+	s.put("files", `{"url":"http://127.0.0.1:3000/mcp"}`, 409)
+
+	// A second agent starts it too. The end of the first is not that of the server.
+	code := 0
+	g := s.tap("files")
+	g.began, g.head.At = f.began.Add(time.Second), f.began.Add(time.Second)
+	g.send(g.msg(1, "in", hello), g.msg(2, "out", helloA))
+	f.send(f.after(3000, mcpwire.Frame{Kind: mcpwire.End, ExitCode: &code}))
+	check(t, one(), "answers", "state")
+	check(t, one(), 2, "tools")
+	card := s.api("GET", "servers/"+id, 200)
+	check(t, card, "answers", "starts", 0, "state")
+	check(t, card, "ended", "starts", 1, "state")
+
+	// Restarted, Buggregator did not see the end; the program goes on.
+	s = standOn(t, db, Config{})
+	check(t, one(), "ended", "state")
+	g.s = s
+	g.send()
+	check(t, one(), "answers", "state")
+	check(t, one(), id, "id")
+
+	// Deleted: what still runs is not recorded any more, the next start is.
+	g.send(g.msg(5, "in", read))
+	s.api("DELETE", "servers/"+id, 200)
+	g.send(g.msg(6, "out", readA), g.msg(7, "in", read))
+	for _, table := range []string{"mcp_servers", "mcp_starts", "mcp_calls", "mcp_runs"} {
+		if n := s.count(`SELECT COUNT(*) FROM ` + table); n != 0 {
+			t.Errorf("%d rows are left in %s", n, table)
+		}
+	}
+	h := s.tap("files")
+	h.send(h.after(5, mcpwire.Frame{Kind: mcpwire.End, ExitCode: &code}))
+	check(t, one(), "did_not_start", "state")
+
+	// Starts have an age as calls do, and keep their server.
+	if err := s.m.dropIdleServers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	one()
+	if _, err := s.m.PruneBefore(t.Context(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.count(`SELECT (SELECT COUNT(*) FROM mcp_starts) + (SELECT COUNT(*) FROM mcp_servers)`); n != 0 {
+		t.Errorf("%d rows are left", n)
+	}
+}
+
 // Hiding makes an answer shorter than it was. That is not one cut on its way:
 // what it says about the call still counts.
 func TestTap_HiddenIsNotCut(t *testing.T) {
