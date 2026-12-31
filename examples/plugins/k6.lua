@@ -54,16 +54,27 @@ return {
 
     local verdict = limits == 0 and "no limits set" or crossed == 0 and "all limits kept"
       or crossed .. " of " .. limits .. (limits == 1 and " limit" or " limits") .. " crossed"
+    -- The history. Failed requests are not called "failed": a run is red by its limits.
+    local numbers = {}
+    local function keep(key, value)
+      if type(value) == "number" then numbers[#numbers + 1] = { key, value } end
+    end
+    keep("p95", times["p(95)"])
+    keep("failed_requests", failed and math.floor(failed * (requests.count or 0) + 0.5))
+    keep("requests", requests.count)
+    keep("limits_crossed", crossed)
+    local name = string.match(req.path, "[^/]+$")
     local blocks = { { type = "keyvalue", items = items } }
     if limits > 0 then
       blocks[2] = { type = "table", title = "Limits", columns = { "Metric", "Limit", "Result" }, rows = rows }
     end
     return {
-      title = "k6 " .. cut(string.match(req.path, "[^/]+$"), 200) .. ": " .. verdict,
+      title = "k6 " .. cut(name, 200) .. ": " .. verdict,
       labels = {
         limits == 0 and "no limits" or crossed == 0 and { text = "passed", color = "green" } or { text = "failed", color = "red" },
         "load test",
       },
+      series = cut(name, 90) .. ": k6", numbers = numbers,
       blocks = blocks,
     }
   end,

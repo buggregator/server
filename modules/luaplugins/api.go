@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/apierror"
 	"github.com/buggregator/server/v2/internal/event"
 )
 
@@ -40,6 +41,7 @@ type view struct {
 	Listen      *listenView `json:"listen,omitempty"`
 	PausedUntil *time.Time  `json:"paused_until,omitempty"`
 	ModifiedAt  time.Time   `json:"modified_at"`
+	Newer       bool        `json:"newer,omitempty"` // an untouched ready plugin of an earlier server, which has a newer text now
 	Taken       int         `json:"taken"`
 	Failed      int         `json:"failed"`
 	LastTakenAt *time.Time  `json:"last_taken_at"`
@@ -50,7 +52,7 @@ type view struct {
 }
 
 func (m *Module) view(e *entry) view {
-	v := view{Name: e.name, State: "ok", Process: e.doing.Load().(string), info: e.info, ModifiedAt: e.modified.UTC()}
+	v := view{Name: e.name, State: "ok", Process: e.doing.Load().(string), info: e.info, ModifiedAt: e.modified.UTC(), Newer: outdated(e.name, e.source)}
 	if v.Warnings == nil {
 		v.Warnings = []string{}
 	}
@@ -300,7 +302,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 				if errors.As(err, &refused) {
 					status = refused.status
 				}
-				v = map[string]string{"error": err.Error()}
+				v = apierror.With(err.Error(), status, "error", err.Error())
 			}
 			if v == nil {
 				w.WriteHeader(http.StatusNoContent)
@@ -331,6 +333,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	h("POST /api/plugins/{name}/on", func(r *http.Request) (any, error) { return m.turn(r.PathValue("name"), true) })
 	h("POST /api/plugins/{name}/off", func(r *http.Request) (any, error) { return m.turn(r.PathValue("name"), false) })
 	h("DELETE /api/plugins/{name}", func(r *http.Request) (any, error) { return nil, m.remove(r.PathValue("name")) })
+	m.registerRunRoutes(h)
 }
 
 func readInput(r *http.Request, in any) error {

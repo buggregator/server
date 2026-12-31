@@ -2,6 +2,7 @@ package luaplugins
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -17,6 +18,9 @@ const (
 	maxRows    = 500
 	maxColumns = 20
 	maxCard    = 512 << 10
+	maxSeries  = 100
+	maxNumbers = 10
+	maxNumber  = 40 // of its name
 )
 
 // Card is what a plugin's parse returns, checked. Every text is a string,
@@ -25,6 +29,15 @@ type Card struct {
 	Title  string  `json:"title"`
 	Labels []Label `json:"labels"`
 	Blocks []Block `json:"blocks"`
+	// A card of a series adds one point to its history: see runs.go.
+	Series  string   `json:"series,omitempty"`
+	Numbers []Number `json:"numbers,omitempty"`
+}
+
+// Number is one value of a run, in the order the plugin gave.
+type Number struct {
+	Name  string  `json:"name"`
+	Value float64 `json:"value"`
 }
 
 type Label struct {
@@ -206,7 +219,7 @@ func (r *cardReader) block(v lua.LValue, at string) Block {
 // name; warnings name the fields that do nothing, besides those in others.
 func readCard(t *lua.LTable, plugin string, others ...string) (card *Card, warnings []string, err error) {
 	r := &cardReader{}
-	r.known(t, "", append(others, "title", "labels", "blocks")...)
+	r.known(t, "", append(others, "title", "labels", "blocks", "series", "numbers")...)
 	c := &Card{Title: r.text(t.RawGetString("title"), "title"), Labels: r.labels(t.RawGetString("labels"), "labels"), Blocks: []Block{}}
 	if c.Title == "" {
 		c.Title = plugin
@@ -220,5 +233,47 @@ func readCard(t *lua.LTable, plugin string, others ...string) (card *Card, warni
 			break
 		}
 	}
+	c.Series, c.Numbers = r.series(t.RawGetString("series"), t.RawGetString("numbers"))
 	return c, r.warnings, r.err
+}
+
+// series reads the two fields that go together.
+func (r *cardReader) series(name, numbers lua.LValue) (string, []Number) {
+	s := strings.TrimSpace(r.text(name, "series"))
+	if len([]rune(s)) > maxSeries {
+		r.fail("series is over %d characters", maxSeries)
+	}
+	var out []Number
+	seen := map[string]bool{}
+	for i, v := range r.list(numbers, "numbers", maxNumbers) {
+		at := fmt.Sprintf("numbers[%d]", i+1)
+		pair, ok := v.(*lua.LTable)
+		if !ok {
+			r.fail("%s must be {name, number}, got %s", at, v.Type())
+			break
+		}
+		n := Number{Name: r.text(pair.RawGetInt(1), at+" name")}
+		switch v := pair.RawGetInt(2).(type) {
+		case lua.LInteger:
+			n.Value = float64(v)
+		case lua.LNumber:
+			n.Value = float64(v)
+		default:
+			r.fail("%s must have a number, got %s", at, v.Type())
+		}
+		switch {
+		case math.IsNaN(n.Value) || math.IsInf(n.Value, 0):
+			r.fail("%s must be a finite number", at)
+		case n.Name == "" || len([]rune(n.Name)) > maxNumber:
+			r.fail("%s must have a name of at most %d characters", at, maxNumber)
+		case seen[n.Name]:
+			r.fail("%s: the name %q is there twice", at, n.Name)
+		}
+		seen[n.Name] = true
+		out = append(out, n)
+	}
+	if (s == "") != (len(out) == 0) {
+		r.fail("series and numbers go together: a name, and at least one {name, number}")
+	}
+	return s, out
 }

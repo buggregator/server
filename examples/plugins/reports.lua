@@ -185,7 +185,8 @@ local function testCard(run)
     if t.result == "skipped" then skipped[#skipped + 1] = t end
   end
   local all = #run.tests
-  local passed, time = all - #bad - #skipped, seconds(run.time or sum)
+  local passed, spent = all - #bad - #skipped, run.time or sum
+  local time = seconds(spent)
   local title = all == 0 and "no tests ran"
     or #bad > 0 and format("%d of %s failed", #bad, count(all, "test", "tests"))
     or count(passed, "test", "tests") .. " passed"
@@ -233,6 +234,8 @@ local function testCard(run)
   if #skipped > 0 then labels[#labels + 1] = { text = #skipped .. " skipped", color = "yellow" } end
   return {
     title = cut((run.name and run.name .. ": " or "") .. title, 250), labels = labels, blocks = blocks,
+    series = run.name or "tests",
+    numbers = { { "tests", all }, { "failed", #bad }, { "skipped", #skipped }, { "seconds", spent } },
   }
 end
 
@@ -318,8 +321,9 @@ local function lintCard(report)
     levels[p.level] = (levels[p.level] or 0) + 1
   end
   local tool = report.tool or "Linter"
+  local numbers = { { "problems", #problems }, { "errors", levels.error or 0 }, { "warnings", levels.warning or 0 }, { "files", fileCount } }
   if #problems == 0 then
-    return { title = tool .. ": no problems", labels = { { text = "clean", color = "green" }, "linter" } }
+    return { title = tool .. ": no problems", labels = { { text = "clean", color = "green" }, "linter" }, series = tool, numbers = numbers }
   end
   local labels = { }
   for _, level in ipairs({ "error", "warning", "info", "note" }) do
@@ -339,7 +343,7 @@ local function lintCard(report)
   end
   return {
     title = cut(format("%s: %s in %s", tool, count(#problems, "problem", "problems"), count(fileCount, "file", "files")), 250),
-    labels = labels,
+    labels = labels, series = tool, numbers = numbers,
     blocks = {
       { type = "table", title = "By kind", columns = { "Count", "Rule" }, rows = kinds },
       { type = "table", title = "Problems: " .. #rows .. " of " .. #problems, columns = { "Place", "Level", "Message", "Rule" }, rows = rows },
@@ -376,8 +380,9 @@ local function securityCard(report)
     return a.place < b.place
   end)
 
-  local labels, blocks = {}, {}
+  local labels, blocks, numbers = {}, {}, { { "problems", #found } }
   for _, s in ipairs(severities) do
+    numbers[#numbers + 1] = { s[1], bySeverity[s[1]] or 0 }
     if bySeverity[s[1]] then labels[#labels + 1] = { text = bySeverity[s[1]] .. " " .. s[1], color = s[3] } end
   end
   if #found == 0 then labels[1] = { text = "clean", color = "green" } end
@@ -407,7 +412,7 @@ local function securityCard(report)
   return {
     title = cut((report.tool or "Scanner") .. ": " .. (#found == 0 and "no problems"
       or count(#found, "problem", "problems") .. " in " .. count(fileCount, "file", "files")), 250),
-    labels = labels, blocks = blocks,
+    labels = labels, blocks = blocks, series = report.tool or "Scanner", numbers = numbers,
   }
 end
 
@@ -422,6 +427,13 @@ local function report(data)
   error("not a report this plugin knows" .. (data.name and ": <" .. tostring(data.name) .. ">" or ""))
 end
 
+-- The name of the history: the name in the path, then the tool or the suite; at most 100 characters.
+local function keepSeries(card, name)
+  local of = find(card.series, "%S") and card.series or "Report"
+  card.series = cut(name and cut(name, 60) .. ": " .. of or of, 96)
+  return card
+end
+
 return {
   api = 1,
   listen = { port = 4010, message = "close" },
@@ -430,14 +442,15 @@ return {
   parse = function(input)
     if input.body then
       local card = report(input.body)
-      card.labels[#card.labels + 1] = cut(match(input.path, "[^/]+$"), 90)
-      return card
+      local name = cut(match(input.path, "[^/]+$"), 90)
+      card.labels[#card.labels + 1] = name
+      return keepSeries(card, name)
     end
     local bytes = input.bytes
     if not find(bytes, "%S") then return nil end
-    if find(bytes, "^%s*##teamcity%[") or find(bytes, "\n##teamcity[", 1, true) then return testCard(teamcity(bytes)) end
+    if find(bytes, "^%s*##teamcity%[") or find(bytes, "\n##teamcity[", 1, true) then return keepSeries(testCard(teamcity(bytes))) end
     local data, problem = (find(bytes, "^[\xEF\xBB\xBF%s]*<") and xml or json).decode(bytes)
     if data == nil then error("the report is not readable or not whole: " .. problem) end
-    return report(data)
+    return keepSeries(report(data))
   end,
 }

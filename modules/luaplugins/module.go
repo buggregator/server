@@ -5,6 +5,7 @@ package luaplugins
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -41,6 +42,9 @@ type Module struct {
 
 	mcpWrite  bool // mcp.plugin_write
 	container bool // the server runs in one
+
+	db          *sql.DB // the history of series, see runs.go
+	broadcaster module.Broadcaster
 }
 
 // New makes the module for the *.lua files in dir; "" is off: stored cards
