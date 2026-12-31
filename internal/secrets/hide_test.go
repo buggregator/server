@@ -136,6 +136,8 @@ func TestJSON_Deep(t *testing.T) {
 	start := time.Now()
 	Text("token: [" + strings.Repeat(`\\`, 1<<17))
 	Text(strings.Repeat("token: [", 1<<14))
+	Text(strings.Repeat(`"Cookie: a" `, 32000))
+	Text(strings.Repeat("cookie:)", 32000))
 	JSON([]byte(strings.Repeat(`{"password":{"type":"string","description":`, 4000) + `"x"` + strings.Repeat("}}", 4000)))
 	out, _ := JSON([]byte(in))
 	if want := strings.Replace(in, `"x"`, `"***"`, 1); string(out) != want {
@@ -252,6 +254,30 @@ func TestText_OtherSpellings(t *testing.T) {
 	} {
 		if got := Text(in); got != want {
 			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// `${type} ${token}` with no type: the word before the key is no value of its own.
+func TestText_HeaderWithLostScheme(t *testing.T) {
+	const key = "6629fae49393"
+	for _, in := range []string{
+		`Authorization: undefined 6629fae49393`,
+		`Authorization: None 6629fae49393`,
+		`> Authorization: null 6629fae49393`,
+		`curl -H "Authorization: undefined 6629fae49393" https://x/`,
+		`Cookie: undefined; sid=6629fae49393`,
+	} {
+		if got := Text(in); strings.Contains(got, key) {
+			t.Errorf("survived: %s", got)
+		}
+		if out, _ := JSON([]byte(`{"text":` + quote(in) + `}`)); strings.Contains(string(out), key) {
+			t.Errorf("survived in JSON: %s", out)
+		}
+	}
+	for _, in := range []string{`Authorization: undefined`, "Authorization: null\nHost: x", `{"Authorization": null, "page": 2} cut`} {
+		if got := Text(in); got != in {
+			t.Errorf("Text(%q) = %q", in, got)
 		}
 	}
 }
