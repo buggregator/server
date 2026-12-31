@@ -28,7 +28,12 @@ import (
 // helper makes this test binary play a program: see TestMain.
 const helper = "MCPTAP_HELPER"
 
+// hurried and calm are the real limits of the last send. The tests have more
+// time: a busy machine with the race detector is slow to hide secrets.
+var hurried, calm = lastWord, lastWordCalm
+
 func TestMain(m *testing.M) {
+	lastWord, lastWordCalm = 20*time.Second, 20*time.Second
 	mode := os.Getenv(helper)
 	args := os.Args[1:]
 	switch mode {
@@ -216,6 +221,8 @@ func TestTap_AsItComes(t *testing.T) {
 }
 
 func TestTap_BuggregatorIsNoHelp(t *testing.T) {
+	defer func(a, b time.Duration) { lastWord, lastWordCalm = a, b }(lastWord, lastWordCalm)
+	lastWord, lastWordCalm = hurried, calm
 	hang := make(chan struct{})
 	defer close(hang)
 	tests := []struct {

@@ -38,16 +38,18 @@ Buggregator. Put it before the command in the agent's settings:
   -trace    give each tool call a trace id in _meta.traceparent when it has none
 `
 
-const (
+// Variables for tests.
+var (
 	// lastWord is how long the end may be on its way when the agent is
 	// stopping us: it kills us 400 ms after its SIGTERM.
 	lastWord = 250 * time.Millisecond
 	// lastWordCalm is that when the program ended by itself.
 	lastWordCalm = time.Second
-	// notStarted is the exit code of a program that could not be started, as in
-	// a shell.
-	notStarted = 127
 )
+
+// notStarted is the exit code of a program that could not be started, as in a
+// shell.
+const notStarted = 127
 
 type options struct {
 	name, to, project string

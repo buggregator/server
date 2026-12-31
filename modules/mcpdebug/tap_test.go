@@ -344,8 +344,11 @@ func TestTap_Whole(t *testing.T) {
 	s := newStand(t, Config{})
 	t.Setenv("SHOP_TOKEN", "a token nobody may see")
 	var out strings.Builder
+	stdin, agent := io.Pipe() // left open: the program ends by itself, and the last send has its time
+	defer agent.Close()
+	go func() { _, _ = io.WriteString(agent, read+"\n") }()
 	code := mcptap.Command([]string{"-to", s.url, "-name", "sh", "--", "sh", "-c",
-		`read x; echo "log line"; echo "$SHOP_TOKEN" >&2; echo '` + readA + `'; exit 4`}, strings.NewReader(read+"\n"), &out, io.Discard, "test")
+		`read x; echo "log line"; echo "$SHOP_TOKEN" >&2; echo '` + readA + `'; exit 4`}, stdin, &out, io.Discard, "test")
 	if code != 4 || out.String() != "log line\n"+readA+"\n" {
 		t.Errorf("code %d, %q", code, out.String())
 	}
