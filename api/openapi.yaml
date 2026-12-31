@@ -3478,6 +3478,97 @@ paths:
           $ref: '#/components/responses/PluginError'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/plugin-series:
+    get:
+      tags:
+      - Plugins
+      operationId: pluginSeries
+      summary: List the histories of plugin cards
+      description: >-
+        A card with series and numbers adds a run to the history of its project, plugin and series. The history stays
+        when events are cleared or removed by the retention; the newest 500 runs of a series and 10000 in all are kept.
+        After a run is stored, `plugin.run` with `project`, `plugin`, `series` and `event` goes to the channel
+        `events.project.{key}`.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Only this project; without it all of them.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Series, the one with the newest run first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  series:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PluginSeries'
+        '400':
+          $ref: '#/components/responses/PluginError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags:
+      - Plugins
+      operationId: pluginSeriesDelete
+      summary: Delete the history of a series
+      description: Its events stay. An unknown, empty or repeated parameter is refused (400).
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/PluginSeriesProject'
+      - $ref: '#/components/parameters/PluginSeriesPlugin'
+      - $ref: '#/components/parameters/PluginSeriesName'
+      responses:
+        '204':
+          description: Deleted.
+        '404':
+          $ref: '#/components/responses/PluginError'
+        '400':
+          $ref: '#/components/responses/PluginError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/plugin-series/runs:
+    get:
+      tags:
+      - Plugins
+      operationId: pluginSeriesRuns
+      summary: List the runs of a series
+      security:
+      - authToken: []
+      parameters:
+      - $ref: '#/components/parameters/PluginSeriesProject'
+      - $ref: '#/components/parameters/PluginSeriesPlugin'
+      - $ref: '#/components/parameters/PluginSeriesName'
+      - name: limit
+        in: query
+        description: At most 500, which is all there is.
+        schema:
+          type: integer
+          minimum: 1
+          default: 100
+      responses:
+        '200':
+          description: Runs, newest first. Empty for a series that is not there.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PluginRun'
+        '400':
+          $ref: '#/components/responses/PluginError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/ray/locks/{name}:
     post:
       tags:
@@ -8840,6 +8931,24 @@ components:
       name: X-Auth-Token
       description: JWT from the SSO login. Needed only when auth is on.
   parameters:
+    PluginSeriesProject:
+      name: project
+      in: query
+      schema:
+        type: string
+        default: default
+    PluginSeriesPlugin:
+      name: plugin
+      in: query
+      required: true
+      schema:
+        type: string
+    PluginSeriesName:
+      name: series
+      in: query
+      required: true
+      schema:
+        type: string
     PluginName:
       name: name
       in: path
@@ -9079,10 +9188,19 @@ components:
         application/json:
           schema:
             type: object
-            required: [error]
+            required: [error, message, code, kind]
             properties:
               error:
                 type: string
+                description: The same as message.
+              message:
+                type: string
+              code:
+                type: integer
+                description: The HTTP status.
+              kind:
+                type: string
+                description: As in other errors, invalid_argument, not_found or internal.
     Error:
       description: Error
       content:
@@ -9307,6 +9425,9 @@ components:
         modified_at:
           type: string
           format: date-time
+        newer:
+          type: boolean
+          description: The text is an earlier one of the ready plugin of this name, unchanged, and the server has a newer one. To take it, POST /api/plugins with example and overwrite; that also turns the plugin on. Left out otherwise, also for a text the person changed.
         taken:
           type: integer
           description: Cards made since the server started.
@@ -9372,6 +9493,60 @@ components:
         overwrite:
           type: boolean
           default: false
+    PluginSeries:
+      type: object
+      properties:
+        project:
+          type: string
+        plugin:
+          type: string
+        series:
+          type: string
+        runs:
+          type: integer
+          description: How many runs are kept.
+        last:
+          type: array
+          description: The newest 30, newest first.
+          items:
+            $ref: '#/components/schemas/PluginRun'
+    PluginRun:
+      type: object
+      properties:
+        event:
+          type: string
+          description: UUID of the event with the card.
+        stored:
+          type: boolean
+          description: The event is still there.
+        at:
+          type: integer
+          description: Unix milliseconds.
+        title:
+          type: string
+        labels:
+          type: array
+          description: As in the card.
+          items:
+            type: object
+            properties:
+              text:
+                type: string
+              color:
+                type: string
+                enum: [gray, blue, green, yellow, red]
+        numbers:
+          $ref: '#/components/schemas/PluginNumbers'
+    PluginNumbers:
+      type: array
+      description: In the order the plugin gave. failed, or without it errors, makes the run red unless 0; without both a red label does. seconds is a time.
+      items:
+        type: object
+        properties:
+          name:
+            type: string
+          value:
+            type: number
     PluginTryInput:
       type: object
       description: source or name is required; with both, source is run under that name. One of event, text, hex and bytes is required; the last three only for a plugin with listen, at most 1 MB.
@@ -9415,6 +9590,11 @@ components:
               type: array
               items:
                 type: object
+            series:
+              type: string
+              description: The history the card belongs to. Left out when there is none.
+            numbers:
+              $ref: '#/components/schemas/PluginNumbers'
         error:
           type: string
         warnings:

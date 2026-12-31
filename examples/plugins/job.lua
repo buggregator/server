@@ -44,9 +44,12 @@ return {
 
     local labels = { { text = ok and "ok" or "failed", color = ok and "green" or "red" }, "job" }
     if job.seconds ~= nil then labels[#labels + 1] = duration(job.seconds) end
+    local name, spent = string.match(req.path, "[^/]+$"), tonumber(job.seconds)
+    local timed = spent and string.find(name, "%S") and math.abs(spent) < math.huge -- without a time there is no history
     return {
-      title = cut(string.match(req.path, "[^/]+$"), 280) .. (ok and ": done" or ": failed"),
+      title = cut(name, 280) .. (ok and ": done" or ": failed"),
       labels = labels,
+      series = timed and cut(name, 90) or nil, numbers = timed and { { "seconds", spent } } or nil,
       blocks = blocks,
     }
   end,

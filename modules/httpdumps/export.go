@@ -287,6 +287,9 @@ func harEntryOf(d *dumpRequest) harEntry {
 		resp.Cookies = harCookies((&http.Response{Header: r.Headers}).Cookies())
 		resp.Headers, resp.RedirectURL = harHeaders(r.Headers), r.Headers.Get("Location")
 		resp.Content = harContent{Size: len(r.Body), MimeType: r.Headers.Get("Content-Type"), Text: r.Body}
+		if r.Cut != nil && resp.Comment == "" {
+			resp.Comment = fmt.Sprintf("not whole, cut by the %s: %s", r.Cut.By, r.Cut.Error)
+		}
 	}
 
 	// The dump is stored when the exchange is over.
