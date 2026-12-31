@@ -601,8 +601,8 @@ func TestNameOf_NoSecret(t *testing.T) {
 		want    string
 		command []string
 	}{
-		{"tool", []string{"uvx", "--index-url", "https://bob:s3cr3tpass@pypi.corp", "tool"}},
-		{"tool", []string{"uvx", "--default-index", "https://__token__:glpat-abcdef123456@gitlab.corp/", "tool"}},
+		{"some-tool", []string{"uvx", "--index-url", "https://bob:s3cr3tpass@pypi.corp", "some-tool"}},
+		{"some-tool", []string{"uvx", "--default-index", "https://__token__:glpat-abcdef123456@gitlab.corp/", "some-tool"}},
 		{"pkg", []string{"npx", "--registry", "https://bob:s3cr3tpass@npm.corp/", "-y", "pkg"}},
 		{"npx", []string{"npx", "-y", "git+https://hunter22@github.com/org/repo"}},
 		{"npx", []string{"npx", "--token", "hunter22", "pkg"}},

@@ -51,6 +51,8 @@ type recorder struct {
 	ctx    context.Context // done: no more sending
 	cancel context.CancelFunc
 	head   mcpwire.Frame // begins every batch
+	first  time.Duration // retryFirst and retryMost as this one began
+	most   time.Duration
 
 	mu      sync.Mutex
 	off     bool // nobody takes the record
@@ -71,7 +73,7 @@ type recorder struct {
 }
 
 func newRecorder(o *options, started time.Time, environ []string, stderr io.Writer) *recorder {
-	r := &recorder{o: o, hide: newHider(environ, o.names), stderr: stderr, off: o.to == "", seq: 1, said: map[string]bool{},
+	r := &recorder{o: o, hide: newHider(environ, o.names), stderr: stderr, off: o.to == "", seq: 1, said: map[string]bool{}, first: retryFirst, most: retryMost,
 		wake: make(chan struct{}, 1), closing: make(chan struct{}), done: make(chan struct{}),
 		client: &http.Client{
 			Transport:     &http.Transport{}, // no proxy: that may be Buggregator itself
@@ -281,7 +283,7 @@ func (r *recorder) batch(closing bool) (body []byte, n int, more bool) {
 // deliver sends a batch until it is taken. It reports false when there is
 // nobody to send to, or no time.
 func (r *recorder) deliver(batch []byte, n int) bool {
-	for pause := retryFirst; ; pause = min(2*pause, retryMost) {
+	for pause := r.first; ; pause = min(2*pause, r.most) {
 		err := r.send(batch)
 		if err == nil {
 			if r.said["away"] {
