@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/secrets"
 	"github.com/harnesy/h2a-go"
 )
 
@@ -244,7 +245,7 @@ func (m *Module) followUp(w http.ResponseWriter, ctx context.Context, th Thread,
 	if c == nil {
 		return
 	}
-	if _, ok := m.send(w, ctx, c, h2a.Message{Conversation: th.Conversation, Text: scrub(text)}); !ok {
+	if _, ok := m.send(w, ctx, c, h2a.Message{Conversation: th.Conversation, Text: secrets.Scrub(text)}); !ok {
 		return
 	}
 	msg := Message{From: "you", Text: text, At: time.Now().UTC()}

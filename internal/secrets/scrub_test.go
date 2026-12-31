@@ -1,4 +1,4 @@
-package explain
+package secrets
 
 import (
 	"strings"
@@ -41,7 +41,7 @@ func TestScrub(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out := scrub(tt.in)
+			out := Scrub(tt.in)
 			for _, g := range tt.gone {
 				if strings.Contains(out, g) {
 					t.Errorf("%q survived: %s", g, out)

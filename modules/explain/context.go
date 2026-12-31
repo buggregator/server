@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/secrets"
 )
 
 // Context kinds: an event the server reads itself, or a page the client
@@ -107,10 +108,10 @@ func contextText(c Context, ev *event.Event, question string, p pointer, limit i
 	var head strings.Builder
 	head.WriteString(intro + "\n")
 	if question != "" {
-		head.WriteString("Question: " + scrub(question) + "\n")
+		head.WriteString("Question: " + secrets.Scrub(question) + "\n")
 	}
 	if c.Title != "" {
-		head.WriteString("Page: " + scrub(c.Title) + "\n")
+		head.WriteString("Page: " + secrets.Scrub(c.Title) + "\n")
 	}
 	head.WriteString("\n")
 
@@ -119,7 +120,7 @@ func contextText(c Context, ev *event.Event, question string, p pointer, limit i
 	if c.Kind == KindEvent {
 		fmt.Fprintf(&tail, "Event: %s (%s, project %s)\n", ev.UUID, ev.Type, project)
 	} else {
-		tail.WriteString("Page route: " + scrub(c.Key) + "\n")
+		tail.WriteString("Page route: " + secrets.Scrub(c.Key) + "\n")
 	}
 	if p.MCP {
 		tail.WriteString("Buggregator data is available via the `buggregator` MCP connection (read-only)")
@@ -135,7 +136,7 @@ func contextText(c Context, ev *event.Event, question string, p pointer, limit i
 	}
 
 	room := limit - head.Len() - tail.Len()
-	return head.String() + cut(scrub(body), room) + tail.String(), nil
+	return head.String() + cut(secrets.Scrub(body), room) + tail.String(), nil
 }
 
 // eventBody is an event's own text by type; any other type gets its JSON.
@@ -226,7 +227,7 @@ func httpDumpBody(payload json.RawMessage) string {
 	return b.String()
 }
 
-// writeHeaders lists headers sorted, one per line; secrets go in scrub.
+// writeHeaders lists headers sorted, one per line; secrets go in secrets.Scrub.
 func writeHeaders(b *strings.Builder, h map[string][]string) {
 	if len(h) == 0 {
 		return
