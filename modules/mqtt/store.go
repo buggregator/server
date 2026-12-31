@@ -136,6 +136,8 @@ func (s *statements) close() {
 func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 	s := &statements{ctx: ctx, tx: tx, list: map[string]*sql.Stmt{}}
 	defer s.close()
+	// Left from a batch that failed: their names may be taken again by now.
+	r.deleteGone(s)
 	for c := range r.dirtyClients {
 		s.exec(saveClient, c.id, r.project, c.name, c.version, c.login, "tcp", "app", c.live > 0, millis(c.since), c.broke, c.links,
 			orZero(c.began[2]), c.sent, c.recv, c.refused, c.breaks, c.packets, millis(c.first), millis(c.last))
@@ -222,6 +224,11 @@ func (r *recorder) trim(s *statements) {
 			s.exec(`DELETE FROM mqtt_links WHERE `+old, c.id, c.id, r.caps.links-1)
 		}
 	}
+	r.deleteGone(s)
+}
+
+// deleteGone deletes the topics and clients that forget has dropped.
+func (r *recorder) deleteGone(s *statements) {
 	for _, id := range r.goneTopics {
 		s.exec(`DELETE FROM mqtt_messages WHERE topic_id = ?`, id)
 		s.exec(`DELETE FROM mqtt_topics WHERE id = ?`, id)

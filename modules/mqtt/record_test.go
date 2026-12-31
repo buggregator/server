@@ -173,6 +173,33 @@ func TestCaps(t *testing.T) {
 		(SELECT COUNT(*) FROM mqtt_links WHERE client_id NOT IN (SELECT id FROM mqtt_clients))`)
 }
 
+// A topic that is dropped in a batch that fails, and comes back under its name:
+// the record goes on.
+func TestDroppedTopicComesBack(t *testing.T) {
+	s := newStand(t)
+	s.m.rec.caps.topics = 1
+	a := s.app(4, "a", options{})
+	a.publish("one", "1", 1)
+	s.until([]string{"one"}, `SELECT name FROM mqtt_topics`)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TRIGGER broken BEFORE DELETE ON mqtt_topics BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	a.publish("two", "1", 1)
+	s.until([]string{"one"}, `SELECT name FROM mqtt_topics`)
+	if s.m.queue.Dropped() == 0 {
+		t.Fatal("the batch did not fail")
+	}
+	exec(`DROP TRIGGER broken`)
+	a.publish("one", "2", 1)
+	if got := s.rows(`SELECT t.name, m.body FROM mqtt_topics t JOIN mqtt_messages m ON m.topic_id = t.id`); !slices.Equal(got, []string{"one 2"}) {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestLongContentIsCut(t *testing.T) {
 	s := newStand(t)
 	a := s.app(4, "a", options{})
