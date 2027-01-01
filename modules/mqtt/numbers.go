@@ -51,8 +51,7 @@ func (m *Module) contents(ctx context.Context, topic, lo, hi int64) (list []kept
 
 // values calls f for each value of a content until it returns false: with the
 // path of its field, the names joined by dots, or "" when the content is the
-// value. Lists are left out,
-// and what is very deep.
+// value. Lists are left out, and what is very deep.
 func (k kept) values(f func(field string, v reading) bool) {
 	if k.kind != "json" {
 		if v, ok := read(string(k.body)); ok {

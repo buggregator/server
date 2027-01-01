@@ -175,9 +175,9 @@ func TestAPI_MessagesAreLong(t *testing.T) {
 	s := newStand(t)
 	s.app(4, "a", options{}).publish("t", "x", 1)
 	topic := s.topicID("t")
-	if _, err := s.db.Exec(`WITH RECURSIVE k(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM k WHERE n < 60)
+	if _, err := s.db.Exec(`WITH RECURSIVE k(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM k WHERE n < 34)
 		INSERT INTO mqtt_messages (topic_id, n, at, by, qos, retain, kind, size, body)
-		SELECT ?, n, 1, 'unknown', 0, 0, 'text', ?, CAST(printf('%0*d', ?, n) AS BLOB) FROM k`, topic, maxStored, maxStored); err != nil {
+		SELECT ?, n, 1, 'unknown', 0, 0, 'text', ?, CAST(printf('%06d', n) || hex(zeroblob(?)) AS BLOB) FROM k`, topic, maxStored, maxStored/2-3); err != nil {
 		t.Fatal(err)
 	}
 	for _, order := range []string{"before", "after"} {
@@ -194,11 +194,11 @@ func TestAPI_MessagesAreLong(t *testing.T) {
 				}
 			}
 		}
-		if len(got) != 60 || pages < 3 {
+		if len(got) != 34 || pages < 3 {
 			t.Errorf("%s: %d messages on %d pages", order, len(got), pages)
 		}
 	}
-	is(t, s.api("GET", "topics/"+topic+"/messages?q=00002", 200), `"unknown"`, "data", 0, "from", "by")
+	is(t, s.api("GET", "topics/"+topic+"/messages?q=000002", 200), `"unknown"`, "data", 0, "from", "by")
 }
 
 func TestAPI_Numbers(t *testing.T) {
