@@ -130,7 +130,7 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	t.row.ServerID, t.row.Project, t.row.Command, t.row.Content = srv.row.ID, project, start(strings.Join(command, " "), 2000), !m.cfg.Names && head.Content != "names"
 	t.link = m.rec.link(srv, http.Header{})
 	t.link.keep = t.row.Content // of this start: two agents may differ in it
-	t.link.session, t.link.shared = head.Start, true
+	t.link.session, t.link.shared, t.link.stripped = head.Start, true, head.Content == "names"
 	t.link.now = func() time.Time { return t.at }
 	if head.PPID > 0 {
 		t.link.parent = strconv.Itoa(head.PPID)

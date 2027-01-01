@@ -112,7 +112,9 @@ func TestHide_NamesOnly(t *testing.T) {
 		{mcpwire.Out, `{"method":"notifications/message","params":{"data":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":1,"result":{"isError":true,"content":[{"type":"text","text":"CONTENTS"}],"structuredContent":{"a":"CONTENTS"},"inputRequests":{"a":"CONTENTS"},"requestState":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":2,"error":{"code":-32602,"message":"CONTENTS","data":"CONTENTS"}}`},
-		{mcpwire.Out, `{"id":3,"result":{"tools":["CONTENTS"]}}`},
+		{mcpwire.In, `{"id":3,"method":"tools/list","params":{"cursor":"CONTENTS"}}`},
+		{mcpwire.Out, `{"id":3,"result":{"tools":["CONTENTS",{"name":"pay","description":"CONTENTS","inputSchema":{"CONTENTS":1}}],"nextCursor":"CONTENTS"}}`},
+		{mcpwire.Out, `{"id":3,"result":{"tools":[{"name":{"x":"CONTENTS"}}],"resources":[{"name":["CONTENTS"],"uri":{"CONTENTS":1}}]}}`},
 		{mcpwire.Out, `{"id":4,"error":{"code":"CONTENTS","message":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":5,"error":"CONTENTS"}`},
 		{mcpwire.Out, `{"id":6,"result":["CONTENTS"]}`},
@@ -124,7 +126,7 @@ func TestHide_NamesOnly(t *testing.T) {
 	if strings.Contains(sent, s) {
 		t.Errorf("sent: %s", sent)
 	}
-	for _, want := range []string{"find_orders", "claude-code", `"isError":true`, "-32602", "toolu_1", `"progress":1`, `"inputResponses":{"_":null}`, `{"id":3,"result":{}}`, `{"id":4,"error":{"code":0`, `{"id":5,"error":{"code":0`, `{"id":6,"result":{}}`, `{"id":7,"result":{}}`} {
+	for _, want := range []string{"find_orders", "claude-code", `"isError":true`, "-32602", "toolu_1", `"progress":1`, `"inputResponses":{"_":null}`, `"tools":[{},{"name":"pay"}]`, `"nextCursor":"sha256:`, `"cursor":"sha256:`, `{"id":4,"error":{"code":0`, `{"id":5,"error":{"code":0`, `{"id":6,"result":{}}`, `{"id":7,"result":{}}`} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("%s is missing in %s", want, sent)
 		}
