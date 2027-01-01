@@ -311,7 +311,7 @@ func ended(s *startRow) string {
 // seenCall is what the problems need to know of a call.
 type seenCall struct {
 	id, server, run, method, name, state, source, client, hash string
-	progress                                                   bool
+	progress, content                                          bool
 	started, took, ended                                       int64 // unix milliseconds, milliseconds
 	rounds, size                                               int
 	chars                                                      sql.NullInt64
@@ -339,7 +339,7 @@ func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, 
 	f := a.filter()
 	f.add(`c.service = 0`)
 	query := `SELECT c.id, c.server_id, c.run_id, c.method, c.name, c.state, c.source, c.client, c.args_hash, c.progress IS NOT NULL,
-		c.started_at, COALESCE(c.duration_ms, -1), COALESCE(c.ended_us / 1000, 0), c.rounds, c.bytes_out, c.answer_chars, COALESCE(c.answer_twice, 0)
+		c.started_at, COALESCE(c.duration_ms, -1), COALESCE(c.ended_us / 1000, 0), c.rounds, c.bytes_out, c.answer_chars, COALESCE(c.answer_twice, 0), c.content
 		FROM mcp_calls c WHERE ` + f.and()
 	var last *seenCall
 	for {
@@ -354,7 +354,7 @@ func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, 
 		for rows.Next() {
 			c := &seenCall{}
 			if err := rows.Scan(&c.id, &c.server, &c.run, &c.method, &c.name, &c.state, &c.source, &c.client, &c.hash, &c.progress,
-				&c.started, &c.took, &c.ended, &c.rounds, &c.size, &c.chars, &c.twice); err != nil {
+				&c.started, &c.took, &c.ended, &c.rounds, &c.size, &c.chars, &c.twice, &c.content); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -756,7 +756,8 @@ func (m *Module) wrongArguments(ctx context.Context, s *seenCalls) ([]*problem, 
 	var pairs []retry
 	ids := []string{}
 	for _, c := range s.all {
-		if ok := worked[c.id]; ok != nil && c.method == "tools/call" && (c.state == stateTool || c.state == stateProtocol) && (c.hash == "" || c.hash != ok.hash) {
+		// Without contents there is nothing to compare.
+		if ok := worked[c.id]; ok != nil && c.content && ok.content && c.method == "tools/call" && (c.state == stateTool || c.state == stateProtocol) && (c.hash == "" || c.hash != ok.hash) {
 			pairs = append(pairs, retry{bad: c, good: ok})
 			ids = append(ids, c.id, ok.id)
 		}

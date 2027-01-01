@@ -243,20 +243,24 @@ func twice(r *result) bool {
 	return json.Unmarshal(r.Structured, &a) == nil && a != nil && json.Unmarshal([]byte(r.text()), &b) == nil && reflect.DeepEqual(a, b)
 }
 
-// isTool: the server has the tool of the call, by its newest list or by a call
-// that went well.
+// isTool: the server has the tool of the call, by its newest list. A call that
+// went well says so too when it is newer than the list, when there is none, and
+// when the list names not all tools.
 func (m *Module) isTool(ctx context.Context, c *callRow) (bool, error) {
-	var worked bool
-	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = ? AND service = 0 AND method = ? AND name = ? AND state = 'ok')`,
-		c.ServerID, c.Method, c.Name).Scan(&worked); err != nil || worked {
-		return worked, err
-	}
 	servers, err := m.serverRows(ctx, `id = ?`, c.ServerID)
 	if err != nil || len(servers) == 0 {
 		return false, err
 	}
 	marks, err := m.toolMarks(ctx, &servers[0])
-	return marks[c.Name] != nil, err
+	if err != nil || marks[c.Name] != nil {
+		return err == nil, err
+	}
+	var worked bool
+	err = m.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = ? AND service = 0 AND method = ? AND name = ? AND state = 'ok'
+		AND started_at > COALESCE((SELECT iif(count > json_array_length(items), 0, last_seen) FROM mcp_lists
+			WHERE server_id = ? AND kind = ? AND target = ? ORDER BY last_seen DESC, rowid DESC LIMIT 1), 0))`,
+		c.ServerID, c.Method, c.Name, c.ServerID, tools.name, servers[0].listTarget()).Scan(&worked)
+	return worked, err
 }
 
 // explainKey names a protocol error; the words are the page's. there: the server
