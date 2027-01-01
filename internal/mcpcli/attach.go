@@ -120,7 +120,8 @@ func (c *cli) plan(s *settings, st *state) (changes []*change, stay []left, err 
 		return nil, nil, err
 	}
 	for _, name := range c.only {
-		if e, _ := s.find(name); e == nil {
+		r := st.find(c.goos, s, name) // one taken out is named below
+		if e, _ := s.find(name); e == nil && (r == nil || r.Before == nil) {
 			return nil, nil, fmt.Errorf("there is no server «%s» in the settings of Claude Code for %s", name, s.dir)
 		}
 	}
