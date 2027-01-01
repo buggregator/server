@@ -109,8 +109,8 @@ func (c *cli) plan(a agent, s *settings, st *state) (changes []*change, stay []l
 		return nil, nil, err
 	}
 	for _, name := range c.only {
-		e, _ := s.find(name)
-		if r := st.find(c.goos, s, name); e == nil && (r == nil || r.Before == nil) { // else it is told below
+		r := st.find(c.goos, s, name) // one taken out is named below
+		if e, _ := s.find(name); e == nil && (r == nil || r.Before == nil) {
 			return nil, nil, fmt.Errorf("there is no server «%s» in the settings of %s: %s", name, a.title(), s.where())
 		}
 	}
