@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +108,38 @@ func TestManager_ServesCountsAndStops(t *testing.T) {
 	if conn, err := net.Dial("tcp", addr); err == nil {
 		conn.Close()
 		t.Error("the port still accepts connections after shutdown")
+	}
+}
+
+// slowListener is closed as a real one may be: Accept fails at once, the port
+// is free a moment later, and a second Close does not wait for it.
+type slowListener struct {
+	net.Listener
+	closing      chan struct{}
+	closed, free atomic.Bool
+}
+
+func (l *slowListener) Accept() (net.Conn, error) { <-l.closing; return nil, net.ErrClosed }
+
+func (l *slowListener) Close() error {
+	if l.closed.Swap(true) {
+		return net.ErrClosed
+	}
+	close(l.closing)
+	time.Sleep(50 * time.Millisecond)
+	l.free.Store(true)
+	return nil
+}
+
+func TestManager_WaitsForThePortToBeFree(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m, ln := NewManager(nil, nil), &slowListener{closing: make(chan struct{})}
+	m.wg.Add(1)
+	go m.acceptLoop(ctx, ln, ServerConfig{Name: "echo"})
+	cancel()
+	waitStopped(t, m)
+	if !ln.free.Load() {
+		t.Error("Wait returned before the port was free")
 	}
 }
 
