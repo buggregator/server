@@ -865,3 +865,45 @@ func TestCall_QuestionWithNames(t *testing.T) {
 		s.noneOpen()
 	}
 }
+
+// The server names the secret only in the key of its question.
+func TestCall_SecretReplyOfPerson(t *testing.T) {
+	f := newToolServer(false, nil)
+	f.on = func(w http.ResponseWriter, _ *http.Request, h heard) {
+		if h.Params["inputResponses"] != nil {
+			h.answer(w, fine)
+			return
+		}
+		h.answer(w, `{"resultType":"input_required","inputRequests":{"api_key":{"method":"elicitation/create","params":{"message":"Your key?","requestedSchema":{"type":"object","properties":{"value":{"type":"string"}}}}}}}`)
+	}
+	s := shop(t, f.ServeHTTP)
+	id := at(s.pay(202), "call", "id")
+	s.until("waiting")
+	s.send("repeat/reply", fmt.Sprintf(`{"call_id":%q,"replies":{"api_key":{"action":"accept","content":{"value":"hunter2"}}}}`, id), 202)
+	s.until("ok")
+	check(t, s.call(), "accept", "questions", 0, "action")
+	s.nowhere("hunter2")
+}
+
+func TestCall_SecretReplyOfAgent(t *testing.T) {
+	for name, reply := range map[string]string{
+		"form": `{"action":"accept","content":{"value":"hunter2"}}`,
+		"bare": `"hunter2"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newToolServer(false, func(w http.ResponseWriter, _ *http.Request, h heard) {
+				if h.Params["inputResponses"] != nil {
+					h.answer(w, fine)
+					return
+				}
+				h.answer(w, `{"resultType":"input_required","requestState":"s","inputRequests":{"api_key":{"method":"elicitation/create","params":{"message":"Your key?"}}}}`)
+			})
+			s := shop(t, f.ServeHTTP)
+			s.post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay_order","arguments":{"id":7}}}`, "Mcp-Method", "tools/call")
+			s.until("waiting")
+			s.post(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pay_order","arguments":{"id":7},"requestState":"s","inputResponses":{"api_key":`+reply+`}}}`, "Mcp-Method", "tools/call")
+			s.until("ok")
+			s.nowhere("hunter2")
+		})
+	}
+}

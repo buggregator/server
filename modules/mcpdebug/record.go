@@ -287,7 +287,7 @@ func (l *link) json(raw []byte) (out []byte, hidden []string) {
 	return secrets.JSON(l.keys.Load().JSON(raw))
 }
 
-// byKey are questions or replies as they may be stored. Each is hidden on its
+// byKey are questions as they may be stored. Each is hidden on its
 // own: a question with the key «password» is no password.
 func (l *link) byKey(raw []byte) []byte {
 	var all map[string]json.RawMessage
@@ -299,6 +299,28 @@ func (l *link) byKey(raw []byte) []byte {
 		all[key], _ = l.json(one)
 	}
 	return l.keys.Load().JSON(marshal(all))
+}
+
+// repliesOf are the answers to questions as they may be stored. The name of the
+// question may be all that says «secret»: only what the person did is kept then.
+func (l *link) repliesOf(raw []byte) []byte {
+	clean, _ := l.json(raw)
+	var was, all map[string]json.RawMessage
+	if json.Unmarshal(raw, &was) != nil || json.Unmarshal(clean, &all) != nil {
+		return clean
+	}
+	for key, one := range was {
+		var reply, hid map[string]json.RawMessage
+		if !secrets.Field(key) || json.Unmarshal(one, &reply) != nil || json.Unmarshal(all[key], &hid) != nil {
+			continue
+		}
+		switch a := string(reply["action"]); a {
+		case `"accept"`, `"decline"`, `"cancel"`:
+			hid["action"] = reply["action"]
+			all[key] = marshal(hid)
+		}
+	}
+	return marshal(all)
 }
 
 // know adds keys to those the link hides.
@@ -453,7 +475,7 @@ func (l *link) request(m *message, p *params) {
 			old.on.drop(old) // that exchange may not be over yet
 			old.goOn(c)
 			if l.keep && old.Content {
-				body := l.byKey(p.InputResponses)
+				body := l.repliesOf(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
 			} else { // when it was, for what happened inside
 				old.save([]part{old.round("reply", 0, nil)}, true)
@@ -863,7 +885,7 @@ func (l *link) replied(id string, m *message) {
 		if reply == nil { // the agent cannot ask
 			reply = json.RawMessage("{}")
 		}
-		body = l.byKey(marshal(map[string]any{id: reply}))
+		body = l.repliesOf(marshal(map[string]any{id: reply}))
 	}
 	key := l.sessionKey()
 	r := l.rec
