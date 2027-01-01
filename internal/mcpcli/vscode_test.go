@@ -13,14 +13,14 @@ func TestVSCode(t *testing.T) {
 	text := "{\n\t// mine\n\t\"servers\": {\n\t\t\"files\": {\"type\": \"stdio\", \"command\": \"npx\", \"args\": [\"-y\", \"${input:dir}\"], " + key + "}, // tail\n" +
 		"\t\t\"shop\": {\"type\": \"http\", \"url\": \"" + open + "\", \"headers\": {\"Authorization\": \"Bearer ${input:key}\"}},\n" +
 		"\t\t\"both\": {\"command\": \"both\"},\n" +
-		"\t\t\"box\": {\"command\": \"box\", \"sandboxEnabled\": true},\n\t\t\"sock\": {\"type\": \"http\", \"url\": \"unix:///run/x.sock\"},\n" +
+		"\t\t\"box\": {\"command\": \"box\", \"sandboxEnabled\": true},\n\t\t\"dbg\": {\"command\": \"node\", \"dev\": {\"debug\": {\"type\": \"node\"}}},\n\t\t\"sock\": {\"type\": \"http\", \"url\": \"unix:///run/x.sock\"},\n" +
 		"\t\t\"signed\": {\"type\": \"http\", \"url\": \"" + open + "\", \"oauth\": {\"clientId\": \"x\"}},\n\t},\n\t\"inputs\": [{\"id\": \"key\", \"type\": \"promptString\"}],\n}\n"
 	path := b.put(filepath.Join(b.cli().vscodeDir(), "mcp.json"), text)
 	project := b.put(filepath.Join(b.dir, ".vscode", "mcp.json"), `{"servers": {"both": {"command": "theirs"}, "team": {"command": "team"}}}`)
 	copilot := b.put(filepath.Join(b.home, ".copilot", "mcp-config.json"), `{"mcpServers": {"other": {"command": "other"}}}`)
 	said := b.must("", "attach", "vscode", "-yes")
 	b.has(said, "also reads servers from "+copilot+": they are not attached")
-	b.has(said, "3 of 3 changed", "team: left as it is, it stands in "+project, "box: left as it is, it runs in a sandbox", "sock: left as it is, its address is no http one", "signed: left as it is, it wants a sign-in")
+	b.has(said, "3 of 3 changed", "team: left as it is, it stands in "+project, "box: left as it is, it runs in a sandbox", "dbg: left as it is, it is set up for debugging", "sock: left as it is, its address is no http one", "signed: left as it is, it wants a sign-in")
 	b.hasNot(said+b.read(statePath(b.home)), secret)
 	b.has(b.read(path), `"--", "npx", "-y", "${input:dir}"], `+key, b.bug.url+"/mcp/shop", `"Bearer ${input:key}"`)
 	b.must("", "detach", "vscode")

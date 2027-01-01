@@ -1,6 +1,7 @@
 package mcpcli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,10 +65,19 @@ func (x *vscode) refuses(s *settings, name string, e entry, from string) (why st
 		return "it stands in " + s.over[name] + ", which is usually shared with others"
 	case string(e["sandboxEnabled"]) == "true":
 		return "it runs in a sandbox, out of which Buggregator may not be reached"
+	case debugged(e):
+		return "it is set up for debugging, which VS Code does only with the program itself as the command"
 	case strings.HasPrefix(address, "unix:") || strings.HasPrefix(address, "pipe:"):
 		return "its address is no http one"
 	}
 	return x.textAgent.refuses(s, name, e, from)
+}
+
+// debugged reports whether VS Code starts the program with a debugger: then it
+// takes only node or python as the command (read in the code of 1.143).
+func debugged(e entry) bool {
+	var dev struct{ Debug map[string]any }
+	return json.Unmarshal(e["dev"], &dev) == nil && dev.Debug != nil
 }
 
 func (x *vscode) tell(s *settings, _ []*change) error {
