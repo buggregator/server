@@ -2250,6 +2250,74 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/refresh:
+    post:
+      tags:
+      - MCP debugger
+      operationId: refreshMCPServer
+      summary: Ask an HTTP server for its tools, resources and prompts.
+      description: >-
+        Buggregator connects to the server itself, in the current protocol or with a session, and reads all pages of the three lists;
+        no agent is needed. It takes 30 seconds at most. What it asks is stored as service messages of the source `buggregator`. Without
+        `headers` it uses the key of the last request of an agent that the server took, which is kept in memory only, and not at all with
+        sign-in on. A program is never started (409 `program`). Not available over the WebSocket.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - server
+              properties:
+                server:
+                  type: string
+                  description: The server's `id`.
+                headers:
+                  type: object
+                  description: The key, for this request only. It is not stored.
+                  additionalProperties:
+                    type: string
+                  example:
+                    Authorization: Bearer 1234
+      responses:
+        '200':
+          description: The server and how each list came out. Read the lists themselves with `/api/mcp/servers/{id}/tools`, `/resources` and `/prompts`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - server
+                - lists
+                properties:
+                  server:
+                    $ref: '#/components/schemas/MCPServerDetail'
+                  lists:
+                    type: object
+                    properties:
+                      tools:
+                        $ref: '#/components/schemas/MCPListOutcome'
+                      resources:
+                        $ref: '#/components/schemas/MCPListOutcome'
+                      prompts:
+                        $ref: '#/components/schemas/MCPListOutcome'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/MCPAskError'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
   /api/mcp/calls/{id}/inside:
     get:
       tags:
@@ -2530,6 +2598,80 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/prompts:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPPrompts
+      summary: List the prompts of a server with their use.
+      description: >-
+        The newest list seen, asked for by an agent or by `POST /api/mcp/refresh`. Nobody is asked now. An entry has how agents used it, among the calls still kept.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The list, in the order of the server.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/MCPList'
+                - type: object
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/MCPPrompt'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/resources:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPResources
+      summary: List the resources of a server with their use.
+      description: >-
+        The newest list seen, asked for by an agent or by `POST /api/mcp/refresh`. Nobody is asked now. An entry has how agents used it, among the calls still kept. A key in an address is hidden.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The list, in the order of the server.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/MCPList'
+                - type: object
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/MCPResource'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/servers/{id}/starts:
     get:
       tags:
@@ -2566,6 +2708,43 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/MCPStart'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/tools:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPTools
+      summary: List the tools of a server with their use.
+      description: >-
+        The newest list seen, asked for by an agent or by `POST /api/mcp/refresh`. Nobody is asked now. An entry has how agents used it, among the calls still kept.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The list, in the order of the server.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/MCPList'
+                - type: object
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/MCPTool'
         '401':
           $ref: '#/components/responses/Error'
         '404':
@@ -9944,6 +10123,32 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    MCPAskError:
+      description: The server could not be asked.
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - type: object
+              required:
+              - reason
+              properties:
+                reason:
+                  type: string
+                  enum:
+                  - key_needed
+                  - not_reached
+                  - bad_answer
+                  - program
+                  - not_connected
+                  - forward_off
+                  - old_sse
+                  description: >-
+                    `key_needed` (409): it answered 401, send the key in `headers`. `not_reached` (502): no connection, no answer in
+                    time, a redirect elsewhere, or an address that is not allowed. `bad_answer` (502): what answers is no MCP server, or
+                    it refused. `program` (409): it is no HTTP server. `not_connected` (409): it has no address any more.
+                    `forward_off` (403): `mcp_debug.forward` is `off`. `old_sse` (409): a server of the old HTTP+SSE is not asked.
     Unauthorized:
       description: Auth is on and the X-Auth-Token header is missing or invalid.
       content:
@@ -10490,7 +10695,7 @@ components:
           type:
           - integer
           - 'null'
-          description: How many it has. `null` when no agent asked, or the list came in pages.
+          description: How many it has. `null` when nobody asked for the whole list.
         calls:
           type: integer
         clients:
@@ -10536,6 +10741,234 @@ components:
             description: The last 20 runs of a server that is a program, the newest first. Empty for an HTTP server.
             items:
               $ref: '#/components/schemas/MCPStart'
+    MCPList:
+      type: object
+      required:
+      - data
+      properties:
+        hash:
+          type:
+          - string
+          - 'null'
+          description: "`null`: the list was never seen. An empty one has a hash."
+        seen_at:
+          type:
+          - string
+          - 'null'
+        first_seen_at:
+          type:
+          - string
+          - 'null'
+        by:
+          type:
+          - string
+          - 'null'
+          description: Who asked last, `agent` or `buggregator`.
+        client:
+          type:
+          - string
+          - 'null'
+          description: The agent that asked, by the name it gives.
+        count:
+          type:
+          - integer
+          - 'null'
+        size:
+          type:
+          - integer
+          - 'null'
+        tokens_about:
+          type:
+          - integer
+          - 'null'
+        versions:
+          type: integer
+          description: How many different lists of it are kept, 20 at most.
+        content:
+          type: boolean
+          description: "`false`: only names and sizes are kept, see `mcp_debug.content`."
+        truncated:
+          type: boolean
+          description: The list is longer than 2 MiB. Of the entries at its end only names and sizes are kept, and after 10,000 entries or 1 MiB of names they are only counted.
+        refresh:
+          type: object
+          properties:
+            can:
+              type: boolean
+            why_not:
+              type:
+              - string
+              - 'null'
+              description: "`program`, `old_sse`, `not_connected` or `forward_off`."
+            key:
+              type: string
+              description: "`in_memory`: a refresh will use the key of the last request of an agent. `none`."
+    MCPListOutcome:
+      type: object
+      properties:
+        count:
+          type:
+          - integer
+          - 'null'
+          description: 0 when the server says it has none.
+        hash:
+          type:
+          - string
+          - 'null'
+        changed:
+          type:
+          - boolean
+          - 'null'
+          description: Another list than before. `null` when there was none, or on an error.
+        error:
+          type:
+          - object
+          - 'null'
+          description: The list could not be read, the one before is kept.
+          properties:
+            code:
+              type:
+              - integer
+              - 'null'
+            text:
+              type: string
+    MCPTool:
+      type: object
+      properties:
+        name:
+          type:
+          - string
+          - 'null'
+        title:
+          type:
+          - string
+          - 'null'
+        description:
+          type:
+          - string
+          - 'null'
+        input_schema:
+          type:
+          - object
+          - 'null'
+        output_schema:
+          type:
+          - object
+          - 'null'
+        annotations:
+          type:
+          - object
+          - 'null'
+          description: As the server sent them. Without them nobody knows whether it changes anything.
+        size:
+          type:
+          - integer
+          - 'null'
+          description: Bytes of its JSON. `null` when `mcp-tap` left the contents out.
+        tokens_about:
+          type:
+          - integer
+          - 'null'
+          description: "`size` / 4."
+        calls:
+          type: integer
+          description: Calls by agents that are still kept.
+        failed:
+          type: integer
+        median_ms:
+          type:
+          - integer
+          - 'null'
+          description: Of the answered calls.
+    MCPResource:
+      type: object
+      properties:
+        uri:
+          type:
+          - string
+          - 'null'
+        name:
+          type:
+          - string
+          - 'null'
+        title:
+          type:
+          - string
+          - 'null'
+        description:
+          type:
+          - string
+          - 'null'
+        mime_type:
+          type:
+          - string
+          - 'null'
+        annotations:
+          type:
+          - object
+          - 'null'
+          description: As the server sent them. Without them nobody knows whether it changes anything.
+        size:
+          type:
+          - integer
+          - 'null'
+          description: Bytes of its JSON. `null` when `mcp-tap` left the contents out.
+        tokens_about:
+          type:
+          - integer
+          - 'null'
+          description: "`size` / 4."
+        calls:
+          type: integer
+          description: Calls by agents that are still kept.
+        failed:
+          type: integer
+        median_ms:
+          type:
+          - integer
+          - 'null'
+          description: Of the answered calls.
+    MCPPrompt:
+      type: object
+      properties:
+        name:
+          type:
+          - string
+          - 'null'
+        title:
+          type:
+          - string
+          - 'null'
+        description:
+          type:
+          - string
+          - 'null'
+        arguments:
+          type:
+          - array
+          - 'null'
+          items:
+            type: object
+        size:
+          type:
+          - integer
+          - 'null'
+          description: Bytes of its JSON. `null` when `mcp-tap` left the contents out.
+        tokens_about:
+          type:
+          - integer
+          - 'null'
+          description: "`size` / 4."
+        calls:
+          type: integer
+          description: Calls by agents that are still kept.
+        failed:
+          type: integer
+        median_ms:
+          type:
+          - integer
+          - 'null'
+          description: Of the answered calls.
     MCPCallList:
       type: object
       required:
@@ -10664,6 +11097,7 @@ components:
           description: The tool, the prompt, or the address of the resource.
         source:
           type: string
+          description: "`agent`, or `buggregator` for the service messages of `POST /api/mcp/refresh`."
         service:
           type: boolean
         state:

@@ -10,7 +10,7 @@ import (
 // Notices on the project's channel, beside the events of the feed.
 const (
 	CallEvent    = "mcp.call"    // a call began, went on or ended
-	ServerEvent  = "mcp.server"  // a server is new, or another state or description of one
+	ServerEvent  = "mcp.server"  // a server is new, or another state, description or list of one
 	ChangedEvent = "mcp.changed" // read the lists again
 )
 

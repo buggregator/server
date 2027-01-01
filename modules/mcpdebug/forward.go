@@ -111,6 +111,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		l = m.rec.onSession(old, r.Header)
 		address, query = old.endpoint, "" // the address has it
 	}
+	l.target = shown
 	safely(func() { l.follow(body, !m.cfg.NoTrace) })
 	// Beside the talk: hiding the secrets of a long request takes its time.
 	recorded := make(chan struct{})
@@ -151,6 +152,9 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	safely(func() { l.head(resp.StatusCode, resp.Header) })
+	if resp.StatusCode < 300 && old == nil {
+		m.remember(srv, address, r.Header)
+	}
 
 	dropHopHeaders(resp.Header)
 	for k, v := range resp.Header {
