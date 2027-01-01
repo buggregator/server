@@ -385,6 +385,14 @@ func TestTicks(t *testing.T) {
 	for i := range 60 {
 		a.publish(fmt.Sprintf("many/%d", i), long, 1)
 	}
+	// A tick has 50 topics at most, and leaves out any: the last one gets its own.
+	s.m.queue.Flush()
+	wait("end of the ticks", func() bool {
+		l := s.m.live
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return !l.running && len(l.topics) == 0
+	})
 	a.publish("last", "1", 1)
 	wait("tick with the last topic", func() bool {
 		for _, x := range n.of(TickEvent) {
