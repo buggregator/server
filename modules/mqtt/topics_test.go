@@ -177,7 +177,7 @@ func TestAPI_MessagesAreLong(t *testing.T) {
 	topic := s.topicID("t")
 	if _, err := s.db.Exec(`WITH RECURSIVE k(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM k WHERE n < 34)
 		INSERT INTO mqtt_messages (topic_id, n, at, by, qos, retain, kind, size, body)
-		SELECT ?, n, 1, 'unknown', 0, 0, 'text', ?, CAST(printf('%06d', n) || hex(zeroblob(?)) AS BLOB) FROM k`, topic, maxStored, maxStored/2-3); err != nil {
+		SELECT ?, n, 1, 'unknown', 0, 0, 'text', ?, CAST(printf('%06d', n) || replace(hex(zeroblob(?)), '0', 'x') AS BLOB) FROM k`, topic, maxStored, maxStored/2-3); err != nil {
 		t.Fatal(err)
 	}
 	for _, order := range []string{"before", "after"} {
