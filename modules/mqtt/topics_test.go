@@ -26,14 +26,15 @@ func TestAPI_Topics(t *testing.T) {
 	a.send(publishBytes(5, "home/10/lamp", "50%", 1, 7, 1))
 	a.want(mqttwire.Puback)
 	a.publish("home/1_lamp", "off", 1)
+	a.publish("home/1/", "2", 1)
 
 	all := s.api("GET", "topics", 200)
-	is(t, all, `{"total":5,"more":false}`, "meta")
+	is(t, all, `{"total":6,"more":false}`, "meta")
 	for query, want := range map[string]string{
-		"":                         "home/1 home/1/climate home/1/lamp home/10/lamp home/1_lamp",
+		"":                         "home/1 home/1/ home/1/climate home/1/lamp home/10/lamp home/1_lamp",
 		"order=name&project=other": "",
-		"project=default&limit=2":  "home/1 home/1/climate",
-		"under=home/1":             "home/1 home/1/climate home/1/lamp",
+		"project=default&limit=2":  "home/1 home/1/",
+		"under=home/1":             "home/1 home/1/ home/1/climate home/1/lamp",
 		"under=home/1&q=LAMP":      "home/1/lamp",
 		"q=22.4":                   "home/1/climate",
 		"q=21":                     "", // not the last value
@@ -44,16 +45,16 @@ func TestAPI_Topics(t *testing.T) {
 			t.Errorf("?%s: %q, want %q", query, got, want)
 		}
 	}
-	is(t, s.api("GET", "topics?limit=2", 200), `{"total":5,"more":true}`, "meta")
-	climate := at(all, "data", 1)
+	is(t, s.api("GET", "topics?limit=2", 200), `{"total":6,"more":true}`, "meta")
+	climate := at(all, "data", 2)
 	for name, want := range map[string]string{"count": "2", "per_minute": "2", "retained": "false", "qos": "1"} {
 		is(t, climate, want, name)
 	}
 	is(t, climate, `"{\"temperature\":22.4}"`, "last", "start")
 	is(t, climate, `"json"`, "last", "kind")
 	is(t, climate, `"greenhouse-1"`, "last", "client")
-	is(t, all, `true`, "data", 3, "retained")
-	if n := len(at(all, "data", 2, "last", "start").(string)); n != tickStart {
+	is(t, all, `true`, "data", 4, "retained")
+	if n := len(at(all, "data", 3, "last", "start").(string)); n != tickStart {
 		t.Errorf("the list has %d characters of a content", n)
 	}
 	if n := len(at(s.api("GET", "topics/"+s.topicID("home/1/lamp"), 200), "topic", "last", "start").(string)); n != 303 {
@@ -275,15 +276,20 @@ func TestValues(t *testing.T) {
 			t.Errorf("%s: %q, want %q", body, got, want)
 		}
 	}
-	// No depth that JSON allows is too deep.
-	deep := strings.Repeat(`{"a":`, 9999) + "1" + strings.Repeat("}", 9999)
-	if !json.Valid([]byte(deep)) {
-		t.Fatal("not valid")
-	}
-	n := 0
-	kept{kind: "json", body: []byte(deep)}.values(func(string, reading) bool { n++; return true })
-	if n != 1 {
-		t.Errorf("%d values", n)
+	// What is very deep is skipped, and what comes after it is not.
+	for depth, want := range map[int]string{400: "1 2", 9998: "2"} {
+		deep := `{"a":` + strings.Repeat(`{"a":`, depth) + "1" + strings.Repeat("}", depth) + `,"b":2}`
+		if !json.Valid([]byte(deep)) {
+			t.Fatal("not valid")
+		}
+		got := []string{}
+		kept{kind: "json", body: []byte(deep)}.values(func(_ string, v reading) bool {
+			got = append(got, fmt.Sprint(v.v))
+			return true
+		})
+		if strings.Join(got, " ") != want {
+			t.Errorf("%d deep: %q, want %q", depth, got, want)
+		}
 	}
 }
 

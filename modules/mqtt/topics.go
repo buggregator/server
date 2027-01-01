@@ -25,8 +25,9 @@ const (
 	// pageBytes ends a page of messages before its limit.
 	pageBytes = 4 << 20
 
-	namedOf    = 20  // messages whose fields are offered for a chart
-	maxNumbers = 100 // of these fields
+	namedOf    = 20   // messages whose fields are offered for a chart
+	maxNumbers = 100  // of these fields
+	maxPath    = 1000 // bytes of the name of a field; what is deeper is left out
 
 	chartPoints = 600
 	chartBytes  = 16 << 20 // of contents for one chart
@@ -60,7 +61,7 @@ func (m *Module) listTopics(r *http.Request, q url.Values) (any, error) {
 		add(`t.project = ?`, v)
 	}
 	if v := q.Get("under"); v != "" { // as the filter v/# has it: with v itself
-		add(`(t.name = ? OR (t.name > ? AND t.name < ?))`, v, v+"/", v+"0") // 0 comes after /
+		add(`(t.name = ? OR (t.name >= ? AND t.name < ?))`, v, v+"/", v+"0") // 0 comes after /
 	}
 	v, err := find(q)
 	if err != nil {

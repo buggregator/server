@@ -3643,7 +3643,7 @@ paths:
           type: integer
       - name: q
         in: query
-        description: "Part of the content, as far as it is kept. Only the letters A to Z match in both cases."
+        description: "Part of the content, as far as it is kept; contents of the kind `bytes` are not searched. Only the letters A to Z match in both cases."
         schema:
           type: string
       - name: limit
@@ -15652,7 +15652,7 @@ components:
                 type: integer
         numbers:
           type: array
-          description: "Fields a chart can show, found in the last 20 messages: numbers and words like `on`. A field in a field is `a.b`, `\"\"` is the whole content. Lists are left out."
+          description: "Fields a chart can show, found in the last 20 messages: numbers and words like `on`. A field in a field is `a.b`, `\"\"` is the whole content. Lists are left out, and fields with names over 1000 bytes in all."
           items:
             type: string
         listeners:

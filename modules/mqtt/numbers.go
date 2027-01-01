@@ -51,7 +51,8 @@ func (m *Module) contents(ctx context.Context, topic, lo, hi int64) (list []kept
 
 // values calls f for each value of a content until it returns false: with the
 // path of its field, the names joined by dots, or "" when the content is the
-// value. Lists are left out.
+// value. Lists are left out,
+// and what is very deep.
 func (k kept) values(f func(field string, v reading) bool) {
 	if k.kind != "json" {
 		if v, ok := read(string(k.body)); ok {
@@ -61,9 +62,10 @@ func (k kept) values(f func(field string, v reading) bool) {
 	}
 	d := json.NewDecoder(bytes.NewReader(k.body))
 	d.UseNumber()
-	// value reads one value. false: that is all.
-	var value func(path string, inList bool) bool
-	value = func(path string, inList bool) bool {
+	// value reads one value, and skips it when it is none for a chart. false:
+	// that is all.
+	var value func(path string, skip bool) bool
+	value = func(path string, skip bool) bool {
 		t, err := d.Token()
 		if err != nil {
 			return false
@@ -72,17 +74,20 @@ func (k kept) values(f func(field string, v reading) bool) {
 		switch t := t.(type) {
 		case json.Delim:
 			for d.More() {
-				child := path
+				child, skip := path, skip || t == '['
 				if t == '{' {
 					key, err := d.Token()
 					if err != nil {
 						return false
 					}
-					if child, _ = key.(string); path != "" {
-						child = path + "." + child
+					name, _ := key.(string)
+					if skip = skip || len(path)+len(name) > maxPath; skip {
+						child = ""
+					} else if child = name; path != "" {
+						child = path + "." + name
 					}
 				}
-				if !value(child, inList || t == '[') {
+				if !value(child, skip) {
 					return false
 				}
 			}
@@ -95,7 +100,7 @@ func (k kept) values(f func(field string, v reading) bool) {
 		case string:
 			text = t
 		}
-		if v, ok := read(text); ok && !inList {
+		if v, ok := read(text); ok && !skip {
 			return f(path, v)
 		}
 		return true
