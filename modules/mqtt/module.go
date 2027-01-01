@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/batch"
@@ -34,12 +35,23 @@ type Config struct {
 // the feed.
 type Module struct {
 	module.BaseModule
-	cfg   Config
-	front *front // nil: the port stays closed
-	db    *sql.DB
-	rec   *recorder
-	queue *batch.Queue[frame]
+	cfg    Config
+	front  *front // nil: the port stays closed
+	why    string // it does, for the API; "": there is no upstream
+	db     *sql.DB
+	rec    *recorder
+	queue  *batch.Queue[frame]
+	goesOn atomic.Bool // the next slice to delete is on its way
+
+	upstream    *upstream // nil: none
+	live        *live
+	broadcaster module.Broadcaster
 }
+
+var (
+	_ module.Broadcasting             = (*Module)(nil)
+	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
+)
 
 // New creates the module. Without a broker to pass the talk on to, the port
 // stays closed.
@@ -51,15 +63,25 @@ func New(cfg Config) *Module {
 		cfg.MaxMessages = 1000
 	}
 	m := &Module{cfg: cfg}
-	if cfg.Addr == "" || strings.TrimSpace(cfg.Upstream) == "" {
+	m.live = &live{m: m}
+	if strings.TrimSpace(cfg.Upstream) == "" {
+		if cfg.Addr == "" {
+			m.why = "off"
+		}
 		return m
 	}
-	upstream, err := mqttwire.Upstream(cfg.Upstream)
+	addr, err := mqttwire.Upstream(cfg.Upstream)
 	if err != nil { // without the address: a login may stand in it
 		slog.Warn("mqtt.upstream cannot be used, the MQTT port stays closed", "err", err)
+		m.why = "bad_upstream"
 		return m
 	}
-	m.front = &front{addr: cfg.Addr, upstream: upstream, record: m.record}
+	m.upstream = &upstream{addr: addr, changed: m.live.status}
+	if cfg.Addr == "" {
+		m.why = "off"
+		return m
+	}
+	m.front = &front{addr: cfg.Addr, upstream: addr, record: m.record, reached: m.upstream.set}
 	return m
 }
 
@@ -90,8 +112,12 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 	return []tcp.ServerConfig{{Name: "mqtt", Address: m.cfg.Addr, Starter: m.front, Optional: true}}
 }
 
+// SetBroadcaster implements module.Broadcasting.
+func (m *Module) SetBroadcaster(b module.Broadcaster) { m.broadcaster = b }
+
 // Close writes what is still to be written.
 func (m *Module) Close() {
+	m.live.close()
 	if m.queue != nil {
 		m.queue.Close()
 	}

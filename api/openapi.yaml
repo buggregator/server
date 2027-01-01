@@ -64,6 +64,8 @@ tags:
   description: Traces from Sentry and OpenTelemetry under a neutral address
 - name: MCP debugger
   description: Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug)
+- name: MQTT
+  description: Talks of apps with the MQTT broker behind Buggregator (module mqtt)
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs
@@ -3109,6 +3111,229 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/mqtt/clients:
+    get:
+      tags:
+      - MQTT
+      operationId: listMQTTClients
+      summary: "MQTT clients: the refused and broken ones first, then by the last packet."
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Only this project's clients.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: Part of the name or the login.
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: "`bad`: refused something, or the last connection broke."
+        schema:
+          type: string
+          enum:
+          - online
+          - offline
+          - bad
+      - name: limit
+        in: query
+        description: At most 500, 100 when not given.
+        schema:
+          type: integer
+      - name: before
+        in: query
+        description: "`meta.next` of the page before."
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of clients.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTClientList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/clients/{id}:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTClient
+      summary: One client with its newest connection, subscriptions, breaks and refusals.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Id of the client.
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: The client.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTClientDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/clients/{id}/packets:
+    get:
+      tags:
+      - MQTT
+      operationId: listMQTTPackets
+      summary: What a client and the broker said to each other, the newest first.
+      description: >-
+        Acknowledgements are the `ack` of their PUBLISH; pings are only counted. At most 5000 packets of a client are kept.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Id of the client.
+        schema:
+          type: integer
+      - name: show
+        in: query
+        description: "`messages`: PUBLISH only. `bad`: refusals, faults and breaks."
+        schema:
+          type: string
+          enum:
+          - messages
+          - all
+          - bad
+          default: all
+      - name: q
+        in: query
+        description: Part of the topic, or of the first 200 characters of the content.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: At most 500, 60 when not given.
+        schema:
+          type: integer
+      - name: before
+        in: query
+        description: Packets older than this id.
+        schema:
+          type: integer
+      - name: after
+        in: query
+        description: Packets newer than this id, those next to it first when there are more than `limit`.
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: A page of packets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTPacketList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/messages:
+    delete:
+      tags:
+      - MQTT
+      operationId: deleteMQTTMessages
+      summary: Delete the stored clients, topics and messages.
+      description: >-
+        Clients that are connected stay in the list, with their subscriptions, a new id and counters that begin anew. An unknown parameter is 400 and deletes nothing.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Only this project's.
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/packets/{id}:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTPacket
+      summary: One packet with its content, properties and bytes.
+      description: >-
+        Passwords, authentication data and user properties with the name of a secret are overwritten before anything is stored.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Id of the packet.
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: The packet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTPacketDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/status:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTStatus
+      summary: Whether apps can connect over MQTT, and what is behind the port.
+      description: >-
+        With the module `mqtt` off the answer is `enabled: false` alone. Asking checks the broker, at most every 5 s.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTStatus'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /apps/{app_id}/events:
     post:
       tags:
@@ -14129,6 +14354,622 @@ components:
         pattern:
           type: string
           description: The regex that was used.
+    MQTTStatus:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        way:
+          type: string
+          description: "`none`: no broker is set, the port stays closed."
+          enum:
+          - proxy
+          - none
+        listening:
+          type: boolean
+        why_not:
+          type:
+          - string
+          - 'null'
+          description: "`port_taken`, `not_allowed`, `off`, `bad_upstream` or `upstream_is_buggregator`."
+        address:
+          type: object
+          required:
+          - port
+          - tls_port
+          - ws_path
+          properties:
+            port:
+              type:
+              - integer
+              - 'null'
+            tls_port:
+              type:
+              - integer
+              - 'null'
+            ws_path:
+              type:
+              - string
+              - 'null'
+        upstream:
+          type:
+          - object
+          - 'null'
+          required:
+          - address
+          - tls
+          - state
+          - error
+          - checked_at
+          properties:
+            address:
+              type: string
+              description: Host and port, never a login.
+            tls:
+              type: boolean
+            state:
+              type:
+              - string
+              - 'null'
+              description: "`answers`, `refused`, `timeout` or `unknown_host`. Something answers there; a TCP connection does not prove a broker."
+            error:
+              type:
+              - string
+              - 'null'
+            checked_at:
+              type:
+              - string
+              - 'null'
+              format: date-time
+        password:
+          type: boolean
+        open_to_network:
+          type: boolean
+          description: The port is open to other machines.
+        clients:
+          type: integer
+        online:
+          type: integer
+        topics:
+          type: integer
+        messages:
+          type: integer
+        dropped:
+          type: integer
+          description: Packets that were passed on but not stored because too much came at once.
+        publish:
+          type: boolean
+          description: Not built yet.
+        rules_on:
+          type: integer
+        problems:
+          type: integer
+        max_messages:
+          type: integer
+          description: Kept of one topic.
+      required:
+      - enabled
+    MQTTClient:
+      type: object
+      required:
+      - id
+      - name
+      - project
+      - source
+      - version
+      - transport
+      - tls
+      - login
+      - addresses
+      - state
+      - since
+      - sent
+      - recv
+      - refused
+      - breaks
+      - links
+      - subs
+      - last_at
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+          description: The name it signed in with; `(no name)` and its address when it has none.
+        project:
+          type: string
+        source:
+          type: string
+          description: "`app`."
+        version:
+          type:
+          - string
+          - 'null'
+          description: "`3.1`, `3.1.1` or `5.0`."
+        transport:
+          type: string
+          description: "`tcp`."
+        tls:
+          type: boolean
+        login:
+          type:
+          - string
+          - 'null'
+        addresses:
+          type: array
+          items:
+            type: string
+        state:
+          type: string
+          description: "`loop`: three or more connections within 60 s."
+          enum:
+          - online
+          - offline
+          - loop
+        since:
+          type: string
+          description: Of being connected or not.
+          format: date-time
+        sent:
+          type: integer
+          description: Messages from the client.
+        recv:
+          type: integer
+          description: Messages to the client.
+        refused:
+          type: integer
+        breaks:
+          type: integer
+          description: Connections that ended without a goodbye.
+        links:
+          type: integer
+          description: Connections ever.
+        subs:
+          type: integer
+        last_at:
+          type: string
+          format: date-time
+    MQTTClientList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MQTTClient'
+        meta:
+          type: object
+          required:
+          - next
+          - has_more
+          properties:
+            next:
+              type:
+              - string
+              - 'null'
+              description: "`before` of the next page."
+            has_more:
+              type: boolean
+    MQTTClientDetail:
+      type: object
+      required:
+      - client
+      - link
+      - subs
+      - breaks
+      - refusals
+      properties:
+        client:
+          $ref: '#/components/schemas/MQTTClient'
+        link:
+          type:
+          - object
+          - 'null'
+          description: The newest connection.
+          required:
+          - id
+          - address
+          - library
+          - keep_alive_s
+          - clean
+          - will
+          - ack_avg_ms
+          - last_ping_at
+          - certificate
+          properties:
+            id:
+              type: integer
+            address:
+              type: string
+            library:
+              type:
+              - string
+              - 'null'
+            keep_alive_s:
+              type:
+              - integer
+              - 'null'
+            clean:
+              type:
+              - boolean
+              - 'null'
+            will:
+              type:
+              - object
+              - 'null'
+              required:
+              - topic
+              - text
+              - qos
+              - retain
+              properties:
+                topic:
+                  type: string
+                text:
+                  type: string
+                qos:
+                  type: integer
+                retain:
+                  type: boolean
+            ack_avg_ms:
+              type:
+              - number
+              - 'null'
+              description: How long the broker takes to answer a message.
+            last_ping_at:
+              type:
+              - string
+              - 'null'
+              format: date-time
+            certificate:
+              type: boolean
+        subs:
+          type: array
+          items:
+            type: object
+            required:
+            - filter
+            - qos
+            - granted
+            - code
+            properties:
+              filter:
+                type: string
+              qos:
+                type: integer
+              granted:
+                type:
+                - integer
+                - 'null'
+              code:
+                type:
+                - integer
+                - 'null'
+                description: Why it was refused.
+        breaks:
+          type: array
+          description: The last 20.
+          items:
+            type: object
+            required:
+            - at
+            - by
+            - code
+            - reason
+            - silent_ms
+            - will_sent
+            - before
+            properties:
+              at:
+                type: string
+                format: date-time
+              by:
+                type: string
+                description: "`network`: the connection ended with no goodbye of either side."
+                enum:
+                - network
+                - broker
+              code:
+                type:
+                - integer
+                - 'null'
+              reason:
+                type:
+                - string
+                - 'null'
+                description: In the words of the broker, or `broker_refused`, `broker_timeout`, `broker_unknown_host` when it was not reached.
+              silent_ms:
+                type: integer
+              will_sent:
+                type: boolean
+                description: A listener got the will.
+              before:
+                type: array
+                description: At most 5 packets of the last second, in their order.
+                items:
+                  $ref: '#/components/schemas/MQTTPacket'
+        refusals:
+          type: array
+          description: Refused messages, over the kept packets.
+          items:
+            type: object
+            required:
+            - topic
+            - code
+            - count
+            - last_at
+            properties:
+              topic:
+                type: string
+              code:
+                type: integer
+              count:
+                type: integer
+              last_at:
+                type: string
+                format: date-time
+    MQTTPacket:
+      type: object
+      required:
+      - id
+      - link_id
+      - at
+      - dir
+      - type
+      - bad
+      - topic
+      - topic_id
+      - message_id
+      - start
+      - kind
+      - size
+      - qos
+      - retain
+      - again
+      - ack
+      - from
+      - rule
+      - note
+      properties:
+        id:
+          type: integer
+        link_id:
+          type: integer
+        at:
+          type: string
+          format: date-time
+        dir:
+          type: string
+          description: "`up` is app to broker."
+          enum:
+          - up
+          - down
+        type:
+          type: string
+          description: "As in the protocol; `closed`: the connection ended without a goodbye; `unreadable`: from here on it is not MQTT."
+        bad:
+          type: boolean
+        topic:
+          type:
+          - string
+          - 'null'
+        topic_id:
+          type:
+          - integer
+          - 'null'
+        message_id:
+          type:
+          - integer
+          - 'null'
+          description: Null also when the message is not kept any more.
+        start:
+          type:
+          - string
+          - 'null'
+          description: The first 500 characters of the content.
+        kind:
+          type:
+          - string
+          - 'null'
+          description: "`json`, `number`, `word`, `text`, `bytes` or `empty`."
+        size:
+          type:
+          - integer
+          - 'null'
+          description: Of the content.
+        qos:
+          type:
+          - integer
+          - 'null'
+        retain:
+          type:
+          - boolean
+          - 'null'
+        again:
+          type:
+          - boolean
+          - 'null'
+          description: Sent once more (DUP).
+        ack:
+          type:
+          - object
+          - 'null'
+          description: The answer to a PUBLISH.
+          required:
+          - state
+          - by
+          - ms
+          - code
+          properties:
+            state:
+              type: string
+              description: "`none`: QoS 0. `lost`: the connection ended first."
+              enum:
+              - none
+              - waiting
+              - ok
+              - refused
+              - lost
+            by:
+              type:
+              - string
+              - 'null'
+              description: "`broker` or `app`."
+            ms:
+              type:
+              - number
+              - 'null'
+            code:
+              type:
+              - integer
+              - 'null'
+              description: The reason code, when it is not 0.
+        from:
+          type:
+          - object
+          - 'null'
+          description: The sender of a delivered message.
+          required:
+          - client
+          - client_id
+          - by
+          - sure
+          properties:
+            client:
+              type:
+              - string
+              - 'null'
+            client_id:
+              type:
+              - integer
+              - 'null'
+            by:
+              type: string
+              description: "`will`: the broker sent it for a client that broke off. `unknown`: it was not published through Buggregator."
+              enum:
+              - link
+              - will
+              - unknown
+            sure:
+              type: boolean
+              description: "False: another client published the same."
+        rule:
+          type:
+          - object
+          - 'null'
+          description: Not built yet.
+        note:
+          type:
+          - object
+          - 'null'
+          description: "Facts of the other types: `filters`, `codes`, `code`, `error`, `by`, `reason`, `silent_ms`."
+          additionalProperties: true
+    MQTTPacketList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MQTTPacket'
+        meta:
+          type: object
+          required:
+          - next
+          - has_more
+          properties:
+            next:
+              type:
+              - integer
+              - 'null'
+              description: The next `before`, or with `after` the next `after`.
+            has_more:
+              type: boolean
+    MQTTPacketDetail:
+      type: object
+      required:
+      - packet
+      - properties
+      - payload
+      - bytes
+      - listeners
+      - listeners_online
+      properties:
+        packet:
+          $ref: '#/components/schemas/MQTTPacket'
+        properties:
+          type:
+          - object
+          - 'null'
+          description: Those of 5.0; null in 3.1.1.
+          additionalProperties: true
+        payload:
+          type:
+          - object
+          - 'null'
+          required:
+          - text
+          - base64
+          - size
+          - truncated
+          properties:
+            text:
+              type:
+              - string
+              - 'null'
+            base64:
+              type:
+              - string
+              - 'null'
+              description: When it is no text.
+            size:
+              type: integer
+            truncated:
+              type: boolean
+              description: Only the first 256 KiB are kept.
+        bytes:
+          type:
+          - object
+          - 'null'
+          required:
+          - hex
+          - shown
+          - size
+          - hidden
+          properties:
+            hex:
+              type: string
+              description: The first 512.
+            shown:
+              type: integer
+            size:
+              type:
+              - integer
+              - 'null'
+            hidden:
+              type: array
+              description: What is overwritten by `*`.
+              items:
+                type: string
+        listeners:
+          type: array
+          description: Clients that got the message.
+          items:
+            type: object
+            required:
+            - client
+            - qos
+            properties:
+              client:
+                type: string
+              qos:
+                type: integer
+        listeners_online:
+          type: integer
     MockRule:
       type: object
       required:
