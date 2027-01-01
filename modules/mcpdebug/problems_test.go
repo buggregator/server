@@ -451,3 +451,73 @@ func TestProblems_NamesOnly(t *testing.T) {
 		t.Errorf("contents are told: %s", got)
 	}
 }
+
+// The newest list says which tools there are. A call that went well says so only
+// when it is newer, or when the list names not all of them.
+func TestProblems_ToolGone(t *testing.T) {
+	s := newStand(t, Config{})
+	f := s.tap("shop")
+	id, ms := 1, 1000
+	ask := func(method, params, answer string) {
+		id, ms = id+1, ms+2000
+		f.send(f.msg(ms, "in", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":%q,"params":%s}`, id, method, params)),
+			f.msg(ms+10, "out", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, id, answer)))
+	}
+	call := func(ok bool) {
+		answer := `"result":{"content":[{"type":"text","text":"x"}]}`
+		if !ok {
+			answer = `"error":{"code":-32602,"message":"Tool pay not found"}`
+		}
+		ask("tools/call", `{"name":"pay","arguments":{}}`, answer)
+	}
+	told := func(when, kind, explain string) {
+		t.Helper()
+		all := s.problems("")
+		p := all[kind+" shop pay"]
+		if len(all) != 1 || at(p, "facts", "explain") != explain {
+			t.Fatalf("%s: %v, want %s", when, all, explain)
+		}
+		check(t, s.api("GET", "calls/"+at(p, "call_id").(string), 200), explain, "explain", "key")
+	}
+	call(true)
+	call(false)
+	told("no list", "failed", "invalid_params")
+	ask("tools/list", `{}`, `"result":{"tools":[{"name":"pay"}]}`)
+	told("in the list", "failed", "invalid_params")
+	ask("tools/list", `{}`, `"result":{"tools":[{"name":"list"}]}`)
+	call(false)
+	told("gone from the list", "unknown_tool", "unknown_tool")
+	if _, err := s.db.Exec(`UPDATE mcp_lists SET count = count + 1, truncated = 1`); err != nil {
+		t.Fatal(err)
+	}
+	told("a list cut short", "failed", "invalid_params")
+	if _, err := s.db.Exec(`UPDATE mcp_lists SET count = count - 1, truncated = 0`); err != nil {
+		t.Fatal(err)
+	}
+	call(true)
+	told("worked after the list", "failed", "invalid_params")
+}
+
+// Failures of a server of which only names are kept do not take the place of
+// those that have arguments to compare.
+func TestProblems_NamesOnlyBeside(t *testing.T) {
+	s := newStand(t, Config{})
+	f := s.tap("shop")
+	for i, args := range []string{`{"order":"1"}`, `{"order":1}`} {
+		f.send(f.msg(1000+i*2000, "in", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"pay","arguments":%s}}`, i, args)),
+			f.msg(1010+i*2000, "out", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"isError":%t,"content":[]}}`, i, i == 0)))
+	}
+	s.m.rec.queue.Flush()
+	from, took := time.Now().Add(time.Minute), int64(5)
+	for i := range 2 * (readRetries + 1) {
+		c := &callRow{ID: newID(), Project: "default", RunID: "quiet", ServerID: "quiet", Source: byAgents, Method: "tools/call", Name: "x", State: stateOK,
+			Started: from.Add(time.Duration(i) * time.Millisecond), DurationMs: &took}
+		if i%2 == 0 {
+			c.State = stateTool
+		}
+		c.Ended = c.Started
+		s.m.rec.queue.Put(write{call: c}, 0, true)
+	}
+	s.m.rec.queue.Flush()
+	check(t, s.problems(""), "order", "wrong_argument shop pay", "facts", "argument")
+}
