@@ -2250,6 +2250,212 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/problems:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPProblems
+      summary: What is wrong with the MCP servers and their calls.
+      description: >-
+        Worked out from what is stored: the newest 20,000 calls, the last start of each program, the newest list of tools. Facts come
+        first, then guesses (`sure: false`). Each problem names its proof. At most 200. Muted ones are in the list, marked. The tool
+        `mcp_problems` tells agents the same.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: server
+        in: query
+        description: The server's `id` or name.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The problems, the sure ones first, then the worst, then the last seen.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPProblem'
+                  meta:
+                    type: object
+                    properties:
+                      calls:
+                        type: integer
+                        description: How many calls were looked at.
+                      truncated:
+                        type: boolean
+                        description: There are more calls than that, or more than 1,000 failed ones.
+                      left_out:
+                        type: integer
+                        description: Problems over the 200.
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/problems/mute:
+    post:
+      tags:
+      - MCP debugger
+      operationId: muteMCPProblem
+      summary: Hide a problem, or show it again.
+      description: >-
+        For everyone who opens the page. The problem stays in the answers, with `muted: true`, also in those for agents. It is hidden
+        until it is shown again or its server is deleted.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - key
+              - muted
+              properties:
+                key:
+                  type: string
+                  description: The `key` of a problem.
+                muted:
+                  type: boolean
+      responses:
+        '200':
+          description: As it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key:
+                    type: string
+                  muted:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/problems:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPProblems
+      summary: List what is wrong between agents and MCP servers, each with its proof.
+      description: >-
+        Worked out from what is stored, nobody is asked. What is sure comes first, then `level` `err`, `warn`, `info`, then the last seen.
+        At most 200. Problems a person has hidden are in the list with `muted: true`.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: server
+        in: query
+        description: The server's `id` or name.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The problems.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPProblem'
+                  meta:
+                    type: object
+                    required:
+                    - calls
+                    - truncated
+                    - left_out
+                    properties:
+                      calls:
+                        type: integer
+                        description: Calls that were looked at, the newest 20,000 at most.
+                      truncated:
+                        type: boolean
+                        description: There are more calls than that, or more than 1,000 failed ones.
+                      left_out:
+                        type: integer
+                        description: Problems over the 200 of the list.
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/problems/mute:
+    post:
+      tags:
+      - MCP debugger
+      operationId: muteMCPProblem
+      summary: Hide a problem, or show it again.
+      description: >-
+        For everybody, until it is taken back or the server is deleted. The problem stays in `GET /api/mcp/problems` and in the tool
+        `mcp_problems`, marked as muted. Showing one again works also when its server is gone.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - key
+              - muted
+              properties:
+                key:
+                  type: string
+                  description: The problem's `key`.
+                muted:
+                  type: boolean
+      responses:
+        '200':
+          description: As it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - key
+                - muted
+                properties:
+                  key:
+                    type: string
+                  muted:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/refresh:
     post:
       tags:
@@ -11785,6 +11991,138 @@ components:
         content:
           type: boolean
           description: "`false`: only names, sizes and times were kept."
+    MCPProblem:
+      type: object
+      required:
+      - key
+      - kind
+      - sure
+      - level
+      - server
+      - method
+      - tool
+      - count
+      - first_at
+      - last_at
+      - call_id
+      - calls
+      - start_id
+      - facts
+      - muted
+      properties:
+        key:
+          type: string
+          description: Opaque. The same problem keeps it; for `POST /api/mcp/problems/mute`.
+        kind:
+          type: string
+          enum:
+          - did_not_start
+          - broke_down
+          - no_answer
+          - stray_output
+          - unreachable
+          - needs_key
+          - failed
+          - unknown_tool
+          - version
+          - big_answer
+          - slow
+          - answered_twice
+          - cancelled
+          - queue
+          - wrong_argument
+          - same_again
+          - costly_unused
+          description: >-
+            `broke_down`: a program answered, then ended with an error. `no_answer`: it runs for over 5 s and has not answered.
+            `stray_output`: it writes to stdout what is no message. `failed`: equal failed calls counted together. `version`: of the protocol.
+            `big_answer`: over 50,000 characters, which Claude Code puts into a file. `answered_twice`: the same data as text and as structure.
+            Guesses: `queue` (calls of a tool without a «read only» mark, one right after the other), `wrong_argument` (a failed call and the next
+            good one differ in this argument only), `same_again` (the same arguments after the call had gone well), `costly_unused` (a long
+            description of a tool no agent called).
+        sure:
+          type: boolean
+          description: "`false`: a guess. Look at the calls before you act on it."
+        level:
+          type: string
+          enum:
+          - err
+          - warn
+          - info
+        server:
+          type: object
+          required:
+          - id
+          - name
+          - project
+          - transport
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            project:
+              type: string
+            transport:
+              type: string
+        method:
+          type:
+          - string
+          - 'null'
+        tool:
+          type:
+          - string
+          - 'null'
+          description: The tool, resource or prompt.
+        count:
+          type: integer
+        first_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        call_id:
+          type:
+          - string
+          - 'null'
+          description: The call to open first.
+        calls:
+          type: array
+          maxItems: 20
+          description: The calls that prove it, the newest first. Of `wrong_argument` the one that `facts` tells about comes first.
+          items:
+            type: string
+        start_id:
+          type:
+          - string
+          - 'null'
+          description: The start that proves it, of `GET /api/mcp/servers/{id}/starts`.
+        facts:
+          type: object
+          additionalProperties: true
+          description: |-
+            By `kind`. Texts are null for a server of which only names, sizes and times are kept.
+
+            - `did_not_start`, `broke_down`: `exit_code`, `signal`, `error`, `stderr` (its end), `end_seen`, `lived_ms`, `starts`, `failed_starts`
+            - `no_answer`: `running_ms`, `stderr`
+            - `stray_output`: `lines` (the first 3), `line_count`
+            - `unreachable`, `needs_key`: `text`, `http_status`
+            - `failed`, `unknown_tool`, `version`: `state`, `code`, `explain`, `text`, `http_status`, `source`, `worked_call_id`
+            - `big_answer`: `chars` (null: not known), `size`, `largest_call_id`, `limit_chars`, `limit_of` (`claude-code`), `client`
+            - `slow`: `slowest_ms`, `slowest_call_id`, `median_ms`, `slow_ms`, `calls_total`, `progress`
+            - `answered_twice`: `calls_total`, `chars`
+            - `cancelled`: `calls_total`, `longest_ms`
+            - `queue`: `in_a_row`, `total_ms`, `longest_ms`
+            - `wrong_argument`: `argument`, `sent`, `worked`, `sent_missing`, `worked_missing`, `schema`, `runs`, `worked_call_id`
+            - `same_again`: `first_call_id`, `first_at`, `destructive` (null: not marked)
+            - `costly_unused`: `tokens_about`, `size`, `server_tokens_about`, `calls_of_server`, `seen_at`
+        muted:
+          type: boolean
     MCPStart:
       type: object
       properties:
@@ -11867,6 +12205,82 @@ components:
             type: string
         stray_count:
           type: integer
+    MCPProblem:
+      type: object
+      properties:
+        key:
+          type: string
+          description: The same for the same problem. Not to be read.
+        kind:
+          type: string
+          enum: [did_not_start, broke_down, no_answer, stray_output, unreachable, needs_key, failed, unknown_tool, version, big_answer, slow, answered_twice, cancelled, queue, wrong_argument, same_again, costly_unused]
+          description: "`queue`, `wrong_argument`, `same_again` and `costly_unused` are always guesses."
+        sure:
+          type: boolean
+          description: "`false`: a guess, check it first."
+        level:
+          type: string
+          enum: [err, warn, info]
+        server:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            project:
+              type: string
+            transport:
+              type: string
+        method:
+          type:
+          - string
+          - 'null'
+        tool:
+          type:
+          - string
+          - 'null'
+          description: The tool, the address of the resource or the prompt.
+        count:
+          type: integer
+          description: How many calls or starts.
+        first_at:
+          type:
+          - string
+          - 'null'
+        last_at:
+          type:
+          - string
+          - 'null'
+        call_id:
+          type:
+          - string
+          - 'null'
+          description: The call to open.
+        calls:
+          type: array
+          description: The proof, at most 20 calls.
+          items:
+            type: string
+        start_id:
+          type:
+          - string
+          - 'null'
+          description: The proof, a start of `/api/mcp/servers/{id}/starts`.
+        facts:
+          type: object
+          additionalProperties: true
+          description: >-
+            By kind; what is not known is null. `did_not_start`, `broke_down`: `exit_code`, `signal`, `error`, `stderr`, `end_seen`,
+            `lived_ms`, `starts`, `failed_starts`. `no_answer`: `running_ms`, `stderr`. `stray_output`: `lines`, `line_count`.
+            `unreachable`, `needs_key`: `text`, `http_status`. `failed`, `unknown_tool`, `version`: `state`, `code`, `explain`, `text`,
+            `http_status`, `source`, `worked_call_id`. `big_answer`: `chars`, `size`, `largest_call_id`, `limit_chars`, `limit_of`, `client`.
+            `slow`: `slowest_ms`, `slowest_call_id`, `median_ms`, `slow_ms`, `calls_total`, `progress`. `answered_twice`: `calls_total`,
+            `chars`. `cancelled`: `calls_total`, `longest_ms`. `queue`: `in_a_row`, `total_ms`, `longest_ms`. `wrong_argument`: `argument`,
+            `sent`, `worked`, `sent_missing`, `worked_missing`, `schema`, `runs`, `worked_call_id`. `same_again`: `first_call_id`,
+            `first_at`, `destructive`. `costly_unused`: `tokens_about`, `size`, `server_tokens_about`, `calls_of_server`, `seen_at`.
+        muted:
+          type: boolean
     MCPCallDetail:
       type: object
       properties:
