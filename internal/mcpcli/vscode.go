@@ -75,5 +75,9 @@ func (x *vscode) tell(s *settings, _ []*change) error {
 	x.c.say("Comments and the rest of that file stay as they are, and no key is copied out of it.")
 	x.c.say("Servers of workspaces (.vscode/mcp.json), of other profiles and of extensions are not touched.")
 	x.c.say("With Settings Sync on for MCP servers the change goes to your other machines too, until you detach.")
+	copilot := filepath.Join(firstOf(x.c.getenv("COPILOT_HOME"), filepath.Join(x.c.home, ".copilot")), "mcp-config.json")
+	if _, err := os.Stat(copilot); err == nil {
+		x.c.say("VS Code also reads servers from %s: they are not attached.", copilot)
+	}
 	return nil
 }
