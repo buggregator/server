@@ -34,6 +34,13 @@ func TestRepeat_Program(t *testing.T) {
 		t.Errorf("calls: %q", calls())
 	}
 
+	// The server says that it only adds: no question, as on the page.
+	kept("add", "whole")
+	b.must("", "repeat", "c1")
+	if !strings.HasSuffix(calls(), "\ncalled add a.txt\n") {
+		t.Errorf("calls: %q", calls())
+	}
+
 	kept("write", "whole")
 	was := calls()
 	said, err := b.run("n\n", "repeat", "c1")

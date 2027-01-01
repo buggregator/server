@@ -54,8 +54,12 @@ Makes a caught call again, once: that call, or the newest one of this tool. A
 server that is a program is started here, with the command from the settings of
 Claude Code.
 
+Asks before a tool that may destroy something or has no mark. A tool is called
+without a question when its server says that it only reads (readOnlyHint true) or
+only adds (destructiveHint false).
+
   -args     other arguments, a JSON object
-  -yes      do not ask before a tool that may change something; whether to start
+  -yes      do not ask before such a tool either; whether to start
             a program of .mcp.json is asked all the same
   -to       address of Buggregator (BUGGREGATOR_URL, default http://127.0.0.1:8000)
   -project  project key in Buggregator (default: default)

@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/buggregator/server/v2/internal/mcptap"
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
 )
 
@@ -299,14 +300,13 @@ func (c *cli) againProgram(ctx context.Context, d *details, args json.RawMessage
 }
 
 // mayChange is what to tell a person before a tool is called, "" when the
-// server says that it changes nothing. By the protocol a tool without a word
-// may destroy.
+// server says that it changes nothing or only adds.
 func mayChange(t *mcp.Tool) string {
-	a := t.Annotations
-	switch {
-	case a != nil && (a.ReadOnlyHint || a.DestructiveHint != nil && !*a.DestructiveHint):
+	raw, _ := json.Marshal(t)
+	switch mcpwire.Destructive(raw) {
+	case false:
 		return ""
-	case a != nil && a.DestructiveHint != nil:
+	case true:
 		return fmt.Sprintf("the server says «%s» may destroy something", t.Name)
 	}
 	return fmt.Sprintf("the server does not say whether «%s» changes something", t.Name)

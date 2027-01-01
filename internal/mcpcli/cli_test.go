@@ -104,7 +104,8 @@ func playClaude(args []string) int {
 	return 0
 }
 
-// playServer has a tool that reads and one that says nothing of itself. Each
+// playServer has a tool that reads, one that only adds and one that says
+// nothing of itself. Each
 // call is a line in FAKE_LOG.
 func playServer() {
 	s := mcp.NewServer(&mcp.Implementation{Name: "files", Version: "1"}, nil)
@@ -118,6 +119,7 @@ func playServer() {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "text of " + a.Path + " with " + os.Getenv("FILES_KEY")}}}, nil, nil
 	}
 	mcp.AddTool(s, &mcp.Tool{Name: "read", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, tool)
+	mcp.AddTool(s, &mcp.Tool{Name: "add", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)}}, tool)
 	mcp.AddTool(s, &mcp.Tool{Name: "write"}, tool)
 	_ = s.Run(context.Background(), &mcp.StdioTransport{})
 }
