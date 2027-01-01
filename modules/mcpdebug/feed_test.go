@@ -217,3 +217,24 @@ func TestFeed_Preview(t *testing.T) {
 		t.Errorf("without a text: %q", got)
 	}
 }
+
+// TestFeed_OldSSE: the answer to a call on a stream of old SSE comes there only.
+// The card of one that got none does not wait for another stream.
+func TestFeed_OldSSE(t *testing.T) {
+	u := oldServer(t, func(*http.Request) string { return "/messages/?session_id=s%201" }, func(string, func(string)) {})
+	s := newStand(t, Config{Servers: []ServerConfig{{Name: "shop", URL: u}}}).feed()
+	s.m.rec.cardDelay = time.Hour
+	a := s.connect()
+	a.post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow"}}`, 202)
+	s.until("running")
+	a.close()
+	s.until("lost")
+	for deadline := time.Now().Add(10 * time.Second); len(s.cards()) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no card of a call lost with its stream")
+		}
+	}
+	for _, c := range s.cards() {
+		check(t, c, "lost", "state")
+	}
+}
