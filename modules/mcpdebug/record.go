@@ -302,7 +302,7 @@ func (l *link) add(c *call) {
 func (l *link) request(m *message, p *params) {
 	srv, now := l.srv, l.now()
 	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
-	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
+	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name,
 		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
 		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: l.keep}
 	if m.Method == "subscriptions/listen" {
@@ -360,7 +360,10 @@ func (l *link) request(m *message, p *params) {
 	if srv.gone {
 		return
 	}
-	c.Project, srv.row.Seen = srv.row.Project, now
+	c.Project, c.Transport, srv.row.Seen = srv.row.Project, srv.row.Transport, now
+	if l.sse {
+		c.Transport = "sse" // also before the first answer
+	}
 	client := p.Meta.Client
 	if m.Method == "initialize" {
 		client, c.Protocol = p.ClientInfo, p.ProtocolVer

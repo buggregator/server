@@ -292,6 +292,8 @@ otlp:
 #       url: https://crm.example.com/mcp
 #       project: sales                  # default: default
 #       content: names                  # default: that of mcp_debug
+#     - name: old
+#       url: http://127.0.0.1:3001/sse  # the old transport HTTP+SSE: its address for the stream
 # A server that is a program (stdio) needs no entry: put the tap before its command
 # in the agent's settings, on the agent's machine.
 #   buggregator mcp-tap -name files -- npx -y @modelcontextprotocol/server-filesystem .
