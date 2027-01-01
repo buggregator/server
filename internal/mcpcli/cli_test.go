@@ -92,6 +92,15 @@ func playClaude(args []string) int {
 	if os.WriteFile(path, raw, 0o600) != nil {
 		return 1
 	}
+	switch what := args[0] + " " + name; what {
+	case os.Getenv("FAKE_FAIL_AFTER"):
+		return fail("keychain is locked")
+	case os.Getenv("FAKE_TORN_AFTER"): // somebody writes the file just now
+		_ = os.Rename(path, path+".ok")
+		_ = os.WriteFile(path, []byte(`{"x`), 0o600)
+	case os.Getenv("FAKE_HAND_AFTER"): // the person saves a change
+		_ = os.Rename(path+".hand", path)
+	}
 	return 0
 }
 

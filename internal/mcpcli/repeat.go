@@ -240,7 +240,7 @@ func (c *cli) againProgram(ctx context.Context, d *details, args json.RawMessage
 	c.say("Starts the server: %s", strings.Join(mcptap.Shown(cmd.Args, environ), " "))
 	// Whoever wrote .mcp.json chose this program, and only Claude Code knows
 	// whether the person trusted it.
-	if from == fromProject && !c.agrees(ctx, "It stands in .mcp.json of this folder. Start it?") {
+	if from == fromProject && !c.ask(ctx, "It stands in .mcp.json of this folder. Start it?") {
 		return c.notCalled()
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "buggregator-repeat", Title: "Buggregator, repeat in a terminal", Version: c.version}, nil)

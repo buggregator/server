@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -28,6 +29,31 @@ func newAPI(base, token string) (*api, error) {
 	}
 	// No proxy: HTTP_PROXY of the environment may be Buggregator itself.
 	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Timeout: time.Minute, Transport: &http.Transport{}}}, nil
+}
+
+// at is the path of an address at this Buggregator, "" when it leads elsewhere.
+// localhost and 127.0.0.1 are one.
+func (a *api) at(address string) string {
+	place := func(u *url.URL) string {
+		host, port := strings.ToLower(u.Hostname()), u.Port()
+		if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+			host = "localhost"
+		}
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[strings.ToLower(u.Scheme)]
+		}
+		return net.JoinHostPort(host, port)
+	}
+	u, err := url.Parse(address)
+	base, baseErr := url.Parse(a.base)
+	if err != nil || baseErr != nil || place(u) != place(base) {
+		return ""
+	}
+	path, ok := strings.CutPrefix(u.Path, base.Path)
+	if !ok {
+		return ""
+	}
+	return strings.TrimRight(path, "/")
 }
 
 // apiError is an answer of Buggregator that is no success.

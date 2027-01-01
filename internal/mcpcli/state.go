@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
-// record is one entry attach wrote. There are no keys in it, but for Before.
+// record is one entry attach wrote. There are no keys in it, but for Before
+// and an address the person chose to have stored.
 type record struct {
 	Config string `json:"config"` // the .claude.json it stands in
 	Dir    string `json:"dir"`    // and the folder there
@@ -31,8 +33,10 @@ type state struct {
 	Entries []*record `json:"entries"`
 }
 
+func statePath(home string) string { return filepath.Join(home, ".buggregator", "mcp-attach.json") }
+
 func (c *cli) readState() (*state, error) {
-	s := &state{path: filepath.Join(c.home, ".buggregator", "mcp-attach.json")}
+	s := &state{path: statePath(c.home)}
 	if _, err := readJSON(s.path, s); err != nil {
 		return nil, err
 	}
@@ -88,22 +92,23 @@ func (r *record) in(goos string, of *settings) bool {
 	return sameDir(goos, r.Dir, of.dir) && sameDir(goos, r.Config, of.path)
 }
 
-// old is the entry as it was, made from the one we wrote.
-func (r *record) old(now entry) (entry, error) {
+// old is the entry as it was, made from the one we wrote. ours is false when now
+// does not go through Buggregator as we wrote it.
+func (r *record) old(now entry) (e entry, ours bool) {
 	if r.URL != "" {
-		return now.with(map[string]any{"url": r.URL}), nil
+		return now.with(map[string]any{"url": r.URL}), strings.HasSuffix(now.text("url"), "/mcp/"+r.Server)
 	}
 	command, err := now.command()
 	if err != nil {
-		return nil, err
+		return nil, false
 	}
 	i := slices.Index(command, "--")
-	if i < 0 || i+1 >= len(command) {
-		return nil, fmt.Errorf("the old command is not in it")
+	if i < 2 || i+1 >= len(command) || command[1] != "mcp-tap" {
+		return nil, false
 	}
 	out := now.with(map[string]any{"command": command[i+1], "args": command[i+2:]})
 	if r.NoArgs {
 		delete(out, "args")
 	}
-	return out, nil
+	return out, true
 }

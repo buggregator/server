@@ -2,6 +2,8 @@ package mcpdebug
 
 import (
 	"bytes"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -49,4 +51,19 @@ func TestCLI_Repeat(t *testing.T) {
 		}
 		made(2)
 	})
+}
+
+// attach knows by these words that a server is Buggregator under another name.
+func TestCLI_LoopIsTold(t *testing.T) {
+	f := newToolServer(false, fineAnswer)
+	s := added(t, f.ServeHTTP)
+	list := s.api("GET", "servers", 200)["data"].([]any)
+	id := list[0].(map[string]any)["id"].(string)
+	req := s.request(t.Context(), "PUT", "/api/mcp/servers/shop", `{"url":"`+s.url+`/mcp/shop"}`)
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 200 {
+		t.Fatal(resp, err)
+	}
+	if got := fmt.Sprint(s.send("refresh", `{"server":"`+id+`"}`, 502)); !strings.Contains(got, "leads back to Buggregator") {
+		t.Error(got)
+	}
 }

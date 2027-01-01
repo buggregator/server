@@ -32,7 +32,8 @@ const attachUsage = `Usage: buggregator mcp attach claude [options]
 Puts Buggregator between Claude Code and its MCP servers, for this folder only.
 Shows what it will change and asks first. .mcp.json is not touched.
 
-  -only     names of servers, with commas between them (default: all)
+  -only     names of servers, with commas between them (default: all but those
+            with what looks like a key in their address, which Buggregator stores)
   -yes      do not ask
   -to       address of Buggregator (BUGGREGATOR_URL, default http://127.0.0.1:8000)
   -project  project key in Buggregator (default: default)
@@ -54,7 +55,8 @@ server that is a program is started here, with the command from the settings of
 Claude Code.
 
   -args     other arguments, a JSON object
-  -yes      do not ask before a tool that may change something
+  -yes      do not ask before a tool that may change something; whether to start
+            a program of .mcp.json is asked all the same
   -to       address of Buggregator (BUGGREGATOR_URL, default http://127.0.0.1:8000)
   -project  project key in Buggregator (default: default)
 `
@@ -203,9 +205,11 @@ func (c *cli) say(format string, args ...any) { fmt.Fprintf(c.stdout, format+"\n
 
 // agrees asks the person. No answer is no.
 func (c *cli) agrees(ctx context.Context, question string) bool {
-	if c.yes {
-		return true
-	}
+	return c.yes || c.ask(ctx, question)
+}
+
+// ask is agrees for what -yes does not answer.
+func (c *cli) ask(ctx context.Context, question string) bool {
 	fmt.Fprintf(c.stdout, "%s [y/N] ", question)
 	said := make(chan string, 1)
 	go func() {

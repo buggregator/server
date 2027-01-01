@@ -199,7 +199,7 @@ func (c *cli) settings() (*settings, error) {
 }
 
 func leftAsIs(path string, err error) error {
-	return fmt.Errorf("%s cannot be read, so nothing is changed: %w", path, err)
+	return fmt.Errorf("%s cannot be read and is left as it is: %w", path, err)
 }
 
 // readJSON reads a file when it is there. An empty one is as none.

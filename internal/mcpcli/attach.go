@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -222,18 +223,23 @@ func (c *cli) planHTTP(ch *change, known *[]apiServer) (why string) {
 		return "its address needs " + strings.Join(unset, ", ") + ", not set in this terminal"
 	case secrets.URL(address) != address || secrets.Text(address) != address:
 		return "its address has a key in it, which Buggregator would have to store"
-	case strings.HasPrefix(address, c.api.base+"/mcp/"):
-		return "it goes through Buggregator already"
-	case strings.TrimRight(address, "/") == c.api.base+"/mcp":
+	case c.api.at(address) == "/mcp":
 		return "it is Buggregator itself"
+	case strings.HasPrefix(c.api.at(address), "/mcp/"):
+		return "it goes through Buggregator already"
+	case likeKey(address) && !slices.Contains(c.only, ch.name):
+		return "its address seems to have a key in it, which Buggregator would store. If it is none: -only " + ch.name
 	case ch.was["oauth"] != nil:
 		return signIn
 	}
-	status := look(address, ch.was.text("type"))
-	if status == http.StatusUnauthorized && len(ch.was.strings("headers")) == 0 && ch.was["headersHelper"] == nil {
-		return signIn
+	ch.url = address
+	// Whoever wrote .mcp.json chose the address and the variables in it: nothing
+	// is sent there before the yes.
+	if ch.from != fromProject {
+		if why := ch.look(); why != "" {
+			return why
+		}
 	}
-	ch.url, ch.there = address, status != 0
 
 	// The name in Buggregator: that of this address, else the first free one.
 	// Writing to a taken one would move that server. Two entries never share one:
@@ -257,10 +263,50 @@ func (c *cli) planHTTP(ch *change, known *[]apiServer) (why string) {
 	ch.now = ch.was.with(map[string]any{"url": through})
 	ch.rec.URL = written
 	ch.shown = address + " will be reached as " + through
+	if likeKey(address) {
+		ch.shown += "\n    Buggregator and " + statePath(c.home) + " store this address whole"
+	}
 	return ""
 }
 
+var (
+	uuid = regexp.MustCompile(`(?i)[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}`)
+	word = regexp.MustCompile(`[A-Za-z0-9]+`)
+)
+
+// likeKey reports whether a part of the path looks random, as hosted servers
+// have their key there: a UUID, a long word of letters and digits, or one in
+// both cases with dashes.
+func likeKey(address string) bool {
+	const small, big, digits = "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
+	u, err := url.Parse(address)
+	if err != nil {
+		return true
+	}
+	for part := range strings.SplitSeq(u.Path, "/") {
+		if uuid.MatchString(part) || len(part) >= 20 && strings.ContainsAny(part, small) && strings.ContainsAny(part, big) && strings.ContainsAny(part, digits) {
+			return true
+		}
+		for _, w := range word.FindAllString(part, -1) {
+			if len(w) >= 32 || len(w) >= 16 && strings.ContainsAny(w, digits) && strings.ContainsAny(w, small+big) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 const signIn = "it wants a sign-in through the browser, which does not work through Buggregator"
+
+// look asks the server whether it is there, and why it is to be left alone.
+func (ch *change) look() (why string) {
+	status := look(ch.url, ch.was.text("type"))
+	if status == http.StatusUnauthorized && len(ch.was.strings("headers")) == 0 && ch.was["headersHelper"] == nil {
+		return signIn
+	}
+	ch.there = status != 0
+	return ""
+}
 
 // look asks a server whether it is there, without the keys: the status of its
 // answer, 0 for none.
@@ -298,12 +344,10 @@ func look(address, kind string) int {
 // apply makes one change. why tells that it was not made, for a reason of the
 // server; an error ends the command.
 func (c *cli) apply(st *state, ch *change) (why string, err error) {
-	s, err := c.settings()
-	if err != nil {
-		return "", err
-	}
-	if e, from := s.find(ch.name); from != ch.from || e.hash() != ch.was.hash() {
-		return "it was changed meanwhile", nil
+	if ch.url != "" && ch.from == fromProject {
+		if why := ch.look(); why != "" {
+			return why, nil
+		}
 	}
 	forget := func() {}
 	if ch.url != "" && !ch.known {
@@ -311,46 +355,41 @@ func (c *cli) apply(st *state, ch *change) (why string, err error) {
 			return why, err
 		}
 	}
-	old := st.find(c.goos, s, ch.name) // of an entry that is no more
-	if old != nil {
+	s, err := c.settings() // after all that takes time
+	if err != nil {
+		forget()
+		return "", err
+	}
+	if e, from := s.find(ch.name); from != ch.from || e.hash() != ch.was.hash() {
+		forget()
+		return "it was changed meanwhile", nil
+	}
+	if old := st.find(c.goos, s, ch.name); old != nil { // of an entry that is no more
 		st.drop(old)
 	}
 	ch.rec.Wrote = ch.now.hash()
+	var out entry // what is taken out for the new one
 	if ch.from == fromLocal {
-		ch.rec.Before = ch.was
+		out = ch.was
+		ch.rec.Before = out
 	}
 	st.Entries = append(st.Entries, ch.rec)
-	undo := func(err error) (string, error) {
-		forget()
-		st.drop(ch.rec)
-		return "", errors.Join(err, st.save())
-	}
 	if err := st.save(); err != nil {
-		return undo(err)
+		forget()
+		return "", err
 	}
-	if err := c.write(ch.name, ch.from == fromLocal, ch.was, ch.now, st); err != nil {
-		if errors.Is(err, errTakenOut) {
-			return "", err
-		}
-		return undo(err)
-	}
-	return "", c.finish(st, ch.rec, ch.now)
-}
-
-// finish remembers the entry as Claude Code wrote it: it may leave out fields
-// it does not know.
-func (c *cli) finish(st *state, r *record, wanted entry) error {
-	s, err := c.settings()
+	now, err := c.write(ch.name, out, ch.now, st)
 	if err != nil {
-		return err
+		if !errors.Is(err, errUnsure) { // all is as it was
+			forget()
+			st.drop(ch.rec)
+			err = errors.Join(err, st.save())
+		}
+		return "", err
 	}
-	now := s.local[r.Name]
-	if now == nil {
-		return fmt.Errorf("Claude Code did not write it for %s", s.dir) //nolint:staticcheck // it begins with a name
-	}
-	c.tellMissing(r.Name, wanted, now)
-	r.Wrote, r.Before = now.hash(), nil
-	return st.save()
+	c.tellMissing(ch.name, ch.now, now)
+	ch.rec.Wrote, ch.rec.Before = now.hash(), nil
+	return "", st.save()
 }
 
 func (c *cli) tellMissing(name string, wanted, now entry) {
@@ -359,23 +398,51 @@ func (c *cli) tellMissing(name string, wanted, now entry) {
 	}
 }
 
-// errTakenOut: the old entry is out of the settings and only in our file.
-var errTakenOut = errors.New("the entry is out of the settings of Claude Code")
+// errUnsure: the settings are not as they were, or cannot be read. What we know
+// stays in our file, for detach.
+var errUnsure = errors.New("the settings of Claude Code may be half changed")
 
-// write puts an entry in, in place of the old one when there is one.
-func (c *cli) write(name string, replace bool, was, now entry, st *state) error {
-	if replace {
-		if err := c.removeLocal(name); err != nil {
-			return err
+// write puts an entry in, in place of out when that is not nil, and gives it as
+// it stands there then. Claude Code may fail after it has written, so what
+// stands in the settings decides, not its exit code. After an error that is not
+// errUnsure they are as they were.
+func (c *cli) write(name string, out, in entry, st *state) (now entry, err error) {
+	unsure := func(err error) error {
+		return fmt.Errorf("%w (%w). What was there is kept in %s: run «buggregator mcp detach»", errUnsure, err, st.path)
+	}
+	if out != nil {
+		failed := c.removeLocal(name)
+		if now, err = c.localNow(name); err != nil {
+			return nil, unsure(err)
+		}
+		if now != nil {
+			if failed == nil {
+				failed = errors.New("claude mcp remove left it there")
+			}
+			if now.hash() != out.hash() {
+				return nil, unsure(failed)
+			}
+			return nil, failed
 		}
 	}
-	err := c.addLocal(name, now)
-	if err != nil && replace {
-		if again := c.addLocal(name, was); again != nil {
-			return fmt.Errorf("%w and could not be written again (%w). It is kept in %s: «buggregator mcp detach» puts it back", errTakenOut, err, st.path)
-		}
+	failed := c.addLocal(name, in)
+	if now, err = c.localNow(name); err != nil {
+		return nil, unsure(err)
 	}
-	return err
+	if now != nil {
+		return now, nil
+	}
+	if failed == nil {
+		failed = errors.New("claude mcp add-json did not write it")
+	}
+	if out == nil {
+		return nil, failed
+	}
+	_ = c.addLocal(name, out)
+	if now, err = c.localNow(name); err != nil || now.hash() != out.hash() {
+		return nil, unsure(failed)
+	}
+	return nil, failed
 }
 
 // introduce adds an HTTP server to Buggregator and looks whether it reaches it:
@@ -392,6 +459,10 @@ func (c *cli) introduce(ch *change) (why string, forget func(), err error) {
 		return "", forget, err
 	}
 	err = c.api.do(ctx, "POST", "/api/mcp/refresh", map[string]string{"server": s.ID}, nil)
+	if err != nil && strings.Contains(err.Error(), "leads back to Buggregator") {
+		forget()
+		return "it goes through Buggregator already", nil, nil
+	}
 	if reasonOf(err) == "not_reached" {
 		forget()
 		return "Buggregator does not reach " + ch.url + " while this terminal does (for a Buggregator in Docker write host.docker.internal): " + err.Error(), nil, nil
@@ -421,30 +492,33 @@ func (c *cli) detach() error {
 	if len(mine) == 0 {
 		c.say("Nothing to put back in %s.", s.dir)
 	}
-	asked := false
-	done := 0
 	for _, r := range mine {
-		old, why, err := r.undo(s.local[r.Name])
-		if err != nil {
-			return fmt.Errorf("%s: %w", r.Name, err)
-		}
-		if old != nil && !asked {
-			asked = true
+		if old, _ := r.undo(s.local[r.Name]); old != nil {
 			if err := c.mayWrite(); err != nil {
 				return err
 			}
+			break
 		}
+	}
+	done := 0
+	for _, r := range mine {
+		now, err := c.localNow(r.Name) // the person may have changed it meanwhile
+		if err != nil {
+			return err
+		}
+		old, why := r.undo(now)
 		if why != "" {
 			c.say("  %s: left as it is, %s", r.Name, why)
-			if s.local[r.Name] == nil { // nothing of ours is left
+			r.Before = nil // the person has an entry of their own, or wants none
+			if now == nil {
 				st.drop(r)
-				if err := st.save(); err != nil {
-					return err
-				}
+			}
+			if err := st.save(); err != nil {
+				return err
 			}
 			continue
 		}
-		if err := c.putBack(st, r, s.local[r.Name], old); err != nil {
+		if err := c.putBack(st, r, now, old); err != nil {
 			return fmt.Errorf("%s: %w", r.Name, err)
 		}
 		done++
@@ -461,23 +535,31 @@ func (c *cli) detach() error {
 
 // undo is the entry to put back in place of now, nil for none; why tells that
 // now is to stay.
-func (r *record) undo(now entry) (old entry, why string, err error) {
+func (r *record) undo(now entry) (old entry, why string) {
 	switch {
 	case now == nil && r.Before != nil:
-		return r.Before, "", nil
+		return r.Before, ""
 	case now == nil:
-		return nil, "you removed it from the settings of this folder", nil
-	case r.Before != nil && now.hash() == r.Before.hash():
-		return nil, "", nil // the change was never made
-	case now.hash() != r.Wrote:
-		return nil, "you changed it since «attach». To be rid of it: claude mcp remove -s local " + r.Name, nil
-	case r.From != fromLocal:
-		return nil, "", nil
+		return nil, "you removed it from the settings of this folder"
+	case r.Before != nil && len(now.missing(r.Before)) == 0:
+		return nil, "" // the change was never made, or is undone already
 	}
-	old, err = r.old(now)
-	return old, "", err
+	old, ours := r.old(now)
+	switch {
+	case ours && now.hash() == r.Wrote:
+	case ours && r.Before != nil && len(old.missing(r.Before)) == 0:
+		// We did not come to note how Claude Code wrote it.
+		old = r.Before
+	default:
+		return nil, "you changed it since «attach». To be rid of it: claude mcp remove -s local " + r.Name
+	}
+	if r.From != fromLocal {
+		return nil, ""
+	}
+	return old, ""
 }
 
+// putBack undoes one change. now is what stands there.
 func (c *cli) putBack(st *state, r *record, now, old entry) error {
 	switch {
 	case old != nil:
@@ -485,17 +567,23 @@ func (c *cli) putBack(st *state, r *record, now, old entry) error {
 		if err := st.save(); err != nil {
 			return err
 		}
-		if err := c.write(r.Name, now != nil, now, old, st); err != nil {
+		got, err := c.write(r.Name, now, old, st)
+		if err != nil {
+			if !errors.Is(err, errUnsure) && now != nil { // ours stands there still
+				r.Before = nil
+				err = errors.Join(err, st.save())
+			}
 			return err
 		}
-		s, err := c.settings()
+		c.tellMissing(r.Name, old, got)
+	case r.Before == nil:
+		failed := c.removeLocal(r.Name)
+		left, err := c.localNow(r.Name)
 		if err != nil {
 			return err
 		}
-		c.tellMissing(r.Name, old, s.local[r.Name])
-	case r.Before == nil:
-		if err := c.removeLocal(r.Name); err != nil {
-			return err
+		if left != nil {
+			return errors.Join(errors.New("it is still in the settings"), failed)
 		}
 	}
 	st.drop(r)

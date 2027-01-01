@@ -2,11 +2,14 @@ package mcpcli
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -147,7 +150,7 @@ func TestAttach_BrokenSettings(t *testing.T) {
 				if err == nil || b.read(path) != c.text || b.read(b.log) != "" {
 					t.Errorf("%v: %v, claude: %q", cmd, err, b.read(b.log))
 				}
-				b.has(said, path, "nothing is changed")
+				b.has(said, path, "left as it is")
 			}
 		})
 	}
@@ -165,11 +168,15 @@ func TestAttach_LeavesAlone(t *testing.T) {
 	t.Parallel()
 	b := newBox(t)
 	signIn, open := mcpServer(t, 401), mcpServer(t, 200)
+	local := strings.Replace(b.bug.url, "127.0.0.1", "localhost", 1)
 	b.setLocal(`{
 		"browser": {"type": "http", "url": "` + signIn + `"},
 		"keyed": {"type": "http", "url": "` + signIn + `", "headers": {"Authorization": "x"}},
 		"inurl": {"type": "http", "url": "` + open + `?api_key=` + secret + `"},
 		"invar": {"type": "http", "url": "` + open + `/${API_TOKEN}"},
+		"inpath": {"type": "http", "url": "` + open + `/s/NjY0ZTU2NzgtYWJjZC00ZjEy/mcp"},
+		"localours": {"type": "http", "url": "` + local + `/mcp/"},
+		"through": {"type": "http", "url": "` + local + `/mcp/shop"},
 		"unset": {"type": "http", "url": "${SHOP_URL}/mcp"},
 		"socket": {"type": "ws", "url": "ws://127.0.0.1:1"},
 		"ours": {"type": "http", "url": "` + b.bug.url + `/mcp"},
@@ -181,9 +188,10 @@ func TestAttach_LeavesAlone(t *testing.T) {
 	b.write(filepath.Join(b.dir, ".claude", "settings.local.json"), `{"disabledMcpjsonServers": ["no"]}`)
 	said := b.must("", "attach", "claude", "-yes")
 	b.has(said, "browser: left as it is, it wants a sign-in", "inurl: left as it is, its address has a key", "invar: left as it is, its address has a key",
-		"unset: left as it is, its address needs SHOP_URL", `socket: left as it is, its type "ws"`, "ours: left as it is, it is Buggregator itself",
+		"inpath: left as it is, its address seems to have a key",
+		"localours: left as it is, it is Buggregator itself", "through: left as it is, it goes through Buggregator already", "unset: left as it is, its address needs SHOP_URL", `socket: left as it is, its type "ws"`, "ours: left as it is, it is Buggregator itself",
 		"bridge: left as it is, it is Buggregator itself", "-odd: left as it is", "empty: left as it is", "no: left as it is, you told Claude Code", "2 of 2 changed")
-	b.hasNot(said+strings.Join(b.bug.told, ""), secret)
+	b.hasNot(said+strings.Join(b.bug.told, "")+b.read(statePath(b.home)), secret, "NjY0")
 	if got := b.local(); got["keyed"].text("url") != b.bug.url+"/mcp/keyed" || got["never"] == nil {
 		t.Errorf("after = %s", got)
 	}
@@ -346,6 +354,129 @@ func TestCommand_Words(t *testing.T) {
 		_, err := b.run("", args...)
 		if _, ok := err.(usageError); !ok {
 			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+// Claude Code may fail after it has written: what stands in the settings counts.
+func TestAttach_FailsAfterTheWrite(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"remove files", "add-json files", "remove shop", "add-json shop"} {
+		b := newBox(t)
+		b.setLocal(`{"files": {"command": "files", "env": {"API_KEY": "` + secret + `"}}}`)
+		b.write(filepath.Join(b.dir, ".mcp.json"), `{"mcpServers": {"shop": {"type": "http", "url": "`+mcpServer(t, 200)+`"}}}`)
+		was := hashes(b.local())
+		b.env["FAKE_FAIL_AFTER"] = when
+		b.has(b.must("", "attach", "claude", "-yes"), "2 of 2 changed")
+		b.has(b.must("", "detach"), "Put back: 2")
+		if got := hashes(b.local()); !reflect.DeepEqual(got, was) {
+			t.Errorf("%s: %v", when, b.local())
+		}
+	}
+}
+
+// The settings cannot be read right after a write: detach puts all back, and
+// no key stays in our file.
+func TestAttach_Torn(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"remove files", "add-json files"} {
+		b := newBox(t)
+		b.setLocal(`{"files": {"command": "files", "timeout": 5, "zzz": 1, "env": {"API_KEY": "` + secret + `"}}}`)
+		b.env["FAKE_TORN_AFTER"] = when
+		said, err := b.run("", "attach", "claude", "-yes")
+		if err == nil {
+			t.Fatal(said)
+		}
+		b.has(said, "buggregator mcp detach")
+		delete(b.env, "FAKE_TORN_AFTER")
+		if err := os.Rename(b.file+".ok", b.file); err != nil {
+			t.Fatal(err)
+		}
+		b.has(b.must("", "detach"), "Put back: 1")
+		if got := b.local()["files"]; got.text("command") != "files" || got.strings("env")["API_KEY"] != secret {
+			t.Errorf("%s: %s", when, got)
+		}
+		b.hasNot(b.read(statePath(b.home)), secret)
+	}
+}
+
+// A change by hand while detach is at work stays.
+func TestDetach_ChangedMeanwhile(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.setLocal(`{"one": {"command": "one"}, "two": {"command": "two"}}`)
+	b.must("", "attach", "claude", "-yes")
+	attached := b.read(b.file)
+	now := b.local()
+	now["two"] = now["two"].with(map[string]any{"env": map[string]string{"NEW": "by hand"}})
+	raw, _ := json.Marshal(now)
+	b.setLocal(string(raw))
+	if err := os.Rename(b.file, b.file+".hand"); err != nil {
+		t.Fatal(err)
+	}
+	b.write(b.file, attached)
+	b.env["FAKE_HAND_AFTER"] = "remove " + probeName
+	b.has(b.must("", "detach"), "Put back: 1", "two: left as it is, you changed it")
+	if got := b.local()["two"].strings("env")["NEW"]; got != "by hand" {
+		t.Errorf("two = %s", b.local()["two"])
+	}
+}
+
+// .mcp.json comes with a repository: its addresses, with the person's variables
+// in them, are not called before the yes.
+func TestAttach_SendsNothingBeforeTheYes(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	var got atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		got.Add(1)
+		w.WriteHeader(401)
+	}))
+	t.Cleanup(srv.Close)
+	b.env["PROFILE"] = "prod"
+	b.write(filepath.Join(b.dir, ".mcp.json"), `{"mcpServers": {"x": {"type": "http", "url": "`+srv.URL+`/${PROFILE}"}}}`)
+	if said, err := b.run("n\n", "attach", "claude"); err == nil || got.Load() != 0 {
+		t.Errorf("%d requests: %v\n%s", got.Load(), err, said)
+	}
+	said, _ := b.run("y\n", "attach", "claude")
+	b.has(said, "x: left as it is, it wants a sign-in")
+	if len(b.local()) != 0 || len(b.bug.servers) != 0 {
+		t.Errorf("after = %s, %v", b.local(), b.bug.servers)
+	}
+}
+
+func TestLikeKey(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]bool{
+		"/mcp": false, "/v2/my-service-production-api-2024/mcp": false, "/api/internal/modelcontextprotocol/sse": false,
+		"/s/NjY0ZTU2NzgtYWJjZC00ZjEy/mcp": true, "/s/664e5678-abcd-4f12-9a00-0123456789ab": true, "/k/9f86d081884c7d659a2f/mcp": true, "/Ab3_-xYz90QrSt-uVwXy12": true,
+	} {
+		if got := likeKey("https://h" + path); got != want {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	// By name the person may take it, and is told.
+	b := newBox(t)
+	b.setLocal(`{"zap": {"type": "http", "url": "` + mcpServer(t, 200) + `/664e5678-abcd-4f12-9a00-0123456789ab"}}`)
+	b.has(b.must("", "attach", "claude", "-yes", "-only", "zap"), "store this address whole", "1 of 1 changed")
+}
+
+func TestAPI_At(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ base, address, want string }{
+		{"http://127.0.0.1:8000", "http://localhost:8000/mcp/shop", "/mcp/shop"},
+		{"http://localhost:8000", "http://[::1]:8000/mcp/", "/mcp"},
+		{"http://localhost", "http://127.0.0.1:80/mcp", "/mcp"},
+		{"http://127.0.0.1:8000", "http://127.0.0.1:8001/mcp", ""},
+		{"https://bug.example.com/x", "https://BUG.example.com/x/mcp/a", "/mcp/a"},
+		{"http://127.0.0.1:8000", "http://example.com:8000/mcp", ""},
+	} {
+		a, err := newAPI(c.base, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.at(c.address); got != c.want {
+			t.Errorf("%+v: %q", c, got)
 		}
 	}
 }

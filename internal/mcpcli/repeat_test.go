@@ -1,6 +1,9 @@
 package mcpcli
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -42,6 +45,24 @@ func TestRepeat_Program(t *testing.T) {
 	if calls() != was+"called write a.txt\n" {
 		t.Errorf("calls: %q", calls())
 	}
+
+	// A program of .mcp.json was chosen by others: -yes does not answer for it.
+	settings := b.read(b.file)
+	raw, _ := json.Marshal(map[string]any{"mcpServers": b.local()})
+	b.setLocal(`{}`)
+	b.write(filepath.Join(b.dir, ".mcp.json"), string(raw))
+	was = calls()
+	said, err = b.run("", "repeat", "c1", "-yes")
+	if err == nil || calls() != was {
+		t.Errorf("%v, %q", err, calls())
+	}
+	b.has(said, "stands in .mcp.json", "was not called")
+	b.must("y\n", "repeat", "c1", "-yes")
+	if calls() != was+"called write a.txt\n" {
+		t.Errorf("calls: %q", calls())
+	}
+	_ = os.Remove(filepath.Join(b.dir, ".mcp.json"))
+	b.write(b.file, settings)
 
 	kept("read", "hidden")
 	was = calls()

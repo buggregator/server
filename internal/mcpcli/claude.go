@@ -71,5 +71,25 @@ func (c *cli) mayWrite() error {
 	if err != nil && !strings.Contains(err.Error(), "already exists") {
 		return err
 	}
-	return c.removeLocal(probeName)
+	there, err := c.localNow(probeName)
+	if gone := c.removeLocal(probeName); err == nil {
+		err = gone
+	}
+	if err == nil && there == nil {
+		err = errors.New("this version of Claude Code keeps the settings of a folder in another place, so nothing is changed")
+	}
+	return err
+}
+
+// localNow reads an entry of this folder anew. A running Claude Code may be
+// writing the file just now, so it is tried a few times.
+func (c *cli) localNow(name string) (e entry, err error) {
+	for range 5 {
+		var s *settings
+		if s, err = c.settings(); err == nil {
+			return s.local[name], nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, err
 }
