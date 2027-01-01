@@ -63,7 +63,10 @@ tags:
 - name: Traces
   description: Traces from Sentry and OpenTelemetry under a neutral address
 - name: MCP debugger
-  description: Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug)
+  description: >-
+    Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug). Calls are no events. A
+    failure has one, of the type `mcp`, updated in place by its `replace_key`: `mcp:run:<run id>` for a run with a failed
+    call, `mcp:start:<server id>` for a program that ended before its first answer.
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs

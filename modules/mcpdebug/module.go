@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/batch"
+	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/retention"
@@ -44,7 +45,7 @@ type ServerConfig struct {
 }
 
 // Module keeps the talks of agents with MCP servers. A call is no event of the
-// feed.
+// feed, a failure has a card there: see feed.go.
 type Module struct {
 	module.BaseModule
 	cfg         Config
@@ -58,11 +59,15 @@ type Module struct {
 	live        *live
 	taps        taps
 	broadcaster module.Broadcaster
+	events      module.EventStorer // of the feed, nil: no cards
+	feed        event.Store
 	stopped     context.Context // done: open exchanges end
 }
 
 var (
 	_ module.Broadcasting             = (*Module)(nil)
+	_ module.EventServiceAware        = (*Module)(nil)
+	_ module.EventTyper               = (*Module)(nil)
 	_ module.AgePruner                = (*Module)(nil)
 	_ module.ContextUser              = (*Module)(nil)
 	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
@@ -75,7 +80,7 @@ var serverName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 func New(cfg Config) *Module {
 	m := &Module{cfg: cfg, servers: map[string]*server{}, client: newClient(cfg.Forward), instance: newID(), stopped: context.Background()}
 	m.taps = taps{starts: map[string]*tap{}, servers: map[string]*server{}}
-	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
+	m.rec = &recorder{now: time.Now, cardDelay: cardDelay, sessions: map[string]session{}, open: map[*call]bool{}}
 	m.live = &live{to: func() module.Broadcaster { return m.broadcaster }}
 	for _, c := range cfg.Servers {
 		s, err := newServer(c, cfg.Names)
@@ -145,6 +150,9 @@ func (m *Module) Close() {
 		m.rec.queue.Close()
 	}
 }
+
+// RegisterRoutes has no routes to add: it keeps the store of the feed.
+func (m *Module) RegisterRoutes(_ *http.ServeMux, store event.Store) { m.feed = store }
 
 func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 	// Not «/mcp/»: the router would send /mcp there when our own MCP is off.

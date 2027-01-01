@@ -80,6 +80,7 @@ func (m *Module) storeRows(items []write) {
 		m.live.server(s)
 	}
 	m.live.calls(notices)
+	m.cards(items)
 }
 
 // insert writes the last state of each row and all parts.

@@ -95,6 +95,12 @@ type AgePruner interface {
 	OldestShare(ctx context.Context, share float64) (time.Time, error)
 }
 
+// EventTyper is an optional Module add-on for a module whose events have another
+// type than the module: its PreviewMapper is for that one.
+type EventTyper interface {
+	EventType() string
+}
+
 // BaseModule provides no-op defaults for optional Module methods.
 type BaseModule struct{}
 

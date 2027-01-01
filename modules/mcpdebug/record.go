@@ -142,6 +142,7 @@ type write struct {
 	news   bool // and about the server
 	clear  *string
 	drop   *serverRow // delete it with its calls
+	card   *card      // of the feed
 }
 
 // roundTrace is the trace context a later round of a call came with.
@@ -150,8 +151,9 @@ type roundTrace struct{ call, id, span, by string }
 // recorder turns the messages seen on the way into calls. What it stores has
 // its secrets hidden before. Both ways in, HTTP and the tap, use it.
 type recorder struct {
-	queue *batch.Queue[write]
-	now   func() time.Time
+	queue     *batch.Queue[write]
+	now       func() time.Time
+	cardDelay time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]session
@@ -210,8 +212,9 @@ type call struct {
 	logs       int
 	shown      time.Time // progress was
 	ended      time.Time
-	left       bool // the agent closed the exchange
-	paged      bool // asks for the next page of a list
+	left       bool  // the agent closed the exchange
+	paged      bool  // asks for the next page of a list
+	card       *card // to ask for with the next save
 }
 
 func (c *call) done() bool { return !c.ended.IsZero() }
@@ -559,8 +562,9 @@ func (c *call) save(parts []part, notify bool) {
 	w.call, w.notify = &row, notify
 	if c.run != nil {
 		run := c.run.runRow
-		w.run = &run
+		w.run, w.card = &run, c.card
 	}
+	c.card = nil
 	// The rows must arrive. The contents are dropped when the writer cannot
 	// keep up.
 	c.rec.queue.Put(w, 0, true)
@@ -874,10 +878,12 @@ func (c *call) end(state string) {
 	if isFailed(was) {
 		c.run.Failed--
 		of.failed--
+		c.card = &card{run: c.RunID, back: true}
 	}
 	if isFailed(state) {
 		c.run.Failed++
 		of.failed++
+		c.card = &card{run: c.RunID}
 	}
 	c.run.lastEnd, c.run.Last = now, now
 }
@@ -1069,8 +1075,25 @@ func (l *link) end(by ending, why string) {
 			if len(r.broken) > maxRemembered {
 				r.broken = slices.Delete(r.broken, 0, 1)
 			}
+			if !l.stdio && c.card != nil {
+				c.card = nil
+				time.AfterFunc(r.cardDelay, c.cardIfLost)
+			}
+		}
+		if by == byStop {
+			c.card = nil
 		}
 		c.save(parts, true)
+	}
+}
+
+// cardIfLost asks for the card of a call that got no answer meanwhile.
+func (c *call) cardIfLost() {
+	r := c.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.State == stateLost && !c.srv.gone {
+		r.queue.Put(write{card: &card{run: c.RunID}}, 0, true)
 	}
 }
 
