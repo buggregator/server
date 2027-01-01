@@ -288,6 +288,9 @@ func run() bool {
 	if enabled.IsEnabled("mcp-debug") {
 		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug, cfg.Auth.Enabled))
 		defer mcpDebugMod.Close()
+		if genaiMod != nil {
+			mcpDebugMod.WatchModels(genaiMod)
+		}
 		registry.Register(mcpDebugMod)
 	}
 	// MQTT: apps reach their broker through us.

@@ -63,6 +63,7 @@ type Module struct {
 	own         ownCalls
 	ends        ends
 	broadcaster module.Broadcaster
+	models      bool            // module genai is on, see WatchModels
 	stopped     context.Context // done: open exchanges end
 }
 

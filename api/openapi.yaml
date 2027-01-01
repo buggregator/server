@@ -1444,7 +1444,7 @@ paths:
       summary: List chats, the last active first.
       description: >-
         A chat is the calls that continue each other. Calls belong together when they carry the same conversation id,
-        when one names the answer of the other (`previous_response_id`), or when the messages of one begin with the
+        when one names the answer of the other (`previous_response_id`, `thread.previous_message_id`), or when the messages of one begin with the
         messages and the answer of the other. The filters take a chat when one of its calls matches; its numbers cover
         all its calls.
       security:
@@ -2751,7 +2751,8 @@ paths:
       operationId: getMCPRunTimeline
       summary: Get a run on one scale of time.
       description: >-
-        Its calls in their order, each followed by what happened inside it. At most 500 rows.
+        Its requests to the model and its calls in their order, each call followed by what happened inside
+        it. At most 500 rows.
       security:
       - authToken: []
       parameters:
@@ -11665,16 +11666,23 @@ components:
           type: string
         title:
           type: string
-          description: Names of the called tools.
+          description: >-
+            Names of the called tools. Of a run by `model`, the beginning of the question, at most 300
+            characters with secrets hidden, unless one of its servers is kept without contents.
         by:
           type: string
-          description: "`trace` or `time`: how the calls were found to belong together. `person`: calls of persons, never in one run with those of an agent."
+          description: >-
+            How the calls were found to belong together. `model`: they work on one question to the agent,
+            known from the answers of its model that Buggregator saw. `trace`, `time`: by those. `person`:
+            calls of persons, never in one run with those of an agent. A call may move to a run by `model`
+            when the answer that asked for it is stored later; a run left empty is deleted.
         client:
           $ref: '#/components/schemas/MCPClient'
         project:
           type: string
         started_at:
           type: string
+          description: Of a run by `model`, the first request to the model.
         duration_ms:
           type: integer
         calls_total:
@@ -11693,6 +11701,7 @@ components:
           type:
           - string
           - 'null'
+          description: Of a run by `model`, its chat in `/api/genai/chats/{id}`.
         calls:
           type: array
           description: The newest 50.
@@ -12349,7 +12358,22 @@ components:
           type: string
           enum:
           - none
-          description: "`none`: the requests to the model are not part of it."
+          - proxy
+          - traces
+          description: "How the requests to the model were seen. `traces`: only as `gen_ai` spans. `none`: there are none."
+        model_why_not:
+          type:
+          - string
+          - 'null'
+          enum:
+          - 'off'
+          - no_id
+          - not_seen
+          - null
+          description: >-
+            Why `model` is `none`. `off`: the module `genai` is off. `no_id`: the agent does not send the id
+            its model gave the use of a tool. `not_seen`: it does, but its requests to the model did not pass
+            Buggregator, or are deleted. Null otherwise, and for a run of a person.
         truncated:
           type: boolean
         rows:
@@ -12367,17 +12391,18 @@ components:
               kind:
                 type: string
                 enum:
+                - model
                 - call
                 - inside
                 - error
-                description: "`error`: an exception inside a call."
+                description: "`model`: a request to the model, without its texts. `error`: an exception inside a call."
               title:
                 type: string
               sub:
                 type:
                 - string
                 - 'null'
-                description: The server of a call.
+                description: The server of a call, the provider of a model.
               start_ms:
                 type: integer
                 description: Since the start of the run.
@@ -12392,12 +12417,12 @@ components:
                 type:
                 - string
                 - 'null'
-                description: "`failed` or the state of a call that is not `ok`; the HTTP status of a request."
+                description: "`failed` or the state of a call that is not `ok`; the HTTP status of a request, also of a failed one to the model."
               tie:
                 type:
                 - string
                 - 'null'
-                description: "`trace` or `time`, as in `/api/mcp/calls/{id}/inside`. Null for a call."
+                description: "`trace` or `time`, as in `/api/mcp/calls/{id}/inside`. Null for a call and for a request to the model."
               call_id:
                 type:
                 - string
@@ -12412,6 +12437,50 @@ components:
                     type: string
                   id:
                     type: string
+              genai_call_id:
+                type:
+                - string
+                - 'null'
+                description: Of a request to the model, its id in `/api/genai/calls/{id}`.
+              model:
+                type:
+                - string
+                - 'null'
+              tokens:
+                type:
+                - object
+                - 'null'
+                description: Of a request to the model. `in` includes `cached`.
+                properties:
+                  in:
+                    type:
+                    - integer
+                    - 'null'
+                  cached:
+                    type:
+                    - integer
+                    - 'null'
+                  out:
+                    type:
+                    - integer
+                    - 'null'
+              asked_by:
+                type:
+                - object
+                - 'null'
+                description: The answer of the model that asked for a call. Null when it is not known.
+                properties:
+                  row:
+                    type: string
+                    description: The `id` of its row.
+                  tie:
+                    type: string
+                    enum:
+                    - id
+                    - guess
+                    description: >-
+                      `id`: certain, that answer alone has the id the call came with. `guess`: the id is no unique
+                      one; it is the nearest earlier answer that names the tool, ended at most 10 minutes before.
     GenAICall:
       type: object
       properties:

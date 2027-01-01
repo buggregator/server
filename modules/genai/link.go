@@ -375,7 +375,10 @@ func (l *linker) setParent(k *Call) error {
 	}
 	_, err = l.tx.ExecContext(l.ctx, `UPDATE genai_calls SET parent_id = ?, known_messages = ?, turn = ? WHERE id = ?`,
 		k.ParentID, k.knownMessages, turn, k.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	return saveQuestion(l.ctx, l.tx, k)
 }
 
 // adoptFromTwin gives a call that arrived late what continues it, when that had

@@ -90,6 +90,11 @@ func (m *Module) storeRows(items []write) {
 		m.live.server(s)
 	}
 	m.live.calls(notices)
+	for _, w := range items {
+		if w.moved != nil {
+			m.live.changed(w.moved.project)
+		}
+	}
 }
 
 // insert writes the last state of each row and all parts. seq is the number of
@@ -134,12 +139,12 @@ func (m *Module) insert(ctx context.Context, items []write) (seq int64, err erro
 	}
 	for _, r := range runs {
 		names, _ := json.Marshal(r.Servers)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_runs (id, project, by, title, client, client_title, client_version, trace_id, chat_id, servers, started_at, last_at, calls, failed)
-			VALUES (?`+strings.Repeat(", ?", 13)+`)
-			ON CONFLICT (id) DO UPDATE SET by = excluded.by, title = excluded.title, chat_id = excluded.chat_id, servers = excluded.servers,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_runs (id, project, by, title, client, client_title, client_version, trace_id, chat_id, servers, started_at, last_at, calls, failed, turn_id)
+			VALUES (?`+strings.Repeat(", ?", 14)+`)
+			ON CONFLICT (id) DO UPDATE SET by = excluded.by, title = excluded.title, trace_id = excluded.trace_id, chat_id = excluded.chat_id, servers = excluded.servers,
 				started_at = excluded.started_at, last_at = excluded.last_at, calls = excluded.calls, failed = excluded.failed`,
 			r.ID, r.Project, r.By, r.Title, r.Client, r.ClientTitle, r.ClientVersion, r.TraceID, r.ChatID, string(names),
-			millis(r.Started), millis(r.Last), r.Calls, r.Failed); err != nil {
+			millis(r.Started), millis(r.Last), r.Calls, r.Failed, r.Turn); err != nil {
 			return 0, err
 		}
 	}
@@ -189,6 +194,9 @@ func (m *Module) insert(ctx context.Context, items []write) (seq int64, err erro
 			}
 		}
 	}
+	if err := saveMoves(ctx, tx, items); err != nil {
+		return 0, err
+	}
 	var grown int64
 	for id, more := range sizes {
 		// Counted anew: a part may have replaced another one.
@@ -203,6 +211,27 @@ func (m *Module) insert(ctx context.Context, items []write) (seq int64, err erro
 	}
 	m.cap.Grew(len(sizes), grown)
 	return seq, nil
+}
+
+// saveMoves puts calls into their new runs. A run that is left empty goes, also
+// a new one whose call is deleted by now.
+func saveMoves(ctx context.Context, tx *sql.Tx, items []write) error {
+	runs := []string{}
+	for _, w := range items {
+		if w.moved == nil {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET run_id = ? WHERE id = ?`, w.moved.to, w.moved.call); err != nil {
+			return err
+		}
+		runs = append(runs, w.moved.from, w.moved.to)
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM mcp_runs WHERE id IN (SELECT value FROM json_each(?))
+		AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE run_id = mcp_runs.id AND run_id != '')`, string(marshal(runs)))
+	return err
 }
 
 // rowSize is about what a call takes without its parts, indexes included.
@@ -473,17 +502,24 @@ func (m *Module) restoreRuns(ctx context.Context) error {
 	}
 	for i := len(list) - 1; i >= 0; i-- {
 		r := &run{runRow: *list[i], lastEnd: list[i].Last}
-		names, err := m.db.QueryContext(ctx, `SELECT name FROM mcp_calls WHERE run_id = ? AND run_id != '' GROUP BY name ORDER BY MIN(started_at)`, r.ID)
+		names, err := m.db.QueryContext(ctx, `SELECT id, name, started_at, content FROM mcp_calls WHERE run_id = ? AND run_id != '' ORDER BY started_at, id`, r.ID)
 		if err != nil {
 			return err
 		}
 		for names.Next() {
-			var name string
-			if err := names.Scan(&name); err != nil {
+			var one member
+			var started int64
+			var content bool
+			if err := names.Scan(&one.id, &one.name, &started, &content); err != nil {
 				names.Close()
 				return err
 			}
-			r.names = append(r.names, name)
+			one.started = time.UnixMilli(started)
+			r.members = append(r.members, one)
+			r.namesOnly = r.namesOnly || !content
+			if !slices.Contains(r.names, one.name) {
+				r.names = append(r.names, one.name)
+			}
 		}
 		if err := names.Err(); err != nil {
 			return err
@@ -515,7 +551,7 @@ func (m *Module) loadShares(ctx context.Context, r *run) error {
 	return rows.Err()
 }
 
-const runColumns = `id, project, by, title, client, client_title, client_version, trace_id, chat_id, servers, started_at, last_at, calls, failed`
+const runColumns = `id, project, by, title, client, client_title, client_version, trace_id, chat_id, servers, started_at, last_at, calls, failed, turn_id`
 
 func scanRuns(rows *sql.Rows) ([]*runRow, error) {
 	defer rows.Close()
@@ -525,7 +561,7 @@ func scanRuns(rows *sql.Rows) ([]*runRow, error) {
 		var servers string
 		var started, last int64
 		if err := rows.Scan(&r.ID, &r.Project, &r.By, &r.Title, &r.Client, &r.ClientTitle, &r.ClientVersion, &r.TraceID, &r.ChatID, &servers,
-			&started, &last, &r.Calls, &r.Failed); err != nil {
+			&started, &last, &r.Calls, &r.Failed, &r.Turn); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(servers), &r.Servers)
