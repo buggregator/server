@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // TestMain runs the server itself when a test starts this binary as one.
@@ -95,12 +97,7 @@ func TestProxyModuleOffLeavesItsPort(t *testing.T) {
 	})
 
 	t.Run("off", func(t *testing.T) {
-		free, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := free.Addr().String()
-		free.Close()
+		addr := testport.Hold(t)
 		cmd, out := start(t, addr, "ray")
 		exited := make(chan struct{})
 		go func() { _ = cmd.Wait(); close(exited) }()

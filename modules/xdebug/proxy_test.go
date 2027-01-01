@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 const initXML = `<?xml version="1.0" encoding="iso-8859-1"?>
@@ -105,7 +107,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", testport.Hold(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,11 +286,7 @@ func TestProxy_AgentOnlyWhilePaused(t *testing.T) {
 }
 
 func TestProxy_NoIDEDetaches(t *testing.T) {
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	addr := ln.Addr().String()
-	ln.Close() // nobody listens here
-
-	p := NewProxy(addr)
+	p := NewProxy(testport.Nobody)
 	engineSide, proxySide := tcpPair(t)
 	done := make(chan struct{})
 	go func() { p.HandleConnection(proxySide); close(done) }()
