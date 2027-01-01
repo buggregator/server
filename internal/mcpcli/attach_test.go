@@ -266,9 +266,7 @@ func TestAttach_WriteFails(t *testing.T) {
 	}
 	b.has(said, "disk full", "buggregator mcp detach")
 	delete(b.env, "FAKE_FAIL")
-	if said, _ := b.run("", "attach", "claude", "-yes"); b.local()["files"] != nil {
-		t.Error(said)
-	}
+	b.has(b.must("", "attach", "claude", "-yes"), "files: ", "buggregator mcp detach")
 	b.must("", "detach")
 	if got := b.local()["files"]; got.hash() != was {
 		t.Errorf("files = %s", got)
@@ -375,6 +373,23 @@ func TestAttach_FailsAfterTheWrite(t *testing.T) {
 	}
 }
 
+// Also the entry that only tries whether we may write does not stay.
+func TestAttach_CheckFailsAfterTheWrite(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"add-json ", "remove "} {
+		b := newBox(t)
+		b.setLocal(`{"files": {"command": "files"}}`)
+		was := hashes(b.local())
+		b.env["FAKE_FAIL_AFTER"] = when + probeName
+		if said, err := b.run("", "attach", "claude", "-yes"); err == nil {
+			t.Error(said)
+		}
+		if got := hashes(b.local()); !reflect.DeepEqual(got, was) {
+			t.Errorf("%s: %v", when, b.local())
+		}
+	}
+}
+
 // The settings cannot be read right after a write: detach puts all back, and
 // no key stays in our file.
 func TestAttach_Torn(t *testing.T) {
@@ -450,13 +465,19 @@ func TestLikeKey(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/mcp": false, "/v2/my-service-production-api-2024/mcp": false, "/api/internal/modelcontextprotocol/sse": false,
 		"/s/NjY0ZTU2NzgtYWJjZC00ZjEy/mcp": true, "/s/664e5678-abcd-4f12-9a00-0123456789ab": true, "/k/9f86d081884c7d659a2f/mcp": true, "/Ab3_-xYz90QrSt-uVwXy12": true,
+		"/mcp?version=2025-11-25&tools=search,fetch_pages": false, "/mcp?code=kZq83hfYw0PpLm27xTbN": true, "/mcp?a=1&s=kZq83hfYw0PpLm27xTbN%3D%3D": true,
+		"/mcp?kZq83hfYw0PpLm27xTbN": true, "/mcp?a=1;sig=kZq83hfYw0PpLm27xTbN": true, "/mcp?sig=%zzkZq83hfYw0PpLm27xTbN": true, "/mcp#kZq83hfYw0PpLm27xTbN": true,
 	} {
 		if got := likeKey("https://h" + path); got != want {
 			t.Errorf("%s: %v", path, got)
 		}
 	}
-	// By name the person may take it, and is told.
+	// It is neither printed nor stored.
 	b := newBox(t)
+	b.setLocal(`{"az": {"type": "http", "url": "` + mcpServer(t, 200) + `?code=kZq83hfYw0PpLm27xTbN"}}`)
+	b.hasNot(b.must("", "attach", "claude", "-yes")+b.read(statePath(b.home))+strings.Join(b.bug.told, ""), "kZq83hfYw0PpLm27xTbN")
+	// By name the person may take it, and is told.
+	b = newBox(t)
 	b.setLocal(`{"zap": {"type": "http", "url": "` + mcpServer(t, 200) + `/664e5678-abcd-4f12-9a00-0123456789ab"}}`)
 	b.has(b.must("", "attach", "claude", "-yes", "-only", "zap"), "store this address whole", "1 of 1 changed")
 }

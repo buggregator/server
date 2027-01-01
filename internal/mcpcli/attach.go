@@ -151,6 +151,11 @@ func (c *cli) plan(s *settings, st *state) (changes []*change, stay []left, err 
 		ch.rec.Server = ch.server
 		changes = append(changes, ch)
 	}
+	for _, r := range st.Entries {
+		if e, _ := s.find(r.Name); e == nil && r.Before != nil && r.in(c.goos, s) && c.wants(r.Name) {
+			stay = append(stay, left{r.Name, "it was taken out and not put back: run «buggregator mcp detach» first"})
+		}
+	}
 	// Entries of our own first: they take nothing out.
 	slices.SortStableFunc(changes, func(a, b *change) int { return cmp.Compare(btoi(a.from == fromLocal), btoi(b.from == fromLocal)) })
 	return changes, stay, nil
@@ -274,16 +279,24 @@ var (
 	word = regexp.MustCompile(`[A-Za-z0-9]+`)
 )
 
-// likeKey reports whether a part of the path looks random, as hosted servers
-// have their key there: a UUID, a long word of letters and digits, or one in
-// both cases with dashes.
+// likeKey reports whether a part of the path or of the query looks random, as
+// hosted servers have their key there: a UUID, a long word of letters and
+// digits, or one in both cases with dashes.
 func likeKey(address string) bool {
 	const small, big, digits = "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
 	u, err := url.Parse(address)
 	if err != nil {
 		return true
 	}
-	for part := range strings.SplitSeq(u.Path, "/") {
+	parts := strings.Split(u.Path, "/")
+	// Not u.Query(): it leaves out what it cannot read.
+	for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return strings.ContainsRune("&;=", r) }) {
+		if plain, err := url.QueryUnescape(part); err == nil {
+			part = plain
+		}
+		parts = append(parts, part)
+	}
+	for _, part := range append(parts, u.Fragment) {
 		if uuid.MatchString(part) || len(part) >= 20 && strings.ContainsAny(part, small) && strings.ContainsAny(part, big) && strings.ContainsAny(part, digits) {
 			return true
 		}

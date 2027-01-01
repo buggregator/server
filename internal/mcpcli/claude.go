@@ -67,11 +67,18 @@ func (c *cli) mayWrite() error {
 	if c.inSession() {
 		return errInSession
 	}
-	err := c.addLocal(probeName, entry{"command": json.RawMessage(`"buggregator"`)})
-	if err != nil && !strings.Contains(err.Error(), "already exists") {
-		return err
+	failed := c.addLocal(probeName, entry{"command": json.RawMessage(`"buggregator"`)})
+	if errors.Is(failed, errInSession) {
+		return failed
 	}
 	there, err := c.localNow(probeName)
+	if failed != nil && !strings.Contains(failed.Error(), "already exists") {
+		// It may have failed after the write.
+		if there != nil || err != nil {
+			_ = c.removeLocal(probeName)
+		}
+		return failed
+	}
 	if gone := c.removeLocal(probeName); err == nil {
 		err = gone
 	}
