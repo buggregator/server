@@ -79,14 +79,16 @@ func TestHandleRPC_RefusesRelease(t *testing.T) {
 	}
 }
 
-// Nor the refresh of an MCP server: it asks one with the person's key.
-func TestHandleRPC_RefusesMCPRefresh(t *testing.T) {
+// Nor what asks an MCP server with the person's key.
+func TestHandleRPC_RefusesAskingMCP(t *testing.T) {
 	reached := false
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/mcp/refresh", func(http.ResponseWriter, *http.Request) { reached = true })
-	raw, err := NewMuxRPCHandler(mux).HandleRPC("POST", "api/mcp/%72efresh", json.RawMessage(`{"server":"s"}`))
-	if err != nil || reached || !strings.Contains(string(raw), "403") {
-		t.Errorf("%s %v, reached %v", raw, err, reached)
+	mux.HandleFunc("POST /api/mcp/", func(http.ResponseWriter, *http.Request) { reached = true })
+	for _, uri := range []string{"api/mcp/%72efresh", "api/mcp/call", "/api/mcp/./c%61ll", "api/mcp/repeat", "api/mcp/repeat/stop", "api/mcp/repeat/reply"} {
+		raw, err := NewMuxRPCHandler(mux).HandleRPC("POST", uri, json.RawMessage(`{"server":"s"}`))
+		if err != nil || reached || !strings.Contains(string(raw), "403") {
+			t.Errorf("%s: %s %v, reached %v", uri, raw, err, reached)
+		}
 	}
 }
 

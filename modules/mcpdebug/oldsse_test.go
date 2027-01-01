@@ -56,6 +56,7 @@ type oldAgent struct {
 	s        *stand
 	stream   *bufio.Reader
 	endpoint string
+	key      string // Authorization of its messages
 	close    func()
 }
 
@@ -98,7 +99,7 @@ func (a *oldAgent) event() string {
 
 func (a *oldAgent) post(body string, want int) {
 	a.s.t.Helper()
-	resp, err := http.DefaultClient.Do(a.s.request(context.Background(), "POST", a.endpoint, body, "Mcp-Protocol-Version", ""))
+	resp, err := http.DefaultClient.Do(a.s.request(context.Background(), "POST", a.endpoint, body, "Mcp-Protocol-Version", "", "Authorization", a.key))
 	if err != nil {
 		a.s.t.Fatal(err)
 	}

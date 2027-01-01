@@ -251,7 +251,7 @@ explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
 editor: {name: vscode}
 plugins: {dir: ./plugins}
 otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
-mcp_debug: {content: odd, max_calls: 0, servers: [{name: shop, url: "http://127.0.0.1:3000/mcp"}, {name: crm, url: "https://crm.example.com/mcp", content: keep}]}
+mcp_debug: {content: odd, repeat: off, max_calls: 0, servers: [{name: shop, url: "http://127.0.0.1:3000/mcp"}, {name: crm, url: "https://crm.example.com/mcp", content: keep}]}
 mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 `), 0o600)
 	args, flags := os.Args, flag.CommandLine
@@ -274,7 +274,7 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 		t.Errorf("otlp = %+v", cfg.OTLP)
 	}
 	// An unknown content is the safer one.
-	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
+	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || *c.Repeat || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
 	if c := cfg.MQTT; c.Addr != "127.0.0.1:18830" || c.Upstream != "mosquitto:1883" || c.Project != "default" || c.MaxMessages != 1000 || *c.MaxSizeMB != 128 || cfg.ListenPorts()["mqtt"] != 18830 {
@@ -698,5 +698,18 @@ func TestConfig_MCPEnabled(t *testing.T) {
 				t.Errorf("on %v listens %v, want %v %v", mcp.On(), mcp.Listens(), tt.on, tt.listens)
 			}
 		})
+	}
+}
+
+func TestMCPDebugConfig_Repeat(t *testing.T) {
+	for _, tt := range []struct {
+		file *bool
+		env  string
+		want bool
+	}{{nil, "", true}, {new(false), "", false}, {nil, "off", false}, {new(false), " ON ", true}, {new(true), "false", false}, {nil, "odd", false}} {
+		t.Setenv("MCP_DEBUG_REPEAT", tt.env)
+		if got := *mcpDebugConfig(MCPDebugConfig{Repeat: tt.file}).Repeat; got != tt.want {
+			t.Errorf("env %q: %v, want %v", tt.env, got, tt.want)
+		}
 	}
 }

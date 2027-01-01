@@ -286,6 +286,7 @@ otlp:
 #   max_calls: 20000                    # kept at most, the oldest go first; 0 = no limit
 #   max_size_mb: 256                    # and at most this much of them; 0 = no limit
 #   trace: true                         # give a call a trace id, as headers for the server, when the agent sent none
+#   repeat: ${MCP_DEBUG_REPEAT:on}      # off: nobody can call a tool from the UI, neither from the form nor as a repeat
 #   servers:                            # names: small letters, digits and -; the UI can add more
 #     - name: shop
 #       url: http://127.0.0.1:3000/mcp  # in Docker: http://host.docker.internal:3000/mcp

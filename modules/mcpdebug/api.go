@@ -31,6 +31,10 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+			if goesOn, ok := v.(accepted); ok {
+				w.WriteHeader(http.StatusAccepted)
+				v = map[string]any(goesOn)
+			}
 			_, _ = w.Write(append(marshal(v), '\n'))
 		}))
 	}
@@ -50,7 +54,24 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("GET /api/mcp/servers/{id}/resources", answer(m.getList(resources)))
 	mux.Handle("GET /api/mcp/servers/{id}/prompts", answer(m.getList(prompts)))
 	mux.Handle("POST /api/mcp/refresh", answer(m.refresh))
+	mux.Handle("POST /api/mcp/call", answer(m.stored(m.callTool)))
+	mux.Handle("POST /api/mcp/repeat", answer(m.stored(m.repeat)))
+	mux.Handle("POST /api/mcp/repeat/stop", answer(m.stored(m.stopCall)))
+	mux.Handle("POST /api/mcp/repeat/reply", answer(m.stored(m.replyTo)))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
+}
+
+// accepted is an answer about something that goes on.
+type accepted map[string]any
+
+// stored answers when what f did is in the database: a page asks for the call
+// at once.
+func (m *Module) stored(f func(r *http.Request) (any, error)) func(r *http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
+		v, err := f(r)
+		m.rec.queue.Flush()
+		return v, err
+	}
 }
 
 // inputError is a query that cannot be read.
@@ -101,10 +122,11 @@ func orNull(s string) any {
 }
 
 func (m *Module) status(r *http.Request) (any, error) {
-	var calls, servers int
+	var calls, persons, servers int
 	var last sql.NullInt64
-	if err := m.db.QueryRowContext(r.Context(), `SELECT (SELECT COUNT(*) FROM mcp_calls WHERE service = 0), (SELECT COUNT(*) FROM mcp_servers),
-		(SELECT MAX(started_at) FROM mcp_calls WHERE service = 0)`).Scan(&calls, &servers, &last); err != nil {
+	if err := m.db.QueryRowContext(r.Context(), `SELECT (SELECT COUNT(*) FROM mcp_calls WHERE service = 0 AND source = 'agent'),
+		(SELECT COUNT(*) FROM mcp_calls WHERE service = 0 AND source != 'agent'), (SELECT COUNT(*) FROM mcp_servers),
+		(SELECT started_at FROM mcp_calls WHERE service = 0 AND source = 'agent' ORDER BY started_at DESC LIMIT 1)`).Scan(&calls, &persons, &servers, &last); err != nil {
 		return nil, err
 	}
 	content, forward := "keep", m.cfg.Forward
@@ -119,9 +141,9 @@ func (m *Module) status(r *http.Request) (any, error) {
 		lastCall = stamp(time.UnixMilli(last.Int64))
 	}
 	return map[string]any{
-		"enabled": true, "content": content, "calls": calls, "servers": servers, "dropped": m.rec.queue.Dropped(),
+		"enabled": true, "content": content, "calls": calls, "person_calls": persons, "servers": servers, "dropped": m.rec.queue.Dropped(),
 		"last_call_at": lastCall, "slow_ms": m.cfg.SlowMs, "forward": forward,
-		"repeat": false, "rules_on": 0, // not built yet
+		"repeat": !m.cfg.NoRepeat && m.client != nil, "rules_on": 0, // no rules yet
 		"base_url": baseURL(r),
 	}, nil
 }
@@ -408,7 +430,9 @@ func (m *Module) clearCalls(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, inputError(err.Error())
 	}
-	m.rec.forget(strings.TrimSpace(q.Get("project")))
+	project := strings.TrimSpace(q.Get("project"))
+	m.rec.forget(project)
+	m.own.leave(func(o *ownCall) bool { return o.waiting && (project == "" || o.c.Project == project) })
 	m.rec.queue.Flush()
 	return map[string]any{"status": true}, nil
 }

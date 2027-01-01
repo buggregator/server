@@ -325,11 +325,15 @@ func (m *Module) listClients(r *http.Request, q url.Values) (any, error) {
 }
 
 func (m *Module) getClient(r *http.Request, _ url.Values) (any, error) {
-	ctx := r.Context()
 	id, err := pathID(r)
 	if err != nil {
 		return nil, err
 	}
+	return m.client(r.Context(), id)
+}
+
+// client is a client with its last connection, its breaks and refusals.
+func (m *Module) client(ctx context.Context, id int64) (map[string]any, error) {
 	list, _, err := m.clients(ctx, `c.id = ?`, 1, id)
 	if err != nil {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -117,7 +118,7 @@ type callRow struct {
 	ID, Project, RunID                 string
 	ServerID, ServerName, Transport    string
 	Service                            bool
-	Source, Method, Name, State        string
+	Source, Method, Name, State        string // Source: byAgents, byForm, byRepeat or byUs
 	ErrorCode                          *int
 	Error                              string
 	HTTPStatus                         *int
@@ -183,6 +184,7 @@ type server struct {
 	last        *tap // of a program: the start whose state it has, and when that began
 	lastStarted time.Time
 	key         *credentials // see remember
+	spoke       spoken       // to us
 }
 
 type run struct {
@@ -218,6 +220,7 @@ type call struct {
 	shown      time.Time // progress was
 	ended      time.Time
 	left       bool   // the agent closed the exchange
+	on         *link  // its last round came on
 	cursor     string // of the page of a list it asks for
 	// asked are the open questions of a legacy server, by the id of its request.
 	asked map[string]bool
@@ -230,6 +233,14 @@ func (c *call) done() bool { return !c.ended.IsZero() }
 func (c *call) parked() bool { return c.State == stateWaiting && len(c.asked) == 0 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
+
+// Who made a call.
+const (
+	byAgents = "agent"
+	byForm   = "form"        // a person, by the name of the tool
+	byRepeat = "repeat"      // a person, a call that is kept
+	byUs     = "buggregator" // the talk around a call of a person, and a refresh
+)
 
 // isCall: what an agent does with a server, as against the talk around it.
 func isCall(method string) bool {
@@ -259,14 +270,70 @@ type link struct {
 	stream *link
 	parent string // the process that started the program, "" when not known
 	traced bool   // the trace id is of the tap
-	source string // who asks: agent or buggregator
-	target string // the address of the server, secrets hidden; "" for a program
+	source string // who asks: see callRow.Source
+	// resumes is the call a person's answer goes on with, when that is known.
+	resumes *call
+	target  string // the address of the server, secrets hidden; "" for a program
 	// stripped: the tap left the contents out, their size is not known.
 	stripped bool
+	keys     atomic.Pointer[secrets.Keys] // the person's for the server, which may repeat them
+}
+
+// text is a text as it may be stored or shown.
+func (l *link) text(s string) string { return secrets.Text(l.keys.Load().Text(s)) }
+
+// json is a JSON document as it may be stored, see secrets.JSON.
+func (l *link) json(raw []byte) (out []byte, hidden []string) {
+	return secrets.JSON(l.keys.Load().JSON(raw))
+}
+
+// byKey are questions as they may be stored. Each is hidden on its
+// own: a question with the key «password» is no password.
+func (l *link) byKey(raw []byte) []byte {
+	var all map[string]json.RawMessage
+	if json.Unmarshal(raw, &all) != nil {
+		clean, _ := l.json(raw)
+		return clean
+	}
+	for key, one := range all {
+		all[key], _ = l.json(one)
+	}
+	return l.keys.Load().JSON(marshal(all))
+}
+
+// repliesOf are the answers to questions as they may be stored. The name of the
+// question may be all that says «secret»: only what the person did is kept then.
+func (l *link) repliesOf(raw []byte) []byte {
+	clean, _ := l.json(raw)
+	var was, all map[string]json.RawMessage
+	if json.Unmarshal(raw, &was) != nil || json.Unmarshal(clean, &all) != nil {
+		return clean
+	}
+	for key, one := range was {
+		var reply, hid map[string]json.RawMessage
+		if !secrets.Field(key) || json.Unmarshal(one, &reply) != nil || json.Unmarshal(all[key], &hid) != nil {
+			continue
+		}
+		switch a := string(reply["action"]); a {
+		case `"accept"`, `"decline"`, `"cancel"`:
+			hid["action"] = reply["action"]
+			all[key] = marshal(hid)
+		}
+	}
+	return marshal(all)
+}
+
+// know adds keys to those the link hides.
+func (l *link) know(more *secrets.Keys) { l.keys.Store(l.keys.Load().With(more)) }
+
+// longText is the beginning of a long text. Hidden first, then cut: half a key
+// is not known for one.
+func (l *link) longText(s string) string {
+	return cutBytes(l.text(cutBytes(strings.ToValidUTF8(s, "\uFFFD"), 2*maxBody)), maxBody)
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
-	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: "agent"}
+	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: byAgents}
 }
 
 func (l *link) sessionKey() string {
@@ -300,11 +367,20 @@ func (l *link) fromAgent(raw []byte, size int) {
 
 // add takes a call in. r.mu is held.
 func (l *link) add(c *call) {
+	c.on = l
 	l.calls = append(l.calls, c)
 	if l.stream != nil {
 		l.stream.calls = append(l.stream.calls, c)
 	}
 	l.rec.open[c] = true
+}
+
+// drop lets go of a call that goes on elsewhere. r.mu is held.
+func (l *link) drop(c *call) {
+	l.calls = slices.DeleteFunc(l.calls, func(one *call) bool { return one == c })
+	if l.stream != nil {
+		l.stream.drop(c)
+	}
 }
 
 // request begins a call, or goes on with one that waited for a person.
@@ -332,10 +408,10 @@ func (l *link) request(m *message, p *params) {
 	args := p.Arguments
 	switch {
 	case m.Method == "resources/read":
-		c.Name = secrets.URL(p.URI)
+		c.Name = l.keys.Load().Text(secrets.URL(p.URI))
 		args = marshal(map[string]string{"uri": p.URI})
 	case !c.Service:
-		c.Name = p.Name
+		c.Name = l.keys.Load().Text(p.Name)
 	default:
 		args = serviceArguments(m.Params)
 	}
@@ -343,7 +419,7 @@ func (l *link) request(m *message, p *params) {
 	if len(args) == 0 {
 		args = json.RawMessage("null")
 	}
-	clean, hidden := secrets.JSON(args)
+	clean, hidden := l.json(args)
 	hash := sha256.Sum256(clean)
 	argsHash := hex.EncodeToString(hash[:16])
 
@@ -355,7 +431,7 @@ func (l *link) request(m *message, p *params) {
 		}
 		body, cut := fit(clean, maxBody)
 		parts = append(parts, part{at: now, kind: "request", size: m.size, cut: cut, body: string(body)})
-		headers, hiddenHeaders := keptHeaders(l.headers)
+		headers, hiddenHeaders := l.keptHeaders()
 		for i, name := range hidden {
 			hidden[i] = "arguments." + name
 		}
@@ -384,15 +460,22 @@ func (l *link) request(m *message, p *params) {
 			}
 		}
 	}
-	if client != nil && l.source == "agent" {
+	if client != nil && l.source == byAgents {
 		c.Client, c.ClientTitle, c.ClientVersion = start(client.Name, 100), start(client.Title, 100), start(client.Version, 100)
 	}
 
 	if len(p.InputResponses) > 0 {
-		if old := r.takeWaiting(c, argsHash, stateHash(p.RequestState)); old != nil {
+		old := l.resumes
+		if old == nil {
+			old = r.takeWaiting(c, argsHash, stateHash(p.RequestState))
+		} else if !r.stopWaiting(old) {
+			return // deleted meanwhile
+		}
+		if old != nil {
+			old.on.drop(old) // that exchange may not be over yet
 			old.goOn(c)
 			if l.keep && old.Content {
-				body, _ := secrets.JSON(p.InputResponses)
+				body := l.repliesOf(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
 			} else { // when it was, for what happened inside
 				old.save([]part{old.round("reply", 0, nil)}, true)
@@ -442,12 +525,13 @@ var plainHeaders = map[string]bool{
 	"Tracestate": true, "User-Agent": true,
 }
 
-func keptHeaders(h http.Header) (kept map[string]string, hidden []string) {
+func (l *link) keptHeaders() (kept map[string]string, hidden []string) {
+	h := l.headers
 	kept = make(map[string]string, len(h))
 	for _, name := range slices.Sorted(maps.Keys(h)) {
 		value, readable := decodedHeader(strings.Join(h[name], ", "))
 		if readable && !secrets.Header(name) && (plainHeaders[name] || strings.HasPrefix(name, "Mcp-Param-")) {
-			kept[name] = start(secrets.Text(value), startLen)
+			kept[name] = start(l.text(value), startLen)
 			continue
 		}
 		kept[name] = secrets.Mark
@@ -486,12 +570,57 @@ func stateHash(state json.RawMessage) string {
 // the same server, name and arguments, and the same state of the server.
 func (r *recorder) takeWaiting(c *call, argsHash, state string) *call {
 	for i, old := range slices.Backward(r.waiting) {
-		if old.srv == c.srv && old.Method == c.Method && old.Name == c.Name && old.stateHash == argsHash+state {
+		if old.Source == c.Source && old.srv == c.srv && old.Method == c.Method && old.Name == c.Name && old.stateHash == argsHash+state {
 			r.waiting = slices.Delete(r.waiting, i, i+1)
 			return old
 		}
 	}
 	return nil
+}
+
+// stopWaiting takes a call off those that wait, if it is there.
+func (r *recorder) stopWaiting(c *call) bool {
+	n := len(r.waiting)
+	r.waiting = slices.DeleteFunc(r.waiting, func(one *call) bool { return one == c })
+	return len(r.waiting) < n
+}
+
+// giveUp ends a call from our side, also one that waits for a person.
+func (r *recorder) giveUp(c *call, state, why string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.done() {
+		return
+	}
+	if c.parked() {
+		if !r.stopWaiting(c) { // deleted
+			c.ended = c.now()
+			return
+		}
+		c.roundStart = c.now()
+		if c.run != nil {
+			c.run.open++
+		}
+	}
+	c.end(state)
+	if c.Content {
+		c.Error = start(why, errorLen)
+	}
+	c.save(nil, true)
+}
+
+func (r *recorder) isOver(c *call) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return c.done()
+}
+
+// shown is the call as it is now, for the API.
+func (r *recorder) shown(c *call) map[string]any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	row := c.callRow
+	return callJSON(&row)
 }
 
 // goOn is the next round of a call: c is the retry with the person's answer.
@@ -514,9 +643,13 @@ func (c *call) round(kind string, size int, body []byte) part {
 
 // assignRun puts a call into a run: that of the agent's trace, else the last
 // one of the same agent with no long silence since. Two agents of one name are
-// told apart by the process, as far as it is known: programs only.
+// told apart by the process, as far as it is known: programs only. What persons
+// call is never in the run of an agent.
 func (r *recorder) assignRun(c *call) {
-	now := c.Started
+	now, by := c.Started, "time"
+	if c.Source != byAgents {
+		by = "person"
+	}
 	var found *run
 	for _, old := range slices.Backward(r.runs) {
 		if old.Project != c.Project {
@@ -529,7 +662,7 @@ func (r *recorder) assignRun(c *call) {
 			}
 			continue
 		}
-		if old.By == "time" && old.Client == c.Client && old.ClientVersion == c.ClientVersion &&
+		if old.By == by && old.Client == c.Client && old.ClientVersion == c.ClientVersion &&
 			(old.parent == "" || c.parent == "" || old.parent == c.parent) &&
 			(old.open > 0 || now.Sub(old.lastEnd) < runGap || now.Before(old.askedTill)) {
 			found = old
@@ -537,7 +670,7 @@ func (r *recorder) assignRun(c *call) {
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.runTrace, Started: now,
+		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: by, TraceID: c.runTrace, Started: now,
 			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
 		if c.runTrace != "" {
 			found.By = "trace"
@@ -710,7 +843,7 @@ func (l *link) fromServer(k kept) {
 // with several open on the connection, the newest is taken.
 func (l *link) asks(m *message) {
 	id, key := idKey(m.ID), l.sessionKey()
-	body, _ := secrets.JSON(marshal(map[string]any{id: map[string]any{"method": m.Method, "params": m.Params}}))
+	body := l.byKey(marshal(map[string]any{id: map[string]any{"method": m.Method, "params": m.Params}}))
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -752,7 +885,7 @@ func (l *link) replied(id string, m *message) {
 		if reply == nil { // the agent cannot ask
 			reply = json.RawMessage("{}")
 		}
-		body, _ = secrets.JSON(marshal(map[string]any{id: reply}))
+		body = l.repliesOf(marshal(map[string]any{id: reply}))
 	}
 	key := l.sessionKey()
 	r := l.rec
@@ -815,8 +948,7 @@ func (r *recorder) dropBroken() {
 // unreadable is an answer too long to be read: it is kept by its beginning. On
 // a shared link with several calls open there is no telling whose it is.
 func (l *link) unreadable(k kept) {
-	text := cutBytes(strings.ToValidUTF8(string(k.body[:min(len(k.body), 2*maxBody)]), "\uFFFD"), 2*maxBody)
-	text = cutBytes(secrets.Text(text), maxBody)
+	text := l.longText(string(k.body[:min(len(k.body), 2*maxBody)]))
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -868,17 +1000,22 @@ func (l *link) answer(c *call, m *message) {
 	list := listKindOf(c.Method)
 	var items []listItem
 	if list != nil && state == stateOK && list.in(&res) != nil {
-		items = list.readItems(list.in(&res), c.Content, !l.stripped)
+		items = list.readItems(list.in(&res), c.Content, !l.stripped, l.keys.Load())
 	}
 	kind := "answer"
 	if c.Content {
 		// In a list of tools «password» is the name of a field.
-		if c.Method != "tools/list" || state != stateOK {
-			body, _ = secrets.JSON(body)
+		switch {
+		case state == stateWaiting:
+			body = l.byKey(body)
+		case c.Method != "tools/list" || state != stateOK:
+			body, _ = l.json(body)
+		default:
+			body = l.keys.Load().JSON(body)
 		}
 		switch state {
 		case stateProtocol:
-			text = secrets.Text(m.Error.Message)
+			text = l.text(m.Error.Message)
 		case stateWaiting:
 			kind = "question"
 		default:
@@ -1031,21 +1168,21 @@ func (c *call) end(state string) {
 
 // learn keeps what an answer says about the server and the session.
 func (l *link) learn(c *call, res *result) {
-	row := &c.srv.row
+	row, known := &c.srv.row, l.keys.Load()
 	info := res.ServerInfo
 	if info == nil {
 		info = res.Meta.ServerInfo
 	}
 	if info != nil {
-		row.Title, row.Version = start(info.Title, 200), start(info.Version, 100)
+		row.Title, row.Version = start(known.Text(info.Title), 200), start(known.Text(info.Version), 100)
 		if row.Title == "" {
-			row.Title = start(info.Name, 200)
+			row.Title = start(known.Text(info.Name), 200)
 		}
 	}
 	if c.Protocol != "" {
 		row.Protocol = c.Protocol
 	}
-	if row.Transport != "stdio" {
+	if row.Transport != "stdio" && l.target == row.Target { // the address may be another by now
 		row.Transport = "http"
 		if l.sse {
 			row.Transport = "sse"
@@ -1055,12 +1192,13 @@ func (l *link) learn(c *call, res *result) {
 		return
 	}
 	if res.Protocol != "" {
-		c.Protocol, row.Protocol = res.Protocol, res.Protocol
+		c.Protocol = known.Text(res.Protocol)
+		row.Protocol = c.Protocol
 	}
-	row.Capabilities = cutBytes(string(res.Capabilities), 64<<10)
+	row.Capabilities = cutBytes(string(known.JSON(res.Capabilities)), 64<<10)
 	row.Instructions = ""
 	if c.Content {
-		row.Instructions = cutBytes(secrets.Text(res.Instructions), 64<<10)
+		row.Instructions = cutBytes(l.text(res.Instructions), 64<<10)
 	}
 	if c.Method == "initialize" {
 		r := l.rec
@@ -1101,7 +1239,7 @@ func (l *link) progress(m *message) {
 		now := c.now()
 		c.Progress, c.ProgressTotal, c.ProgressText = p.Progress, p.Total, ""
 		if c.Content {
-			c.ProgressText = start(secrets.Text(p.Message), errorLen)
+			c.ProgressText = start(l.text(p.Message), errorLen)
 		}
 		body := marshal(map[string]any{"done": p.Progress, "total": p.Total, "message": c.ProgressText})
 		parts := []part{{call: c.ID, seq: seqProgress + ring(c.progresses), at: now, kind: "progress", size: m.size, body: string(body)}}
@@ -1141,12 +1279,12 @@ func (l *link) log(m *message) {
 		if c.done() || !c.Content || l.shared && c.Service {
 			continue
 		}
-		data, _ := secrets.JSON(p.Data)
+		data, _ := l.json(p.Data)
 		var text string
 		if json.Unmarshal(data, &text) != nil {
 			text = string(data)
 		}
-		body := marshal(map[string]string{"level": start(p.Level, 20), "logger": start(p.Logger, 100), "text": cutBytes(text, 8<<10)})
+		body := marshal(map[string]string{"level": start(p.Level, 20), "logger": start(l.text(p.Logger), 100), "text": cutBytes(text, 8<<10)})
 		r.queue.Put(write{parts: []part{{call: c.ID, seq: seqLog + ring(c.logs), at: c.now(), kind: "log", size: m.size, body: string(body)}}}, len(body), false)
 		c.logs++
 		return
@@ -1165,7 +1303,7 @@ const (
 // end ends the calls an exchange leaves without an answer. why is the reason or
 // what the server said instead.
 func (l *link) end(by ending, why string) {
-	why = secrets.Text(cutBytes(strings.ToValidUTF8(why, "\uFFFD"), maxBody))
+	why = l.longText(why)
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()

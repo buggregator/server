@@ -219,6 +219,7 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	}
 	m.rec.mu.Unlock()
 	m.rec.dropServer(row)
+	m.own.leave(func(o *ownCall) bool { return o.c.ServerID == id })
 	m.rec.queue.Flush()
 	var left int
 	if err := m.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mcp_servers WHERE id = ?`, id).Scan(&left); err != nil {
@@ -308,7 +309,7 @@ func (m *Module) serverItems(r *http.Request, where string, args ...any) ([]serv
 		items[i] = map[string]any{
 			"id": s.ID, "name": s.Name, "project": s.Project, "transport": s.Transport, "source": s.Source, "target": s.Target,
 			"state": s.State, "last_seen": seen, "info": map[string]any{"title": orNull(s.Title), "version": orNull(s.Version)},
-			"protocol": orNull(s.Protocol), "tools": countOrNull(s.Tools), "calls": calls[s.ID], "clients": by,
+			"protocol": orNull(s.Protocol), "tools": countOrNull(s.Tools), "calls": calls[s.ID].agents, "person_calls": calls[s.ID].persons, "clients": by,
 			"address": address, "read_only": readOnly,
 		}
 	}
@@ -338,22 +339,26 @@ func (m *Module) serverRows(ctx context.Context, where string, args ...any) ([]s
 	return list, rows.Err()
 }
 
+// served is how many calls a server got, by who made them.
+type served struct{ agents, persons int }
+
 // serverUse is how many calls each server has, and of which agents.
-func (m *Module) serverUse(ctx context.Context, where string, args ...any) (calls map[string]int, clients map[string][]string, err error) {
-	rows, err := m.db.QueryContext(ctx, `SELECT server_id, client, SUM(service = 0) FROM mcp_calls
+func (m *Module) serverUse(ctx context.Context, where string, args ...any) (calls map[string]served, clients map[string][]string, err error) {
+	rows, err := m.db.QueryContext(ctx, `SELECT server_id, client, SUM(service = 0 AND source = 'agent'), SUM(service = 0 AND source != 'agent') FROM mcp_calls
 		WHERE server_id IN (SELECT id FROM mcp_servers WHERE `+where+`) GROUP BY server_id, client ORDER BY server_id, client`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	calls, clients = map[string]int{}, map[string][]string{}
+	calls, clients = map[string]served{}, map[string][]string{}
 	for rows.Next() {
 		var id, client string
-		var n int
-		if err := rows.Scan(&id, &client, &n); err != nil {
+		var n served
+		if err := rows.Scan(&id, &client, &n.agents, &n.persons); err != nil {
 			return nil, nil, err
 		}
-		calls[id] += n
+		all := calls[id]
+		calls[id] = served{all.agents + n.agents, all.persons + n.persons}
 		if client != "" {
 			clients[id] = append(clients[id], client)
 		}

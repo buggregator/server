@@ -151,7 +151,7 @@ func insert(table, columns string) string {
 
 var (
 	saveClient = upsert("mqtt_clients", "id, project, name, version, login, transport, source, online, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at")
-	saveLink   = upsert("mqtt_links", "id, client_id, addr, transport, version, login, keep_alive, clean, will_topic, will_body, will_qos, will_retain, will_sent_at, connected_at, ended_at, ended_by, end_code, end_reason, last_packet_at, pings, last_ping_at, ack_n, ack_us")
+	saveLink   = upsert("mqtt_links", "id, client_id, addr, transport, version, login, keep_alive, clean, will_topic, will_body, will_qos, will_retain, will_sent_at, connected_at, ended_at, ended_by, end_code, end_reason, last_packet_at, pings, last_ping_at, ack_n, ack_us, session")
 	saveTopic  = upsert("mqtt_topics", "id, project, name, count, bytes, retained, first_at, last_at, last_id, last_start, last_kind, last_size, last_qos, last_client")
 
 	addMessage = insert("mqtt_messages", "id, topic_id, n, at, client_id, by, qos, retain, kind, size, heard, start, props, body")
@@ -234,15 +234,18 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		if l.client.gone {
 			continue
 		}
-		var keepAlive, session, topic, body, qos, retain any
+		var keepAlive, fresh, session, topic, body, qos, retain any
+		if l.taken {
+			session = l.session
+		}
 		if i := l.connect; i != nil {
-			keepAlive, session = l.keepAlive, i.Clean
+			keepAlive, fresh = l.keepAlive, i.Clean
 			if w := i.Will; w != nil {
 				topic, body, qos, retain = clean(w.Topic), w.Content[:min(len(w.Content), maxWill)], w.QoS, w.Retain
 			}
 		}
-		s.exec(saveLink, l.id, l.client.id, l.addr, "tcp", l.version, l.login, keepAlive, session, topic, body, qos, retain, millis(l.willSent),
-			millis(l.at), millis(l.ended), l.endedBy, orNil(l.refusal), l.reason, millis(l.last), l.pings, millis(l.pinged), l.ackN, l.ackTime.Microseconds())
+		s.exec(saveLink, l.id, l.client.id, l.addr, "tcp", l.version, l.login, keepAlive, fresh, topic, body, qos, retain, millis(l.willSent),
+			millis(l.at), millis(l.ended), l.endedBy, orNil(l.refusal), l.reason, millis(l.last), l.pings, millis(l.pinged), l.ackN, l.ackTime.Microseconds(), session)
 	}
 	for t := range r.dirtyTopics {
 		last := t.lastMessage
@@ -301,7 +304,8 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 			continue
 		}
 		if b.gone {
-			s.exec(`DELETE FROM mqtt_subs WHERE link_id = ? AND filter = ?`, b.link.id, b.filter)
+			// Of the links before too: the session may go on since then.
+			s.exec(`DELETE FROM mqtt_subs WHERE filter = ? AND link_id IN (SELECT id FROM mqtt_links WHERE client_id = ?)`, b.filter, b.link.client.id)
 			continue
 		}
 		s.sub(b)

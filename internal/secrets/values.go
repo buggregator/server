@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -22,9 +23,13 @@ func NewValues(values []string) Values {
 			all = append(append(all, v), escaped(v)...)
 		}
 	}
-	// The longest first: one may be a part of another.
-	slices.SortFunc(all, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	all.sort()
 	return slices.Compact(all)
+}
+
+// sort puts the longest first: one may be a part of another.
+func (v Values) sort() {
+	slices.SortFunc(v, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
 }
 
 // escaped are the ways a value stands in JSON that is itself a text: as most
@@ -69,6 +74,12 @@ func (v Values) JSON(raw []byte) []byte {
 	if len(v) == 0 {
 		return raw
 	}
+	return replaceIn(raw, func(s string, _ bool) string { return v.Text(s) }, func(n string) bool { return slices.Contains(v, n) })
+}
+
+// replaceIn puts other texts into a JSON document: text gives that of a string,
+// isName for the name of a field; a number that secret knows becomes Mark.
+func replaceIn(raw []byte, text func(s string, isName bool) string, secret func(number string) bool) []byte {
 	var out []byte
 	copied := 0
 	put := func(from, to int, value []byte) {
@@ -85,7 +96,7 @@ func (v Values) JSON(raw []byte) []byte {
 			for end < len(raw) && strings.IndexByte("0123456789.eE+-", raw[end]) >= 0 {
 				end++
 			}
-			if slices.Contains(v, string(raw[i:end])) {
+			if secret(string(raw[i:end])) {
 				put(i, end, []byte(quote(Mark)))
 			}
 			i = end
@@ -99,11 +110,15 @@ func (v Values) JSON(raw []byte) []byte {
 			end++
 		}
 		end = min(end+1, len(raw))
-		text := string(raw[i+1 : max(end-1, i+1)])
-		if strings.IndexByte(text, '\\') >= 0 {
-			_ = json.Unmarshal(raw[i:end], &text)
+		plain := string(raw[i+1 : max(end-1, i+1)])
+		if strings.IndexByte(plain, '\\') >= 0 {
+			_ = json.Unmarshal(raw[i:end], &plain)
 		}
-		if clean := v.Text(text); clean != text {
+		after := end
+		for after < len(raw) && strings.IndexByte(" \t\r\n", raw[after]) >= 0 {
+			after++
+		}
+		if clean := text(plain, after < len(raw) && raw[after] == ':'); clean != plain {
 			put(i, end, []byte(quote(clean)))
 		}
 		i = end
@@ -112,4 +127,105 @@ func (v Values) JSON(raw []byte) []byte {
 		return raw
 	}
 	return append(out, raw[copied:]...)
+}
+
+// Keys are the keys a person gave for a server, to be found in what it says,
+// whatever they look like. One that may be a word of its own («test», «4417»)
+// is hidden where it stands as a word, and not as the name of a field: the rest
+// of the text has to stay readable.
+type Keys struct {
+	values, words Values
+}
+
+// NewKeys takes the keys apart.
+func NewKeys(keys []string) *Keys {
+	var values, words []string
+	for _, k := range keys {
+		if mayBeWord(k) {
+			words = append(words, k)
+		} else {
+			values = append(values, k)
+		}
+	}
+	return &Keys{values: NewValues(values), words: NewValues(words)}
+}
+
+func mayBeWord(k string) bool {
+	return len(k) < 8 || len(k) < 16 && !strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsLetter(r) })
+}
+
+// With are these keys and those.
+func (k *Keys) With(more *Keys) *Keys {
+	switch {
+	case k.none():
+		return more
+	case more.none():
+		return k
+	}
+	union := func(a, b Values) Values {
+		all := slices.Concat(a, b)
+		all.sort()
+		return slices.Compact(all)
+	}
+	return &Keys{union(k.values, more.values), union(k.words, more.words)}
+}
+
+func (k *Keys) none() bool { return k == nil || len(k.values)+len(k.words) == 0 }
+
+// Text hides the keys in a plain text.
+func (k *Keys) Text(s string) string {
+	if k.none() {
+		return s
+	}
+	s = k.values.Text(s)
+	for _, w := range k.words {
+		s = hideWord(s, w)
+	}
+	return s
+}
+
+// JSON hides the keys in a JSON document, in what is none as in a text.
+func (k *Keys) JSON(raw []byte) []byte {
+	if k.none() {
+		return raw
+	}
+	if !json.Valid(raw) {
+		return []byte(k.Text(string(raw)))
+	}
+	return replaceIn(raw, func(s string, isName bool) string {
+		if isName {
+			return k.values.Text(s)
+		}
+		return k.Text(s)
+	}, func(n string) bool { return slices.Contains(k.values, n) || slices.Contains(k.words, n) })
+}
+
+// hideWord hides w where no other letter, digit, _ or - goes on with it.
+func hideWord(s, w string) string {
+	inWord := func(r rune) bool { return r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	first, _ := utf8.DecodeRuneInString(w)
+	last, _ := utf8.DecodeLastRuneInString(w)
+	var b strings.Builder
+	copied := 0
+	for from := 0; ; {
+		i := strings.Index(s[from:], w)
+		if i < 0 {
+			break
+		}
+		at := from + i
+		end := at + len(w)
+		before, _ := utf8.DecodeLastRuneInString(s[:at])
+		after, _ := utf8.DecodeRuneInString(s[end:])
+		if inWord(first) && inWord(before) || inWord(last) && inWord(after) {
+			_, n := utf8.DecodeRuneInString(s[at:])
+			from = at + n
+			continue
+		}
+		b.WriteString(s[copied:at] + Mark)
+		copied, from = end, end
+	}
+	if copied == 0 {
+		return s
+	}
+	return b.String() + s[copied:]
 }

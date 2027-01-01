@@ -13,6 +13,11 @@ type ToolProvider interface {
 	RegisterMCPTools(server *sdkmcp.Server)
 }
 
+// Instructor is a ToolProvider with a sentence of its own in the instructions.
+type Instructor interface {
+	MCPInstructions() string
+}
+
 // EventDeleter deletes one event; event.ErrNotFound when there is none. The app
 // gives the event service, which also tells the open pages.
 type EventDeleter interface {
@@ -33,11 +38,17 @@ const instructions = "Buggregator is the local debugging server of this project.
 // NewServer creates an MCP server with all Buggregator tools and
 // resources registered, plus the tools of the given providers.
 func NewServer(db *sql.DB, store event.Store, deleter EventDeleter, providers ...ToolProvider) *sdkmcp.Server {
+	about := instructions
+	for _, p := range providers {
+		if i, ok := p.(Instructor); ok {
+			about += " " + i.MCPInstructions()
+		}
+	}
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{
 		Name:    "buggregator",
 		Version: "1.0.0",
 	}, &sdkmcp.ServerOptions{
-		Instructions: instructions,
+		Instructions: about,
 		// The logging capability is what a server without options declares.
 		Capabilities: &sdkmcp.ServerCapabilities{Logging: &sdkmcp.LoggingCapabilities{}},
 		SubscribeHandler: func(_ context.Context, req *sdkmcp.SubscribeRequest) error {
