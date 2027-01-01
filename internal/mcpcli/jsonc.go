@@ -62,7 +62,8 @@ func (f *format) parseJSON(raw []byte, list string) (*text, error) {
 // that every place stays the same.
 func plainJSON(raw []byte) []byte {
 	out := bytes.Clone(raw)
-	comma := -1 // the last one, with nothing but spaces after it
+	value := false // whether one stands before this place
+	comma := -1    // the last one, with nothing but spaces after it
 	blank := func(from, to int) {
 		for i := from; i < to; i++ {
 			if out[i] != '\n' && out[i] != '\r' {
@@ -78,7 +79,7 @@ func plainJSON(raw []byte) []byte {
 					i++
 				}
 			}
-			comma = -1
+			comma, value = -1, true
 		case b == '/' && i+1 < len(out) && (out[i+1] == '/' || out[i+1] == '*'):
 			end, open := "\n", out[i+1] == '/'
 			if !open {
@@ -96,14 +97,17 @@ func plainJSON(raw []byte) []byte {
 			blank(i, n)
 			i = n - 1
 		case b == ',':
-			comma = i
+			if comma = -1; value {
+				comma = i
+			}
+			value = false
 		case b == '}' || b == ']':
 			if comma >= 0 {
 				out[comma] = ' '
 			}
-			comma = -1
+			comma, value = -1, true
 		case !strings.ContainsRune(" \t\r\n", rune(b)):
-			comma = -1
+			comma, value = -1, b != '[' && b != '{'
 		}
 	}
 	return out

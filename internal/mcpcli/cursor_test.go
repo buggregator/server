@@ -102,3 +102,45 @@ func TestCursor_Broken(t *testing.T) {
 		b.has(said, path, "left as it is")
 	}
 }
+
+// What a person wrote by hand between attach and detach stays, and the file
+// stays one that Cursor reads.
+func TestCursor_ByHand(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ old, hand, want string }{
+		"comment after the key":      {`"args": [`, `"args": /* mine */ [`, `"args": /* mine */ []`},
+		"line comment after the key": {`"args": [`, "\"args\": // mine\n[", "\"args\": // mine\n[]"},
+		"comma after a comment":      {`"f"]`, `"f" /* mine */,]`, ""},
+	} {
+		b := newBox(t)
+		path := b.cursorFile(`{"mcpServers": {"f": {"command": "f"}}}`)
+		b.must("", "attach", "cursor", "-yes")
+		hand := strings.Replace(b.read(path), c.old, c.hand, 1)
+		b.write(path, hand)
+		said := b.must("", "detach", "cursor")
+		got := b.read(path)
+		if c.want == "" { // no way back: untouched, with a reason
+			b.has(said, "left as it is")
+			if got != hand {
+				t.Errorf("%s: %s", name, got)
+			}
+			continue
+		}
+		b.has(got, c.want)
+		b.hasNot(got, "mcp-tap")
+	}
+}
+
+// The entry of a record has another name now, and a new server its old one.
+func TestCursor_RenamedThenAttach(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	path := b.cursorFile(`{"mcpServers": {"f": {"command": "f"}}}`)
+	b.must("", "attach", "cursor", "-yes")
+	b.write(path, strings.Replace(b.read(path), `{"f":`, `{"f": {"command": "new"}, "g":`, 1))
+	b.has(b.must("", "attach", "cursor", "-yes"), "1 of 1 changed")
+	b.has(b.must("", "detach", "cursor"), "Put back: 2")
+	if got := b.read(path); got != `{"mcpServers": {"f": {"command": "new"}, "g": {"command": "f"}}}` {
+		t.Error(got)
+	}
+}
