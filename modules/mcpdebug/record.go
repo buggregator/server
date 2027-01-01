@@ -84,6 +84,7 @@ type serverRow struct {
 type face struct {
 	State, Title, Version, Protocol string
 	Tools, Resources, Prompts       sql.NullInt64 // how many
+	Lists                           [3]string     // hashes of those lists, once one was seen
 }
 
 // States of a server: what was last seen of it, nobody asks it. Programs have
@@ -139,6 +140,7 @@ type write struct {
 	run    *runRow
 	call   *callRow
 	start  *startRow
+	list   *listRow
 	parts  []part
 	trace  *roundTrace
 	notify bool // tell the pages about the call
@@ -159,9 +161,10 @@ type recorder struct {
 	mu       sync.Mutex
 	sessions map[string]session
 	open     map[*call]bool
-	waiting  []*call // for a person's answer, oldest first
-	broken   []*call // legacy: the stream ended, the answer may come on another
-	runs     []*run  // oldest first
+	waiting  []*call           // for a person's answer, oldest first
+	broken   []*call           // legacy: the stream ended, the answer may come on another
+	runs     []*run            // oldest first
+	pages    map[string]*pages // lists that are being read, see listed
 }
 
 // session is what initialize said, for the calls after it.
@@ -179,6 +182,7 @@ type server struct {
 	gone        bool // deleted: nothing is recorded any more
 	last        *tap // of a program: the start whose state it has, and when that began
 	lastStarted time.Time
+	key         *credentials // see remember
 }
 
 type run struct {
@@ -213,8 +217,8 @@ type call struct {
 	logs       int
 	shown      time.Time // progress was
 	ended      time.Time
-	left       bool // the agent closed the exchange
-	paged      bool // asks for the next page of a list
+	left       bool   // the agent closed the exchange
+	cursor     string // of the page of a list it asks for
 	// asked are the open questions of a legacy server, by the id of its request.
 	asked map[string]bool
 }
@@ -255,10 +259,14 @@ type link struct {
 	stream *link
 	parent string // the process that started the program, "" when not known
 	traced bool   // the trace id is of the tap
+	source string // who asks: agent or buggregator
+	target string // the address of the server, secrets hidden; "" for a program
+	// stripped: the tap left the contents out, their size is not known.
+	stripped bool
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
-	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now}
+	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: "agent"}
 }
 
 func (l *link) sessionKey() string {
@@ -302,9 +310,9 @@ func (l *link) add(c *call) {
 // request begins a call, or goes on with one that waited for a person.
 func (l *link) request(m *message, p *params) {
 	srv, now := l.srv, l.now()
-	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
+	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, cursor: idKey(p.Cursor)}
 	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name,
-		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
+		Service: !isCall(m.Method), Source: l.source, Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
 		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: l.keep}
 	if m.Method == "subscriptions/listen" {
 		c.State = stateListening
@@ -376,7 +384,7 @@ func (l *link) request(m *message, p *params) {
 			}
 		}
 	}
-	if client != nil {
+	if client != nil && l.source == "agent" {
 		c.Client, c.ClientTitle, c.ClientVersion = start(client.Name, 100), start(client.Title, 100), start(client.Version, 100)
 	}
 
@@ -857,6 +865,11 @@ func (l *link) answer(c *call, m *message) {
 	}
 	var text string
 	var parts []part
+	list := listKindOf(c.Method)
+	var items []listItem
+	if list != nil && state == stateOK && list.in(&res) != nil {
+		items = list.readItems(list.in(&res), c.Content, !l.stripped)
+	}
 	kind := "answer"
 	if c.Content {
 		// In a list of tools «password» is the name of a field.
@@ -921,6 +934,9 @@ func (l *link) answer(c *call, m *message) {
 	} else {
 		c.end(state)
 		l.learn(c, &res)
+		if items != nil {
+			l.listed(c, list, items, nextCursor(res.NextCursor, c.Protocol))
+		}
 	}
 	c.save(parts, true)
 }
@@ -1033,24 +1049,6 @@ func (l *link) learn(c *call, res *result) {
 		row.Transport = "http"
 		if l.sse {
 			row.Transport = "sse"
-		}
-	}
-	if c.State == stateOK && !c.paged {
-		// Of a list in pages only one page is here.
-		count := func(list []json.RawMessage) sql.NullInt64 {
-			whole := idKey(res.NextCursor) == ""
-			if !whole {
-				list = nil
-			}
-			return sql.NullInt64{Int64: int64(len(list)), Valid: whole}
-		}
-		switch c.Method {
-		case "tools/list":
-			row.Tools = count(res.Tools)
-		case "resources/list":
-			row.Resources = count(res.Resources)
-		case "prompts/list":
-			row.Prompts = count(res.Prompts)
 		}
 	}
 	if c.Method != "initialize" && c.Method != "server/discover" || c.State != stateOK {

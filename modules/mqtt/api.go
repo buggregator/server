@@ -61,6 +61,11 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	mux.Handle("GET /api/mqtt/clients/{id}", answer(m.getClient))
 	mux.Handle("GET /api/mqtt/clients/{id}/packets", answer(m.listPackets, "show", "q", "limit", "before", "after"))
 	mux.Handle("GET /api/mqtt/packets/{id}", answer(m.getPacket))
+	mux.Handle("GET /api/mqtt/topics", answer(m.listTopics, "project", "q", "order", "limit", "under"))
+	mux.Handle("GET /api/mqtt/topics/{id}", answer(m.getTopic))
+	mux.Handle("GET /api/mqtt/topics/{id}/messages", answer(m.listMessages, "q", "limit", "before", "after"))
+	mux.Handle("GET /api/mqtt/topics/{id}/numbers", answer(m.listNumbers, "field", "range"))
+	mux.Handle("GET /api/mqtt/messages/{id}", answer(m.getMessage))
 	mux.Handle("DELETE /api/mqtt/messages", answer(m.deleteAll, "project"))
 }
 
@@ -122,6 +127,22 @@ func number(q url.Values, name string) (int64, error) {
 func pageLimit(q url.Values, usual int64) (int, error) {
 	n, err := number(q, "limit")
 	return int(min(cmp.Or(n, usual), 500)), err
+}
+
+// cursors are the places a page begins at: before an id, or after one.
+func cursors(q url.Values) (before, after int64, newer bool, err error) {
+	if before, err = number(q, "before"); err != nil {
+		return 0, 0, false, err
+	}
+	if newer = q.Get("after") != ""; newer {
+		if after, err = strconv.ParseInt(q.Get("after"), 10, 64); err != nil || after < 0 {
+			return 0, 0, false, inputError("after must be an id, or 0")
+		}
+		if before != 0 {
+			return 0, 0, false, inputError("before or after, not both")
+		}
+	}
+	return before, after, newer, nil
 }
 
 func like(s string) string {
@@ -566,18 +587,9 @@ func (m *Module) listPackets(r *http.Request, q url.Values) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	before, err := number(q, "before")
+	before, after, newer, err := cursors(q)
 	if err != nil {
 		return nil, err
-	}
-	after, newer := int64(0), q.Get("after") != ""
-	if newer {
-		if after, err = strconv.ParseInt(q.Get("after"), 10, 64); err != nil || after < 0 {
-			return nil, inputError("after must be the id of a packet, or 0")
-		}
-		if before != 0 {
-			return nil, inputError("before or after, not both")
-		}
 	}
 	var there int
 	if err := m.db.QueryRowContext(r.Context(), `SELECT 1 FROM mqtt_clients WHERE id = ?`, client).Scan(&there); err != nil {
@@ -692,6 +704,11 @@ func (m *Module) payload(ctx context.Context, message int64) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return content(body, size), nil
+}
+
+// content is what is kept of size bytes, as the API shows it.
+func content(body []byte, size int64) map[string]any {
 	whole := size == int64(len(body))
 	out := map[string]any{"text": nil, "base64": nil, "size": size, "truncated": !whole}
 	if text, ok := asText(body, whole); ok {
@@ -699,7 +716,7 @@ func (m *Module) payload(ctx context.Context, message int64) (any, error) {
 	} else {
 		out["base64"] = base64.StdEncoding.EncodeToString(body)
 	}
-	return out, nil
+	return out
 }
 
 // sizeOf reads the size of a packet from its first bytes; null when they do not
