@@ -16,6 +16,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/auth"
 	"github.com/buggregator/server/v2/internal/frontend"
+	"github.com/buggregator/server/v2/internal/mqttwire"
 	"gopkg.in/yaml.v3"
 )
 
@@ -155,8 +156,12 @@ type MQTTConfig struct {
 	MaxMessages int    `yaml:"max_messages"` // kept of one topic, default 1000
 }
 
-// On reports whether there is anything to listen for.
-func (c MQTTConfig) On() bool { return c.Addr != "" && c.Upstream != "" }
+// On reports whether the port is listened on: an upstream that cannot be used
+// leaves it closed.
+func (c MQTTConfig) On() bool {
+	_, err := mqttwire.Upstream(c.Upstream)
+	return c.Addr != "" && err == nil
+}
 
 // MCPDebugConfig configures the debugger of MCP servers.
 type MCPDebugConfig struct {

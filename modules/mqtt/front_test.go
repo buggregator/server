@@ -227,7 +227,7 @@ func TestStart(t *testing.T) {
 		"mosquitto": "mosquitto:1883", " mqtt://me:pw@broker:1884/ ": "broker:1884", "[::1]:1883": "[::1]:1883",
 		"mqtts://broker": "", "ws://broker": "", "mqtt://": "", ":1883": "",
 	} {
-		got, err := parseUpstream(in)
+		got, err := mqttwire.Upstream(in)
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%q is %q, %v; want %q", in, got, err, want)
 		}

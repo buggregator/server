@@ -9,8 +9,6 @@ import (
 	"embed"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"strings"
 	"time"
 
@@ -56,34 +54,13 @@ func New(cfg Config) *Module {
 	if cfg.Addr == "" || strings.TrimSpace(cfg.Upstream) == "" {
 		return m
 	}
-	upstream, err := parseUpstream(cfg.Upstream)
+	upstream, err := mqttwire.Upstream(cfg.Upstream)
 	if err != nil { // without the address: a login may stand in it
 		slog.Warn("mqtt.upstream cannot be used, the MQTT port stays closed", "err", err)
 		return m
 	}
 	m.front = &front{addr: cfg.Addr, upstream: upstream, record: m.record}
 	return m
-}
-
-// parseUpstream returns host and port of the broker. A login in the address is
-// left out: each app signs in for itself.
-func parseUpstream(v string) (string, error) {
-	v = strings.TrimSpace(v)
-	if !strings.Contains(v, "://") {
-		v = "mqtt://" + v
-	}
-	u, err := url.Parse(v)
-	if err != nil || u.Hostname() == "" {
-		return "", fmt.Errorf("it must be host:port or mqtt://host:port")
-	}
-	if u.Scheme != "mqtt" && u.Scheme != "tcp" {
-		return "", fmt.Errorf("%s:// is not supported, only mqtt://", u.Scheme)
-	}
-	port := u.Port()
-	if port == "" {
-		port = "1883"
-	}
-	return net.JoinHostPort(u.Hostname(), port), nil
 }
 
 func (m *Module) Name() string { return "MQTT" }
@@ -100,6 +77,7 @@ func (m *Module) OnInit(db *sql.DB) error {
 		return fmt.Errorf("mqtt: %w", err)
 	}
 	m.queue = batch.New(10_000, 32<<20, 1000, 100*time.Millisecond, m.store)
+	m.goOn()
 	return nil
 }
 

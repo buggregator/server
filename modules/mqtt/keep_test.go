@@ -1,0 +1,150 @@
+package mqtt
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/mqttwire"
+)
+
+func heapMB() int64 {
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc) >> 20
+}
+
+func signIn(l *link, name string, w *mqttwire.Will) frame {
+	return frame{link: l, at: l.at, packet: &mqttwire.Packet{Type: mqttwire.Connect, Connect: &mqttwire.ConnectInfo{Version: 4, ClientID: name, Will: w}}}
+}
+
+// Stored contents do not stay in memory with their unanswered packets.
+func TestContentsLeaveMemory(t *testing.T) {
+	m := &Module{db: openDB(t), rec: newRecorder("default", 1000)}
+	before := heapMB()
+	l := &link{addr: "10.0.0.1:1", at: time.Now()}
+	m.store([]frame{signIn(l, "worker", nil)})
+	for i := range 60 {
+		body := []byte(strings.Repeat(fmt.Sprintf("%08d", i), 32<<10)) // 256 KiB
+		m.store([]frame{{link: l, at: l.at, packet: &mqttwire.Packet{Dir: mqttwire.Down, Type: mqttwire.Publish, QoS: 1, ID: uint16(i + 1),
+			Topic: "jobs", Content: body, ContentSize: int64(len(body))}}})
+		if _, err := m.db.Exec(`DELETE FROM mqtt_messages`); err != nil { // the database is in memory too
+			t.Fatal(err)
+		}
+	}
+	if got := heapMB() - before; got > 10 {
+		t.Errorf("60 stored messages without an answer hold %d MB", got)
+	}
+	runtime.KeepAlive(m)
+}
+
+// A subscription in a batch that fails is written with the next one.
+func TestSubscriptionAfterFailedBatch(t *testing.T) {
+	s := newStand(t)
+	a := s.app(4, "a", options{})
+	s.m.queue.Flush()
+	if _, err := s.db.Exec(`CREATE TRIGGER broken BEFORE INSERT ON mqtt_packets BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
+	a.subscribe("shop/orders")
+	s.m.queue.Flush()
+	if _, err := s.db.Exec(`DROP TRIGGER broken`); err != nil {
+		t.Fatal(err)
+	}
+	a.publish("x", "1", 1)
+	if got := s.rows(`SELECT filter FROM mqtt_subs`); len(got) != 1 {
+		t.Errorf("subscriptions of the connected client: %q", got)
+	}
+}
+
+// A late will does not write the link of a dropped client again.
+func TestLinkOfDroppedClient(t *testing.T) {
+	m := &Module{db: openDB(t), rec: newRecorder("default", 1000)}
+	m.rec.caps.clients = 1
+	at := time.Now()
+	a, b := &link{addr: "10.0.0.1:1", at: at}, &link{addr: "10.0.0.1:2", at: at.Add(time.Second)}
+	m.store([]frame{signIn(a, "a", &mqttwire.Will{Topic: "w", Content: []byte("gone")}), {link: a, at: at, end: &ending{}}})
+	m.store([]frame{signIn(b, "b", nil)})
+	m.store([]frame{{link: b, at: b.at, packet: &mqttwire.Packet{Dir: mqttwire.Down, Type: mqttwire.Publish, Topic: "w", Content: []byte("gone"), ContentSize: 4}}})
+	var n int
+	if err := m.db.QueryRow(`SELECT COUNT(*) FROM mqtt_links WHERE client_id NOT IN (SELECT id FROM mqtt_clients)`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d links without a client, %v", n, err)
+	}
+}
+
+// Many large messages go in slices, also when nothing else comes, and those
+// left over from the last run.
+func TestPurgeInSlices(t *testing.T) {
+	db := openDB(t)
+	fill := func(topic, n int) {
+		t.Helper()
+		if _, err := db.Exec(`WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < ?)
+			INSERT INTO mqtt_messages (topic_id, n, at, by, qos, retain, kind, size, body) SELECT ?, n, 1, 'link', 0, 0, 'bytes', ?, 'x' FROM k`, n, topic, maxStored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(topic int) (n int) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT COUNT(*) FROM mqtt_messages WHERE topic_id = ?`, topic).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := db.Exec(`INSERT INTO mqtt_topics (id, project, name, count, first_at, last_at) VALUES (1, 'default', 'kept', 300, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	fill(1, 300)
+	fill(5, 300) // its topic is gone
+	r := newRecorder("default", 10)
+	if err := r.restore(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if r.lastTopic != 5 || len(r.purges) != 1 {
+		t.Fatalf("last topic %d, to delete %v", r.lastTopic, r.purges)
+	}
+	m := &Module{db: db, rec: r}
+	l := &link{addr: "10.0.0.1:1", at: time.Now()}
+	m.store([]frame{signIn(l, "a", nil), {link: l, at: l.at, packet: &mqttwire.Packet{Type: mqttwire.Publish, Topic: "kept", Content: []byte("x"), ContentSize: 1}}})
+	const slice = purgeBytes / maxStored
+	if kept, gone := count(1), count(5); kept != 301-slice || gone != 300 {
+		t.Errorf("after one batch: %d and %d, a slice is %d", kept, gone, slice)
+	}
+	for range 3 {
+		m.store([]frame{{at: l.at}}) // what goOn puts
+	}
+	if kept, gone := count(1), count(5); kept != 10 || gone != 0 || len(r.purges) != 0 {
+		t.Errorf("in the end: %d and %d, to delete %v", kept, gone, r.purges)
+	}
+}
+
+// The module deletes what the last run left without any traffic.
+func TestPurgeGoesOn(t *testing.T) {
+	db := openDB(t)
+	if _, err := db.Exec(`WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 5500)
+		INSERT INTO mqtt_messages (topic_id, n, at, by, qos, retain, kind, size, body) SELECT 7, n, 1, 'link', 0, 0, 'word', 1, 'x' FROM k`); err != nil {
+		t.Fatal(err)
+	}
+	s := startStand(t, db, nil, "127.0.0.1:1")
+	s.until([]string{"0"}, `SELECT COUNT(*) FROM mqtt_messages`)
+}
+
+// A message that is too long to hold and ends half way is no good one.
+func TestLongMessageBreaksOff(t *testing.T) {
+	s := newStand(t)
+	c, err := net.Dial("tcp", s.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	raw := publishBytes(4, "big", strings.Repeat("x", 3<<20), 1, 3, 0)
+	_, _ = c.Write(connectBytes(4, "a", options{}))
+	_, _ = c.Write(raw[:2<<20])
+	_ = c.(*net.TCPConn).CloseWrite() // Close could take back what was sent
+	s.until([]string{`1 {"error":"` + mqttwire.ErrCut.Error() + `"}`}, `SELECT bad, info FROM mqtt_packets WHERE type = 'PUBLISH'`)
+}

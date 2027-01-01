@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"math"
 	"net"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ const (
 	// The broker names a client without a name in its CONNACK. So many packets
 	// wait for it.
 	maxHeld = 100
+	// maxLate is how many updates of stored rows wait for the next batch after
+	// one that failed.
+	maxLate = 50_000
 )
 
 // caps are how many rows are kept: packets and links of one client, messages
@@ -53,6 +57,10 @@ type recorder struct {
 
 	lastClient, lastLink, lastTopic, lastMessage, lastPacket int64
 
+	// Messages to delete: of a topic by its id, up to their n. They go in
+	// slices, a batch at a time, and their topic may be gone already.
+	purges map[int64]int64
+
 	changes
 }
 
@@ -63,11 +71,20 @@ type changes struct {
 	dirtyTopics  map[*topic]bool
 	messages     []*message
 	packets      []*packet
-	acks         []*packet // answered ones that are stored
-	heard        []*message
-	subs         []sub
+	updates
 
 	goneClients, goneTopics []int64
+	purged                  []int64 // those of purges that are done
+}
+
+// updates are of rows that may be stored already. They outlive a batch that
+// failed.
+type updates struct {
+	acks  []*packet // answered ones
+	heard []*message
+	subs  []sub
+	wills []*link // sent after all else of the link was stored
+	cuts  []*packet
 }
 
 type client struct {
@@ -81,7 +98,8 @@ type client struct {
 	links, sent, recv        int64
 	refused, breaks, packets int64
 	first, last              time.Time
-	open                     int // links, taken or not
+	open                     int  // links, taken or not
+	gone                     bool // over the cap: nothing of it is written any more
 }
 
 // link is one connection. The front makes it with addr and at, the rest is the
@@ -117,7 +135,8 @@ type link struct {
 	waiting map[ackKey]*packet
 	asked   map[uint16][]mqttwire.Filter // SUBSCRIBE without an answer
 	filters map[string]bool
-	trimmed bool // older ones were deleted when it began
+	trimmed bool       // older ones were deleted when it began
+	long    [2]*packet // the last PUBLISH of each direction, if it was not read whole
 }
 
 // ackKey is a PUBLISH that waits for its answer.
@@ -222,6 +241,7 @@ func (i info) String() string {
 func newRecorder(project string, maxMessages int) *recorder {
 	r := &recorder{project: project,
 		caps:    caps{messages: maxMessages, packets: 5000, links: 200, clients: 2000, topics: 10_000},
+		purges:  map[int64]int64{},
 		clients: map[string]*client{}, topics: map[string]*topic{}, ties: map[tie]*message{}, wills: map[willKey][]*link{}}
 	r.dirtyClients, r.dirtyLinks, r.dirtyTopics = map[*client]bool{}, map[*link]bool{}, map[*topic]bool{}
 	return r
@@ -304,6 +324,13 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 func (r *recorder) row(l *link, f frame) {
 	c := l.client
 	r.dirtyClients[c], r.dirtyLinks[l] = true, true
+	if f.cut {
+		if p := l.long[f.dir]; p != nil {
+			p.bad = true
+			r.cuts = append(r.cuts, p)
+		}
+		return
+	}
 	if f.packet == nil {
 		r.end(l, f)
 		return
@@ -335,7 +362,7 @@ func (r *recorder) row(l *link, f frame) {
 		row.bad, i.Error = true, p.Err.Error()
 	}
 	if len(p.Codes) == 1 && p.Err == nil {
-		row.code = &p.Codes[0]
+		row.code = new(p.Codes[0])
 		row.bad = *row.code >= 0x80
 	}
 	switch p.Type {
@@ -373,7 +400,12 @@ func (r *recorder) row(l *link, f frame) {
 			l.refusal, l.reason = &code, p.Props.Text(mqttwire.ReasonString)
 		}
 	case mqttwire.Publish:
-		row.qos, row.retain, row.again, row.size = p.QoS, p.Retain, p.Dup, &p.ContentSize
+		// A copy: a pointer into the packet would keep its content in memory.
+		row.qos, row.retain, row.again, row.size = p.QoS, p.Retain, p.Dup, new(p.ContentSize)
+		l.long[p.Dir] = nil
+		if p.Partial {
+			l.long[p.Dir] = row
+		}
 		if p.Err != nil {
 			if p.Topic != "" {
 				i.Note = map[string]any{"topic": clean(p.Topic)}
@@ -545,7 +577,9 @@ func (r *recorder) source(l *link, f frame, key tie) *message {
 		}
 		r.dropWill(sender)
 		sender.willSent = f.at
-		r.dirtyLinks[sender] = true
+		if !r.dirtyLinks[sender] { // its row may be deleted by now, and must not come back
+			r.updates.wills = append(r.updates.wills, sender)
+		}
 		m := r.message(f, key, "will", sender.client, tieTime)
 		m.unsure = sender.ended.IsZero() || len(from) > 1
 		return m
@@ -622,6 +656,7 @@ func (r *recorder) end(l *link, f frame) {
 		by = "broker"
 	}
 	l.ended, l.endedBy, l.reason, l.refusal = f.at, by, clean(reason), code
+	clear(l.waiting)
 	c.open--
 	if l.taken {
 		if c.live--; c.live == 0 {
@@ -679,6 +714,7 @@ func (r *recorder) forget(now time.Time) {
 		if r.ties[m.key] == m {
 			delete(r.ties, m.key)
 		}
+		m.hearers = nil
 	}
 	clear(r.tieLine[:n])
 	r.tieLine = r.tieLine[n:]
@@ -691,14 +727,11 @@ func (r *recorder) forget(now time.Time) {
 	})
 
 	if over := len(r.topics) - r.caps.topics; over > 0 {
-		rows := int64(0)
 		for _, t := range oldest(maps.Values(r.topics), func(t *topic) time.Time { return t.last }, over) {
-			if rows += min(t.count, int64(r.caps.messages)); rows > 5000 && len(r.goneTopics) > 0 {
-				break // the rest goes with the next batches
-			}
 			delete(r.topics, t.name)
 			delete(r.dirtyTopics, t)
 			r.goneTopics = append(r.goneTopics, t.id)
+			r.purges[t.id] = math.MaxInt64
 		}
 	}
 	if over := len(r.clients) - r.caps.clients; over > 0 {
@@ -715,7 +748,7 @@ func (r *recorder) forget(now time.Time) {
 				break
 			}
 			delete(r.clients, c.name)
-			delete(r.dirtyClients, c)
+			c.gone = true
 			r.goneClients = append(r.goneClients, c.id)
 		}
 	}
