@@ -70,7 +70,12 @@ func parseTOML(raw []byte) (*text, error) {
 	t := &text{raw: raw, servers: map[string]*textServer{}}
 	var doc map[string]any
 	if err := toml.Unmarshal(raw, &doc); err != nil {
-		return nil, err
+		var wrong *toml.DecodeError
+		if errors.As(err, &wrong) { // its words may have a value in them
+			line, _ := wrong.Position()
+			return nil, fmt.Errorf("line %d is no valid TOML", line)
+		}
+		return nil, errors.New("it is no valid TOML")
 	}
 	servers, ok := doc[tomlServers].(map[string]any)
 	if !ok && doc[tomlServers] != nil {
@@ -278,6 +283,38 @@ func mark(r *record, e entry) string {
 	return entry{}.with(map[string]any{"command": command[:r.Tap+1]}).hash()
 }
 
+var errComment = errors.New("there is a comment among the words of Buggregator")
+
+// onlyWords reports whether a piece of a list has nothing but these words and
+// commas: what else is there, a person wrote.
+func (t *text) onlyWords(piece span, words []span) bool {
+	at := piece.from
+	for _, w := range append(slices.Clone(words), span{piece.to, piece.to}) {
+		if len(bytes.Trim(t.raw[at:w.from], ", \t\r\n")) > 0 {
+			return false
+		}
+		at = w.to
+	}
+	return true
+}
+
+// ours is the name of the entry a record is of, "" for none. The person may have
+// given it another one.
+func (t *text) ours(r *record) string {
+	if srv := t.servers[r.Name]; srv != nil {
+		if mark(r, srv.entry) == r.Wrote {
+			return r.Name
+		}
+		return ""
+	}
+	for name, srv := range t.servers {
+		if mark(r, srv.entry) == r.Wrote {
+			return name
+		}
+	}
+	return ""
+}
+
 // detach is the file with the old entry, for an entry that is still ours.
 func (t *text) detach(r *record) ([]byte, error) {
 	srv := t.servers[r.Name]
@@ -303,18 +340,21 @@ func (t *text) detach(r *record) ([]byte, error) {
 	if at.value.to <= args.key {
 		between = strings.TrimSpace(string(t.raw[at.value.to:args.key]))
 	}
+	whole := r.NoArgs && len(args.items) == r.Tap+1 && at.value.to <= args.key && (between == "" || between == ",") &&
+		t.onlyWords(span{args.value.from + 1, args.value.to - 1}, args.items)
+	next := bytes.TrimLeft(rest, " \t\r\n")
 	switch {
-	case len(args.items) > r.Tap+1:
-		next := bytes.TrimLeft(rest, " \t\r\n")
-		if next[0] != ',' { // a comment came in
-			return nil, errNoWayBack
-		}
+	case whole:
+		out = span{at.value.to, args.value.to}
+	case !t.onlyWords(out, args.items[:r.Tap+1]):
+		return nil, errComment
+	case next[0] == ',':
 		out.to += len(rest) - len(next) + 1
-		if t.raw[out.to] == ' ' {
+		if len(args.items) > r.Tap+1 && t.raw[out.to] == ' ' {
 			out.to++
 		}
-	case r.NoArgs && at.value.to <= args.key && (between == "" || between == ","):
-		out = span{at.value.to, args.value.to}
+	case len(args.items) > r.Tap+1:
+		return nil, errComment
 	}
 	back := t.with(splice{at.value, string(t.raw[command.from:command.to])}, splice{out, ""})
 	if was, err := parseTOML(back); err != nil || !was.same(t, r.Name) {
@@ -403,17 +443,20 @@ func (a *textAgent) put(s *settings, st *state, ch *change) (why string, err err
 	return "", errors.Join(err, st.save())
 }
 
-func (a *textAgent) beforeBack(_ *settings, mine []*record) error {
-	if len(mine) == 0 {
-		return nil
+func (a *textAgent) beforeBack(s *settings, mine []*record) error {
+	if slices.ContainsFunc(mine, func(r *record) bool { return s.text.ours(r) != "" }) {
+		return a.mayWrite()
 	}
-	return a.mayWrite()
+	return nil // there is nothing to write
 }
 
 func (a *textAgent) takeBack(st *state, r *record) (why string, err error) {
 	t, err := readText(a.path)
 	if err != nil {
 		return "", err
+	}
+	if name := t.ours(r); name != "" && st.find(a.c.goos, &settings{path: r.Config, dir: r.Dir}, name) == nil {
+		r.Name = name
 	}
 	srv := t.servers[r.Name]
 	switch {

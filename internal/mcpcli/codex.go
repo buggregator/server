@@ -62,10 +62,11 @@ func (x *codex) settings() (*settings, error) {
 		s.user[name] = codexEntry(srv.entry)
 	}
 
-	// Codex lays these files over the user's one key by key: a program of ours
-	// with the arguments of another entry would not start.
+	// Codex lays these files and the user's one over each other, key by key: a
+	// program of ours with the arguments of another entry would not start, and
+	// one whose arguments stand elsewhere would lose them.
 	etc := x.c.codexEtc()
-	over := []string{filepath.Join(etc, "managed_config.toml")}
+	over := []string{filepath.Join(etc, "config.toml"), filepath.Join(etc, "managed_config.toml")}
 	profiles, _ := filepath.Glob(filepath.Join(x.c.codexDir(), "*.config.toml"))
 	over = append(over, profiles...)
 	for _, dir := range inRepository(x.c.cwd) {
@@ -135,7 +136,7 @@ func (x *codex) refuses(s *settings, name string, e entry, from string) (why str
 	case from == fromProject:
 		return "it stands in " + s.over[name] + ", which goes before your own settings and is usually shared with others"
 	case s.over[name] != "":
-		return "it stands in " + s.over[name] + " too, which Codex lays over your own settings"
+		return "it stands in " + s.over[name] + " too, and Codex makes one server of both"
 	case string(e["enabled"]) == "false":
 		return "you switched it off"
 	case place != "local":
