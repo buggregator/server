@@ -108,6 +108,11 @@ func (c *cli) plan(a agent, s *settings, st *state) (changes []*change, stay []l
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, r := range st.Entries {
+		if s.text != nil && r.in(c.goos, s) {
+			s.text.follow(c.goos, st, r) // else its record goes with a new entry of the old name
+		}
+	}
 	for _, name := range c.only {
 		r := st.find(c.goos, s, name) // one taken out is named below
 		if e, _ := s.find(name); e == nil && (r == nil || r.Before == nil) {

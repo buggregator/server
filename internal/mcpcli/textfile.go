@@ -230,6 +230,13 @@ func (t *text) ours(r *record) string {
 	return ""
 }
 
+// follow gives a record the name its entry has now.
+func (t *text) follow(goos string, st *state, r *record) {
+	if name := t.ours(r); name != "" && st.find(goos, &settings{path: r.Config, dir: r.Dir}, name) == nil {
+		r.Name = name
+	}
+}
+
 // detach is the file with the old entry, for an entry that is still ours.
 func (t *text) detach(r *record) ([]byte, error) {
 	srv := t.servers[r.Name]
@@ -256,6 +263,7 @@ func (t *text) detach(r *record) ([]byte, error) {
 		between = strings.TrimSpace(string(t.raw[at.value.to:args.key]))
 	}
 	whole := r.NoArgs && len(args.items) == r.Tap+1 && at.value.to <= args.key && (between == "" || between == ",") &&
+		!bytes.ContainsAny(t.raw[args.last:args.value.from], "/#") &&
 		t.onlyWords(span{args.value.from + 1, args.value.to - 1}, args.items)
 	next := bytes.TrimLeft(rest, " \t\r\n")
 	switch {
@@ -370,9 +378,7 @@ func (a *textAgent) takeBack(st *state, r *record) (why string, err error) {
 	if err != nil {
 		return "", err
 	}
-	if name := t.ours(r); name != "" && st.find(a.c.goos, &settings{path: r.Config, dir: r.Dir}, name) == nil {
-		r.Name = name
-	}
+	t.follow(a.c.goos, st, r)
 	srv := t.servers[r.Name]
 	switch {
 	case srv == nil:
