@@ -47,8 +47,8 @@ type ending struct {
 // It implements tcp.Starter.
 type front struct {
 	addr     string
-	upstream string // host:port
-	record   func(frame)
+	upstream string           // host:port
+	record   func(frame) bool // false: dropped
 
 	ln    net.Listener
 	ctx   context.Context // done: stop
@@ -160,12 +160,12 @@ func (f *front) serve(app net.Conn) {
 				return
 			}
 			// Before Pass: an answer must not be recorded before its question.
-			f.put(frame{link: l, at: time.Now(), packet: stored(p)})
+			taken := f.put(frame{link: l, at: time.Now(), packet: stored(p)})
 			if err := r.Pass(dst); err != nil {
 				end(1 - dir) // what dst has still to say goes on
 				return
 			}
-			if p.Type == mqttwire.Publish && p.Partial && p.Err == mqttwire.ErrCut { // known only now
+			if taken && p.Type == mqttwire.Publish && p.Partial && p.Err == mqttwire.ErrCut { // known only now
 				f.put(frame{link: l, at: time.Now(), cut: true, dir: dir})
 			}
 		}
@@ -176,13 +176,13 @@ func (f *front) serve(app net.Conn) {
 }
 
 // put records without ever failing the connection.
-func (f *front) put(fr frame) {
+func (f *front) put(fr frame) (taken bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("mqtt: cannot record a packet", "panic", p)
 		}
 	}()
-	f.record(fr)
+	return f.record(fr)
 }
 
 // stored is a copy of the packet that stays when its bytes are gone, with the
