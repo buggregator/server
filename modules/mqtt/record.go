@@ -143,7 +143,7 @@ type link struct {
 	waiting map[ackKey]*packet
 	asked   map[uint16][]mqttwire.Filter // SUBSCRIBE without an answer
 	filters map[string]sub
-	trimmed bool       // older ones were deleted when it began
+	trimmed bool       // those over the cap were deleted since it began, or ended
 	long    [2]*packet // the last PUBLISH of each direction, if it was not read whole
 }
 
@@ -667,7 +667,7 @@ func (r *recorder) end(l *link, f frame) {
 		by = "broker"
 	}
 	l.ended, l.endedBy, l.reason, l.refusal = f.at, by, clean(reason), code
-	clear(l.waiting)
+	l.trimmed = false // it may be over the cap itself, and could not go before
 	c.open--
 	delete(r.online, l)
 	if l.taken {

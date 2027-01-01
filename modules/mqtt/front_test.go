@@ -135,7 +135,7 @@ func TestRecordFails(t *testing.T) {
 	if s.m.queue.Dropped() == 0 {
 		t.Error("the loss is not counted")
 	}
-	s.m.front.record = func(frame) { panic("boom") }
+	s.m.front.record = func(frame) bool { panic("boom") }
 	b := s.app(4, "shop-2", options{})
 	b.publish("x", "4", 1)
 }

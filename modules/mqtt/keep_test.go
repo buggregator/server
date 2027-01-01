@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net"
 	"runtime"
 	"strings"
@@ -193,5 +194,84 @@ func TestClearInSlices(t *testing.T) {
 	}
 	if rows := left("mqtt_messages") + left("mqtt_packets"); rows != 0 || len(r.purges) != 0 {
 		t.Errorf("in the end: %d rows, to delete %v", rows, r.purges)
+	}
+}
+
+// An app that leaves right after its message: the answer of the broker comes
+// after the end, and counts.
+func TestAnswerAfterGoodbye(t *testing.T) {
+	s := newStand(t)
+	const n = 30
+	for i := range n {
+		c, err := net.Dial("tcp", s.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write(connectBytes(4, fmt.Sprint("php", i), options{}))
+		if _, err := io.ReadFull(c, make([]byte, 4)); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write(append(publishBytes(4, "orders", fmt.Sprint(i), 1, 7, 0), 0xe0, 0))
+		c.Close()
+	}
+	s.until([]string{fmt.Sprint(n, " ", n)}, `SELECT COUNT(*), COUNT(ack_us) FROM mqtt_packets WHERE type = 'PUBLISH'`)
+}
+
+// The same in frames, with no timing in it.
+func TestAnswerAfterEnd(t *testing.T) {
+	m := bare(openDB(t), newRecorder("default", 1000))
+	at := time.Now()
+	l := &link{addr: "10.0.0.1:1", at: at}
+	m.store([]frame{signIn(l, "a", nil),
+		{link: l, at: at, packet: &mqttwire.Packet{Dir: mqttwire.Up, Type: mqttwire.Publish, QoS: 1, ID: 7, Topic: "x", Content: []byte("1"), ContentSize: 1}},
+		{link: l, at: at, end: &ending{side: mqttwire.Up}},
+		{link: l, at: at.Add(2 * time.Millisecond), packet: &mqttwire.Packet{Dir: mqttwire.Down, Type: mqttwire.Puback, ID: 7, Codes: []byte{0}}}})
+	var n int
+	if err := m.db.QueryRow(`SELECT COUNT(ack_us) FROM mqtt_packets WHERE type = 'PUBLISH'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d answers, %v", n, err)
+	}
+}
+
+// The record of a message that breaks off is dropped: the one before it stays good.
+func TestDroppedMessageBreaksOff(t *testing.T) {
+	s := newStand(t)
+	record, seen := s.m.front.record, 0
+	s.m.front.record = func(f frame) bool {
+		if f.packet != nil && f.packet.Type == mqttwire.Publish {
+			if seen++; seen == 2 {
+				return false
+			}
+		}
+		return record(f)
+	}
+	c, err := net.Dial("tcp", s.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	raw := publishBytes(4, "big", strings.Repeat("x", 3<<20), 0, 0, 0)
+	_, _ = c.Write(connectBytes(4, "a", options{}))
+	_, _ = c.Write(raw)
+	_, _ = c.Write(raw[:2<<20])
+	_ = c.(*net.TCPConn).CloseWrite()
+	s.until([]string{"PUBLISH 0", "closed 1"}, `SELECT type, bad FROM mqtt_packets WHERE type IN ('PUBLISH', 'closed') ORDER BY id`)
+}
+
+// A link that ends when newer ones are there already goes at once.
+func TestOldLinkEndsLate(t *testing.T) {
+	m := bare(openDB(t), newRecorder("default", 1000))
+	m.rec.caps.links = 1
+	var links []*link
+	for range 3 {
+		l := &link{addr: "10.0.0.1:1", at: time.Now()}
+		links = append(links, l)
+		m.store([]frame{signIn(l, "a", nil)})
+	}
+	for _, l := range links[:2] { // the second one began over the cap
+		m.store([]frame{{link: l, at: l.at, end: &ending{}}})
+	}
+	var n int
+	if err := m.db.QueryRow(`SELECT COUNT(*) FROM mqtt_links`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d links, %v", n, err)
 	}
 }

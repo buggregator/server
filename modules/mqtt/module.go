@@ -125,11 +125,11 @@ func (m *Module) Close() {
 
 // record never waits: a full queue drops the record of a message. The other
 // packets are few and small, and what comes later needs them.
-func (m *Module) record(f frame) {
+func (m *Module) record(f frame) bool {
 	size, must := 256, true
 	if p := f.packet; p != nil {
 		size += int(min(p.Size, mqttwire.MaxHeld))
 		must = p.Type != mqttwire.Publish && size < 64<<10
 	}
-	m.queue.Put(f, size, must)
+	return m.queue.Put(f, size, must)
 }
