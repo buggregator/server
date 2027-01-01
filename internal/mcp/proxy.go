@@ -40,7 +40,7 @@ func RunProxy(socketPath string) error {
 // The end of the input is not passed on: the server refuses what it has not
 // begun by then.
 func bridge(conn io.ReadWriter, in io.Reader, out io.Writer, limit time.Duration) error {
-	o := &owed{ids: map[any]bool{}, changed: make(chan struct{}, 1)}
+	o := &owed{ids: map[any]int{}, changed: make(chan struct{}, 1)}
 	sent, received := make(chan error, 1), make(chan error, 1)
 	go func() { sent <- o.send(conn, in) }()
 	go func() { received <- o.receive(out, conn) }()
@@ -71,17 +71,29 @@ func bridge(conn io.ReadWriter, in io.Reader, out io.Writer, limit time.Duration
 	return failed
 }
 
-// owed are the ids of the requests without an answer yet.
+// owed are the requests without an answer yet: how many there are of each id. An
+// id is not to be used twice, but a script may do it, and is owed two answers.
 type owed struct {
 	mu      sync.Mutex
-	ids     map[any]bool
+	ids     map[any]int
 	changed chan struct{} // an answer came
 }
 
 func (o *owed) count() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return len(o.ids)
+	n := 0
+	for _, of := range o.ids {
+		n += of
+	}
+	return n
+}
+
+// settle takes one request with the id off. The caller holds the lock.
+func (o *owed) settle(id any) {
+	if o.ids[id]--; o.ids[id] <= 0 {
+		delete(o.ids, id)
+	}
 }
 
 // send passes the input on. A request is noted before it is sent, so that its
@@ -163,12 +175,12 @@ func (o *owed) note(raw []byte, client bool) {
 			_ = json.Unmarshal(m.Params, &p)
 			switch p.RequestID.(type) {
 			case string, float64:
-				delete(o.ids, p.RequestID)
+				o.settle(p.RequestID)
 			}
 		case client && m.Method != "" && m.ID != nil:
-			o.ids[m.ID] = true
+			o.ids[m.ID]++
 		case !client && m.Method == "" && m.ID != nil:
-			delete(o.ids, m.ID)
+			o.settle(m.ID)
 		}
 	}
 	if !client {

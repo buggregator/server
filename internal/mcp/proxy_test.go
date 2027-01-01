@@ -135,3 +135,28 @@ func TestBridge_OpenInput(t *testing.T) {
 		t.Errorf("%v, out = %q", err, out)
 	}
 }
+
+// Two requests with the same id: each has an answer of its own.
+func TestBridge_SameID(t *testing.T) {
+	t.Parallel()
+	in := ask + ask
+	answer := `{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"
+	for name, c := range map[string]struct {
+		answers int
+		fails   bool
+	}{"both answered": {2, false}, "one answered": {1, true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, done := startBridge(t, strings.NewReader(in), 300*time.Millisecond, func(conn net.Conn) {
+				_, _ = io.ReadFull(conn, make([]byte, len(in)))
+				for range c.answers {
+					time.Sleep(30 * time.Millisecond)
+					_, _ = io.WriteString(conn, answer)
+				}
+			})
+			if err := ended(t, done); (err != nil) != c.fails || strings.Count(out.String(), "result") != c.answers {
+				t.Errorf("%v, out = %q", err, out)
+			}
+		})
+	}
+}
