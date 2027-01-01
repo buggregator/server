@@ -88,6 +88,7 @@ type params struct {
 	ProtocolVer    string          `json:"protocolVersion"` // initialize
 	ClientInfo     *clientInfo     `json:"clientInfo"`      // initialize
 	RequestID      json.RawMessage `json:"requestId"`       // notifications/cancelled
+	Cursor         json.RawMessage `json:"cursor"`          // the next page of a list
 	Meta           struct {
 		Version       string          `json:"io.modelcontextprotocol/protocolVersion"`
 		Client        *clientInfo     `json:"io.modelcontextprotocol/clientInfo"`
@@ -113,6 +114,11 @@ type result struct {
 	Messages      []struct{ Content block }  `json:"messages"` // prompts/get
 	InputRequests map[string]json.RawMessage `json:"inputRequests"`
 	RequestState  json.RawMessage            `json:"requestState"`
+	// Lists of what the server has.
+	Tools      []json.RawMessage `json:"tools"`
+	Resources  []json.RawMessage `json:"resources"`
+	Prompts    []json.RawMessage `json:"prompts"`
+	NextCursor json.RawMessage   `json:"nextCursor"`
 	// What the server says about itself.
 	Protocol     string          `json:"protocolVersion"`
 	ServerInfo   *clientInfo     `json:"serverInfo"`

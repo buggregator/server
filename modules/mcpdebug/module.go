@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/batch"
 	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/retention"
 	"github.com/buggregator/server/v2/internal/secrets"
 	"github.com/buggregator/server/v2/internal/storage"
 )
@@ -28,7 +30,9 @@ type Config struct {
 	Forward string // any, public or off: where servers may be
 	Names   bool   // keep names, sizes and times only, no contents
 	SlowMs  int
-	Servers []ServerConfig
+	// Kept at most, the oldest go first. 0: no limit.
+	MaxCalls, MaxSizeMB int
+	Servers             []ServerConfig
 }
 
 // ServerConfig is an MCP server behind /mcp/{Name}.
@@ -42,7 +46,9 @@ type ServerConfig struct {
 type Module struct {
 	module.BaseModule
 	cfg         Config
-	servers     map[string]*server // by name
+	servers     map[string]*server // by name, under rec.mu
+	edit        sync.Mutex         // one change of the servers at a time
+	cap         retention.Cap      // used by the writer only
 	client      *http.Client       // nil: forwarding is off
 	instance    string             // stands in the header that finds loops
 	db          *sql.DB
@@ -54,6 +60,7 @@ type Module struct {
 
 var (
 	_ module.Broadcasting             = (*Module)(nil)
+	_ module.AgePruner                = (*Module)(nil)
 	_ module.ContextUser              = (*Module)(nil)
 	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
 )
@@ -64,6 +71,7 @@ var serverName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 // warning: the rest works.
 func New(cfg Config) *Module {
 	m := &Module{cfg: cfg, servers: map[string]*server{}, client: newClient(cfg.Forward), instance: newID(), stopped: context.Background()}
+	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
 	m.live = &live{to: func() module.Broadcaster { return m.broadcaster }}
 	for _, c := range cfg.Servers {
 		s, err := newServer(c, cfg.Names)
@@ -92,7 +100,7 @@ func newServer(c ServerConfig, names bool) (*server, error) {
 		c.Project = "default"
 	}
 	return &server{url: u, keep: !names && !c.Names,
-		row: serverRow{Project: c.Project, Name: c.Name, Transport: "http", Source: "config", Target: secrets.URL(c.URL)}}, nil
+		row: serverRow{Project: c.Project, Name: c.Name, Transport: "http", Source: "config", Target: secrets.URL(c.URL), face: face{State: serverNeverCalled}}}, nil
 }
 
 func (m *Module) Name() string { return "MCP debugger" }
@@ -104,11 +112,18 @@ func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
 
 func (m *Module) OnInit(db *sql.DB) error {
 	m.db = db
-	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
+	m.cap = retention.Cap{DB: db, Table: "mcp_calls", Time: "started_at", Size: "stored", Where: oldCalls,
+		MaxRows: m.cfg.MaxCalls, MaxBytes: int64(m.cfg.MaxSizeMB) << 20,
+		Delete: func(ctx context.Context, ids []string) error {
+			projects, err := m.deleteCalls(ctx, ids)
+			m.live.changed(projects...)
+			return err
+		}}
 	m.rec.queue = batch.New(2000, 64<<20, 200, 100*time.Millisecond, m.store)
 	if err := m.restore(context.Background()); err != nil {
 		return fmt.Errorf("mcp-debug: %w", err)
 	}
+	m.rec.queue.Put(write{}, 0, true) // the limits may be lower than before
 	return nil
 }
 
@@ -121,7 +136,7 @@ func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
 
 // Close writes what is still to be written.
 func (m *Module) Close() {
-	if m.rec != nil {
+	if m.rec.queue != nil {
 		m.rec.queue.Close()
 	}
 }

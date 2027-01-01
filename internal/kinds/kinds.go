@@ -29,14 +29,15 @@ type Kind struct {
 // sources are the tables besides the feed. Each query gives project, count and
 // the newest time, and reads an index, not the rows. A module that is off has
 // no table, or an old one, and no page to show it on.
-var sources = []struct{ module, kind, table, project, query string }{
-	{"sentry", "traces", "sentry_transactions", "project_id", `COUNT(DISTINCT trace_id), MAX(start_ts)`},
-	{"sentry", "logs", "sentry_logs", "project_id", `COUNT(*), MAX(log_ts)`},
-	{"sentry", "metrics", "sentry_metrics", "project_id", `COUNT(*), MAX(metric_ts)`},
-	{"sentry", "feedback", "sentry_feedback", "project_id", `COUNT(*), MAX(received_at)`},
-	{"sentry", "queues", "sentry_queue_jobs", "project_id", `COUNT(DISTINCT COALESCE(message_id, transaction_id)), MAX(finished_at)`},
-	{"sentry", "crons", "cron_monitors", "project_id", `COUNT(*), MAX(last_checkin_at)`},
-	{"genai", "llm", "genai_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`},
+var sources = []struct{ module, kind, table, project, query, where string }{
+	{"sentry", "traces", "sentry_transactions", "project_id", `COUNT(DISTINCT trace_id), MAX(start_ts)`, ""},
+	{"sentry", "logs", "sentry_logs", "project_id", `COUNT(*), MAX(log_ts)`, ""},
+	{"sentry", "metrics", "sentry_metrics", "project_id", `COUNT(*), MAX(metric_ts)`, ""},
+	{"sentry", "feedback", "sentry_feedback", "project_id", `COUNT(*), MAX(received_at)`, ""},
+	{"sentry", "queues", "sentry_queue_jobs", "project_id", `COUNT(DISTINCT COALESCE(message_id, transaction_id)), MAX(finished_at)`, ""},
+	{"sentry", "crons", "cron_monitors", "project_id", `COUNT(*), MAX(last_checkin_at)`, ""},
+	{"genai", "llm", "genai_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`, ""},
+	{"mcp-debug", "mcp", "mcp_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`, "service = 0"},
 }
 
 // Register adds GET /api/kinds; enabled tells whether a module is on, protect
@@ -76,7 +77,7 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 		out = append(out, k)
 	}
 
-	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", project)
+	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "", project)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +93,7 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 		if !enabled(s.module) {
 			continue
 		}
-		list, err := read(ctx, db, s.table, s.project, "'"+s.kind+"'", s.query, project)
+		list, err := read(ctx, db, s.table, s.project, "'"+s.kind+"'", s.query, s.where, project)
 		if err != nil {
 			return nil, err
 		}
@@ -106,10 +107,10 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 	return out, nil
 }
 
-func read(ctx context.Context, db *sql.DB, table, projectCol, kind, columns, project string) ([]Kind, error) {
-	where, args := "", []any{}
+func read(ctx context.Context, db *sql.DB, table, projectCol, kind, columns, only, project string) ([]Kind, error) {
+	where, args := " WHERE "+cmp.Or(only, "1 = 1"), []any{}
 	if project != "" {
-		where, args = " WHERE "+projectCol+" = ?", []any{project}
+		where, args = where+" AND "+projectCol+" = ?", []any{project}
 	}
 	group := projectCol
 	if table == "events" {
