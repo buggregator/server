@@ -1,0 +1,761 @@
+package mqtt
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"math"
+	"net"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/mqttwire"
+)
+
+const (
+	// tieTime is how long after a message its deliveries are looked for.
+	tieTime = 60 * time.Second
+	// unknownTieTime is the same for a message that was not published through
+	// us, of which only the deliveries are seen.
+	unknownTieTime = 2 * time.Second
+	maxTies        = 50_000
+	maxWillDelay   = time.Hour
+	maxWill        = 1000 // bytes of its content that are kept
+	maxSubs        = 1000 // of one link
+	// The broker names a client without a name in its CONNACK. So many packets
+	// wait for it.
+	maxHeld = 100
+	// maxLate is how many updates of stored rows wait for the next batch after
+	// one that failed.
+	maxLate = 50_000
+)
+
+// caps are how many rows are kept: packets and links of one client, messages
+// of one topic.
+type caps struct {
+	messages, packets, links, clients, topics int
+}
+
+// recorder makes rows out of frames. Only the one writer uses it, so it has no
+// lock. It holds what the tables of clients and topics have, so that a message
+// takes no reading.
+type recorder struct {
+	project string
+	caps    caps
+	tx      *sql.Tx // of the batch that is being recorded
+
+	clients map[string]*client
+	topics  map[string]*topic
+	ties    map[tie]*message
+	tieLine []*message          // those of ties, the oldest first
+	wills   map[willKey][]*link // that the broker may still send
+	broken  []*link             // ended ones among wills
+
+	lastClient, lastLink, lastTopic, lastMessage, lastPacket int64
+
+	// Messages to delete: of a topic by its id, up to their n. They go in
+	// slices, a batch at a time, and their topic may be gone already.
+	purges map[int64]int64
+
+	changes
+}
+
+// changes are what the tables do not have yet.
+type changes struct {
+	dirtyClients map[*client]bool
+	dirtyLinks   map[*link]bool
+	dirtyTopics  map[*topic]bool
+	messages     []*message
+	packets      []*packet
+	updates
+
+	goneClients, goneTopics []int64
+	purged                  []int64 // those of purges that are done
+}
+
+// updates are of rows that may be stored already. They outlive a batch that
+// failed.
+type updates struct {
+	acks  []*packet // answered ones
+	heard []*message
+	subs  []sub
+	wills []*link // sent after all else of the link was stored
+	cuts  []*packet
+}
+
+type client struct {
+	id                       int64
+	name                     string
+	version, login           string
+	live                     int // links the broker has taken
+	since                    time.Time
+	broke                    bool
+	began                    [3]time.Time // of the last links, the newest first
+	links, sent, recv        int64
+	refused, breaks, packets int64
+	first, last              time.Time
+	open                     int  // links, taken or not
+	gone                     bool // over the cap: nothing of it is written any more
+}
+
+// link is one connection. The front makes it with addr and at, the rest is the
+// recorder's.
+type link struct {
+	addr string
+	at   time.Time
+
+	held []frame // before the client has a name
+
+	id             int64
+	client         *client
+	connect        *mqttwire.ConnectInfo // nil: it did not sign in
+	version, login string
+	keepAlive      uint16
+	will           *willKey
+	willUntil      time.Time // once it has ended
+	willSent       time.Time
+
+	taken, goodbye bool
+	willAnyway     bool // a goodbye that asks for the will
+	refusal        *uint8
+	reason         string // in the words of the broker
+
+	ended   time.Time
+	endedBy string
+	last    time.Time
+	pings   int64
+	pinged  time.Time
+	ackN    int64
+	ackTime time.Duration
+
+	waiting map[ackKey]*packet
+	asked   map[uint16][]mqttwire.Filter // SUBSCRIBE without an answer
+	filters map[string]bool
+	trimmed bool       // those over the cap were deleted since it began, or ended
+	long    [2]*packet // the last PUBLISH of each direction, if it was not read whole
+}
+
+// ackKey is a PUBLISH that waits for its answer.
+type ackKey struct {
+	dir mqttwire.Direction
+	id  uint16
+}
+
+type topic struct {
+	id           int64
+	name         string
+	count, bytes int64
+	first, last  time.Time
+	lastMessage  *message // its content is gone once it is stored
+	retained     *message
+	retainedID   int64 // also after a restart, when retained is nil
+}
+
+// tie finds the message behind a delivery: same topic, same content.
+type tie struct {
+	topic *topic
+	sum   [sha256.Size]byte // of what is kept
+	size  int64
+}
+
+// willKey does the same for a will, whose topic may not be there yet.
+type willKey struct {
+	topic string
+	sum   [sha256.Size]byte
+	size  int64
+}
+
+type message struct {
+	id     int64
+	topic  *topic
+	n      int64
+	at     time.Time
+	client *client // nil: unknown
+	by     string
+	qos    uint8
+	retain bool
+	kind   string
+	start  string
+	size   int64
+	heard  int
+	props  string
+	body   []byte
+	stored bool
+
+	key     tie
+	until   time.Time // a delivery after it is of another message
+	unsure  bool      // another client published the same
+	hearers []*link   // by unknown only: a link gets a message once
+}
+
+type packet struct {
+	id, n   int64
+	link    *link
+	at      time.Time
+	dir     mqttwire.Direction
+	kind    string
+	message *message
+	topic   *topic
+	qos     uint8
+	retain  bool
+	again   bool
+	size    *int64
+	code    *uint8
+	ack     *time.Duration
+	bad     bool
+	unsure  bool
+	head    []byte
+	info    string
+	stored  bool
+}
+
+type sub struct {
+	link    *link
+	filter  string
+	qos     uint8
+	granted *uint8
+	at      time.Time
+	gone    bool
+}
+
+// info is the column info of a packet.
+type info struct {
+	Note   map[string]any `json:"note,omitempty"`
+	Props  map[string]any `json:"props,omitempty"`
+	Hidden []string       `json:"hidden,omitempty"`
+	Error  string         `json:"error,omitempty"`
+}
+
+func (i info) String() string {
+	if i.Note == nil && i.Props == nil && i.Hidden == nil && i.Error == "" {
+		return ""
+	}
+	raw, _ := json.Marshal(i)
+	return string(raw)
+}
+
+func newRecorder(project string, maxMessages int) *recorder {
+	r := &recorder{project: project,
+		caps:    caps{messages: maxMessages, packets: 5000, links: 200, clients: 2000, topics: 10_000},
+		purges:  map[int64]int64{},
+		clients: map[string]*client{}, topics: map[string]*topic{}, ties: map[tie]*message{}, wills: map[willKey][]*link{}}
+	r.dirtyClients, r.dirtyLinks, r.dirtyTopics = map[*client]bool{}, map[*link]bool{}, map[*topic]bool{}
+	return r
+}
+
+// clean makes a text of the wire fit for a column. Long names are cut, and
+// stay different.
+func clean(s string) string {
+	const most = 1000
+	if len(s) > most {
+		sum := sha256.Sum256([]byte(s))
+		s = s[:most] + "…" + hex.EncodeToString(sum[:4])
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
+}
+
+// take records a frame. Links that say nothing (a check of the port) leave no
+// trace.
+func (r *recorder) take(f frame) {
+	l := f.link
+	if l.client != nil {
+		r.row(l, f)
+		return
+	}
+	if f.packet == nil && len(l.held) == 0 {
+		return
+	}
+	l.held = append(l.held, f)
+	name, first := "", l.held[0].packet
+	if c := first.Connect; first.Type == mqttwire.Connect && first.Err == nil {
+		name = c.ClientID
+		if name == "" && c.Version == 5 && f.packet != nil && len(l.held) < maxHeld {
+			if f.packet.Type != mqttwire.Connack {
+				return // the broker is about to name it
+			}
+			name = f.packet.Props.Text(mqttwire.AssignedClientID)
+		}
+	}
+	if name == "" {
+		host, _, err := net.SplitHostPort(l.addr)
+		if err != nil {
+			host = l.addr
+		}
+		name = "(no name) " + host
+	}
+	r.open(l, clean(name), first)
+	held := l.held
+	l.held = nil
+	for _, f := range held {
+		r.row(l, f)
+	}
+}
+
+// open gives the link its client.
+func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
+	c := r.clients[name]
+	if c == nil {
+		r.lastClient++
+		c = &client{id: r.lastClient, name: name, first: l.at, since: l.at, last: l.at}
+		r.clients[name] = c
+	}
+	c.links++
+	c.open++
+	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
+	r.lastLink++
+	l.id, l.client, l.last = r.lastLink, c, l.at
+	l.waiting, l.asked, l.filters = map[ackKey]*packet{}, map[uint16][]mqttwire.Filter{}, map[string]bool{}
+	if i := first.Connect; first.Type == mqttwire.Connect && i != nil {
+		l.connect, l.keepAlive, l.login = i, i.KeepAlive, clean(i.Username)
+		l.version = versions[i.Version]
+		c.version, c.login = l.version, l.login
+		if w := i.Will; w != nil {
+			l.will = &willKey{w.Topic, sha256.Sum256(w.Content), int64(len(w.Content))}
+			r.wills[*l.will] = append(r.wills[*l.will], l)
+		}
+	}
+	r.dirtyClients[c], r.dirtyLinks[l] = true, true
+}
+
+func (r *recorder) row(l *link, f frame) {
+	c := l.client
+	r.dirtyClients[c], r.dirtyLinks[l] = true, true
+	if f.cut {
+		if p := l.long[f.dir]; p != nil {
+			p.bad = true
+			r.cuts = append(r.cuts, p)
+		}
+		return
+	}
+	if f.packet == nil {
+		r.end(l, f)
+		return
+	}
+	if f.at.After(l.last) {
+		l.last = f.at
+	}
+	if f.at.After(c.last) {
+		c.last = f.at
+	}
+	p := f.packet
+	if p.Err == nil {
+		switch p.Type {
+		case mqttwire.Pingreq:
+			l.pings++
+			l.pinged = f.at
+			return
+		case mqttwire.Puback, mqttwire.Pubrec:
+			r.answered(l, f)
+			return
+		case mqttwire.Pingresp, mqttwire.Pubrel, mqttwire.Pubcomp:
+			return
+		}
+	}
+	row := r.packet(l, f.at, p.Dir, p.Type.String())
+	row.head = p.Head
+	i := info{Props: props(p.Props), Hidden: p.Hidden}
+	if p.Err != nil {
+		row.bad, i.Error = true, p.Err.Error()
+	}
+	if len(p.Codes) == 1 && p.Err == nil {
+		row.code = new(p.Codes[0])
+		row.bad = *row.code >= 0x80
+	}
+	switch p.Type {
+	case mqttwire.Connect:
+		i.Note = connectNote(p.Connect)
+	case mqttwire.Connack:
+		if p.Err == nil {
+			row.bad = p.Codes[0] != 0
+			r.connack(l, f)
+		}
+		if f.ours {
+			i.Note = map[string]any{"by": "buggregator"}
+		}
+	case mqttwire.Subscribe, mqttwire.Unsubscribe:
+		i.Note = map[string]any{"filters": filtersNote(p)}
+		if p.Err == nil {
+			r.subscribe(l, f)
+		}
+	case mqttwire.Suback:
+		i.Note = map[string]any{"codes": toInts(p.Codes)}
+		if p.Err == nil {
+			row.code, row.bad = r.suback(l, f)
+		}
+	case mqttwire.Disconnect:
+		if p.Err != nil {
+			break
+		}
+		code := uint8(0)
+		if len(p.Codes) > 0 {
+			code = p.Codes[0]
+		}
+		if p.Dir == mqttwire.Up {
+			l.goodbye, l.willAnyway, l.refusal = true, code == 4, &code
+		} else {
+			l.refusal, l.reason = &code, p.Props.Text(mqttwire.ReasonString)
+		}
+	case mqttwire.Publish:
+		// A copy: a pointer into the packet would keep its content in memory.
+		row.qos, row.retain, row.again, row.size = p.QoS, p.Retain, p.Dup, new(p.ContentSize)
+		l.long[p.Dir] = nil
+		if p.Partial {
+			l.long[p.Dir] = row
+		}
+		if p.Err != nil {
+			if p.Topic != "" {
+				i.Note = map[string]any{"topic": clean(p.Topic)}
+			}
+			row.size = nil
+			break
+		}
+		r.publish(l, f, row)
+	}
+	row.info = i.String()
+}
+
+func (r *recorder) packet(l *link, at time.Time, dir mqttwire.Direction, kind string) *packet {
+	r.lastPacket++
+	l.client.packets++
+	p := &packet{id: r.lastPacket, n: l.client.packets, link: l, at: at, dir: dir, kind: kind}
+	r.packets = append(r.packets, p)
+	return p
+}
+
+func (r *recorder) connack(l *link, f frame) {
+	p := f.packet
+	if code := p.Codes[0]; code != 0 {
+		l.client.refused++
+		l.refusal, l.reason = &code, p.Props.Text(mqttwire.ReasonString)
+		return
+	}
+	if s, ok := p.Props.Num(mqttwire.ServerKeepAlive); ok {
+		l.keepAlive = uint16(s)
+	}
+	if l.taken {
+		return
+	}
+	l.taken = true
+	l.client.live++
+	l.client.since = f.at
+}
+
+func (r *recorder) subscribe(l *link, f frame) {
+	for _, s := range f.packet.Filters {
+		name := clean(s.Name)
+		if f.packet.Type == mqttwire.Unsubscribe {
+			delete(l.filters, name)
+			r.subs = append(r.subs, sub{link: l, filter: name, gone: true})
+			continue
+		}
+		if !l.filters[name] && len(l.filters) >= maxSubs {
+			continue
+		}
+		l.filters[name] = true
+		r.subs = append(r.subs, sub{link: l, filter: name, qos: s.QoS, at: f.at})
+	}
+	if f.packet.Type == mqttwire.Subscribe && len(l.asked) < maxSubs {
+		l.asked[f.packet.ID] = f.packet.Filters
+	}
+}
+
+// suback returns the first refusal, else no code.
+func (r *recorder) suback(l *link, f frame) (code *uint8, bad bool) {
+	asked := l.asked[f.packet.ID]
+	delete(l.asked, f.packet.ID)
+	for i, granted := range f.packet.Codes {
+		if granted >= 0x80 {
+			l.client.refused++
+			if !bad {
+				code, bad = &granted, true
+			}
+		}
+		if i >= len(asked) {
+			continue
+		}
+		if name := clean(asked[i].Name); l.filters[name] {
+			r.subs = append(r.subs, sub{link: l, filter: name, qos: asked[i].QoS, granted: &granted, at: f.at})
+		}
+	}
+	return code, bad
+}
+
+// answered ties PUBACK or PUBREC to its PUBLISH, which went the other way.
+func (r *recorder) answered(l *link, f frame) {
+	key := ackKey{1 - f.packet.Dir, f.packet.ID}
+	p := l.waiting[key]
+	if p == nil {
+		return
+	}
+	delete(l.waiting, key)
+	took := max(f.at.Sub(p.at), 0)
+	code := f.packet.Codes[0]
+	p.ack, p.code = &took, &code
+	if code >= 0x80 {
+		p.bad = true
+	}
+	if p.dir == mqttwire.Up {
+		l.ackN++
+		l.ackTime += took
+		if p.bad {
+			l.client.refused++
+		}
+	}
+	if p.stored {
+		r.acks = append(r.acks, p)
+	}
+}
+
+func (r *recorder) publish(l *link, f frame, row *packet) {
+	p := f.packet
+	t := r.topic(p.Topic, f.at)
+	key := tie{t, sha256.Sum256(p.Content), p.ContentSize}
+	row.topic = t
+	if p.QoS > 0 {
+		l.waiting[ackKey{p.Dir, p.ID}] = row
+	}
+	if p.Dir == mqttwire.Down {
+		l.client.recv++
+		m := r.source(l, f, key)
+		row.message, row.unsure = m, m.unsure
+		m.heard++
+		if m.stored {
+			r.heard = append(r.heard, m)
+		}
+		return
+	}
+	l.client.sent++
+	before := r.ties[key]
+	if before != nil && before.until.Before(f.at) {
+		before = nil
+	}
+	if p.Dup && before != nil && before.client == l.client {
+		row.message = before // the same once more
+		return
+	}
+	m := r.message(f, key, "link", l.client, tieTime)
+	m.unsure = before != nil && (before.client != l.client || before.unsure)
+	row.message = m
+	if p.Retain {
+		t.retained, t.retainedID = m, m.id
+		if p.ContentSize == 0 { // «forget the retained one»
+			t.retained, t.retainedID = nil, 0
+		}
+	}
+}
+
+// source finds what a broker delivers. It does not say who published it.
+func (r *recorder) source(l *link, f frame, key tie) *message {
+	p, t := f.packet, key.topic
+	if p.Retain {
+		if t.retained == nil && t.retainedID != 0 {
+			r.readRetained(t)
+		}
+		if t.retained != nil && t.retained.key == key {
+			return t.retained
+		}
+	}
+	if m := r.ties[key]; m != nil && !m.until.Before(f.at) && (m.by != "unknown" || !slices.Contains(m.hearers, l)) {
+		if m.by == "unknown" {
+			m.hearers = append(m.hearers, l)
+		}
+		return m
+	}
+	will := willKey{p.Topic, key.sum, key.size}
+	if from := r.wills[will]; len(from) > 0 {
+		// One that has ended, else one whose end the broker saw first.
+		sender := from[0]
+		for _, w := range from {
+			if !w.ended.IsZero() {
+				sender = w
+				break
+			}
+		}
+		r.dropWill(sender)
+		sender.willSent = f.at
+		if !r.dirtyLinks[sender] { // its row may be deleted by now, and must not come back
+			r.updates.wills = append(r.updates.wills, sender)
+		}
+		m := r.message(f, key, "will", sender.client, tieTime)
+		m.unsure = sender.ended.IsZero() || len(from) > 1
+		return m
+	}
+	m := r.message(f, key, "unknown", nil, unknownTieTime)
+	m.hearers = []*link{l}
+	if p.Retain {
+		t.retained, t.retainedID = m, m.id
+	}
+	return m
+}
+
+// readRetained gets the retained message from before a restart.
+func (r *recorder) readRetained(t *topic) {
+	id := t.retainedID
+	t.retainedID = 0
+	m := &message{id: id, topic: t, stored: true}
+	var from sql.NullInt64
+	var body []byte
+	if r.tx.QueryRow(`SELECT client_id, by, size, body FROM mqtt_messages WHERE id = ? AND topic_id = ?`, id, t.id).Scan(&from, &m.by, &m.size, &body) != nil {
+		return // it is not kept any more
+	}
+	m.key = tie{t, sha256.Sum256(body), m.size}
+	t.retained, t.retainedID = m, id
+}
+
+func (r *recorder) topic(name string, at time.Time) *topic {
+	name = clean(name)
+	t := r.topics[name]
+	if t == nil {
+		r.lastTopic++
+		t = &topic{id: r.lastTopic, name: name, first: at, last: at}
+		r.topics[name] = t
+	}
+	r.dirtyTopics[t] = true
+	return t
+}
+
+// message makes a new message, which deliveries are tied to for a while.
+func (r *recorder) message(f frame, key tie, by string, from *client, ties time.Duration) *message {
+	p, t := f.packet, key.topic
+	r.lastMessage++
+	t.count++
+	t.bytes += p.ContentSize
+	if f.at.After(t.last) {
+		t.last = f.at
+	}
+	m := &message{id: r.lastMessage, topic: t, n: t.count, at: f.at, client: from, by: by, qos: p.QoS, retain: p.Retain,
+		size: p.ContentSize, body: p.Content, key: key, until: f.at.Add(ties)}
+	m.kind, m.start = describe(p.Content, p.ContentSize)
+	if pr := props(p.Props); pr != nil {
+		raw, _ := json.Marshal(pr)
+		m.props = string(raw)
+	}
+	t.lastMessage = m
+	r.messages = append(r.messages, m)
+	r.ties[key] = m
+	r.tieLine = append(r.tieLine, m)
+	return m
+}
+
+// end records the end of a connection, and why, as far as it can be told.
+func (r *recorder) end(l *link, f frame) {
+	c, by := l.client, "network"
+	code, reason := l.refusal, l.reason
+	switch {
+	case l.goodbye:
+		by = "app"
+	case f.end.stopped:
+		by = "buggregator"
+	case f.end.reason != "":
+		reason = f.end.reason
+	case l.refusal != nil, f.end.side == mqttwire.Down:
+		by = "broker"
+	}
+	l.ended, l.endedBy, l.reason, l.refusal = f.at, by, clean(reason), code
+	l.trimmed = false // it may be over the cap itself, and could not go before
+	c.open--
+	if l.taken {
+		if c.live--; c.live == 0 {
+			c.since = f.at
+		}
+	}
+	c.broke = by == "network" || by == "broker"
+	if c.broke {
+		c.breaks++
+	}
+	if by != "app" {
+		row := r.packet(l, f.at, f.end.side, "closed")
+		row.bad, row.code = c.broke, code
+		note := map[string]any{"by": by, "reason": nil, "silent_ms": max(f.at.Sub(l.last), 0).Milliseconds()}
+		if l.reason != "" {
+			note["reason"] = l.reason
+		}
+		row.info = info{Note: note}.String()
+	}
+	if l.will == nil {
+		return
+	}
+	if l.goodbye && !l.willAnyway {
+		r.dropWill(l)
+		return
+	}
+	var delay uint32
+	if l.connect.Will != nil {
+		delay, _ = l.connect.Will.Props.Num(mqttwire.WillDelay)
+	}
+	l.willUntil = f.at.Add(min(time.Duration(delay)*time.Second, maxWillDelay) + tieTime)
+	r.broken = append(r.broken, l)
+}
+
+func (r *recorder) dropWill(l *link) {
+	if l.will == nil {
+		return
+	}
+	left := slices.DeleteFunc(r.wills[*l.will], func(w *link) bool { return w == l })
+	if len(left) == 0 {
+		delete(r.wills, *l.will)
+	} else {
+		r.wills[*l.will] = left
+	}
+}
+
+// forget drops what is too old to be tied to, and what is over the caps.
+func (r *recorder) forget(now time.Time) {
+	n := 0
+	for ; n < len(r.tieLine); n++ {
+		m := r.tieLine[n]
+		if len(r.tieLine)-n <= maxTies && !m.until.Before(now) {
+			break
+		}
+		if r.ties[m.key] == m {
+			delete(r.ties, m.key)
+		}
+		m.hearers = nil
+	}
+	clear(r.tieLine[:n])
+	r.tieLine = r.tieLine[n:]
+	r.broken = slices.DeleteFunc(r.broken, func(l *link) bool {
+		if l.willUntil.Before(now) {
+			r.dropWill(l)
+			return true
+		}
+		return false
+	})
+
+	if over := len(r.topics) - r.caps.topics; over > 0 {
+		for _, t := range oldest(maps.Values(r.topics), func(t *topic) time.Time { return t.last }, over) {
+			delete(r.topics, t.name)
+			delete(r.dirtyTopics, t)
+			r.goneTopics = append(r.goneTopics, t.id)
+			r.purges[t.id] = math.MaxInt64
+		}
+	}
+	if over := len(r.clients) - r.caps.clients; over > 0 {
+		silent := func(yield func(*client) bool) {
+			for _, c := range r.clients {
+				if c.open == 0 && !yield(c) {
+					return
+				}
+			}
+		}
+		rows := int64(0)
+		for _, c := range oldest(silent, func(c *client) time.Time { return c.last }, over) {
+			if rows += min(c.packets, int64(r.caps.packets)); rows > 5000 && len(r.goneClients) > 0 {
+				break
+			}
+			delete(r.clients, c.name)
+			c.gone = true
+			r.goneClients = append(r.goneClients, c.id)
+		}
+	}
+}
+
+// oldest returns n of all, the longest silent first.
+func oldest[T any](all func(func(T) bool), at func(T) time.Time, n int) []T {
+	list := slices.SortedFunc(all, func(a, b T) int { return cmp.Compare(at(a).UnixNano(), at(b).UnixNano()) })
+	return list[:min(n, len(list))]
+}
