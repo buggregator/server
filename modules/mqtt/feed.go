@@ -153,16 +153,22 @@ func (f *feed) tick() {
 			f.told[id] = t
 		}
 	}
-	closed := f.closed
 	f.mu.Unlock()
 
 	for _, id := range ids {
+		f.mu.Lock()
+		closed := f.closed
+		f.mu.Unlock()
 		if closed {
 			break
 		}
+		start := time.Now()
 		if err := f.put(id, left[id]); err != nil {
 			slog.Warn("mqtt: no card of a client", "err", err)
 		}
+		// On a disk a card takes 30 ms of the one connection: half of the time
+		// is for others.
+		time.Sleep(max(10*time.Millisecond, time.Since(start)))
 	}
 
 	f.mu.Lock()
@@ -242,8 +248,8 @@ func (m *Module) problem(ctx context.Context, client int64) (any, error) {
 		return nil, err
 	}
 	p := list[0]
-	// A refused sign-in says more than the end of the connection after it.
-	if p.kind == "closed" && len(list) > 1 && list[1].kind == "CONNACK" && list[1].link == p.link {
+	// A refusal says more than the end of the connection right after it.
+	if p.kind == "closed" && len(list) > 1 && list[1].link == p.link && (list[1].kind == "CONNACK" || p.at-list[1].at <= beforeTime.Milliseconds()) {
 		p = list[1]
 	}
 	kind := "refused"

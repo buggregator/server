@@ -69,10 +69,22 @@ func TestFeed(t *testing.T) {
 		t.Errorf("the summary is %q", got)
 	}
 
+	// It gives up at once: the refusal is the reason. Later it is not.
+	shop.publish("admin/prices", "content-3", 1)
 	shop.c.Close()
 	v = s.card("shop", func(v any) bool { return at(v, "state") == "offline" })
-	is(t, v, `"broke"`, "problem", "kind")
-	is(t, v, `"network"`, "problem", "by")
+	is(t, v, `"refused"`, "problem", "kind")
+	if _, err := s.db.Exec(`UPDATE mqtt_packets SET at = at - 5000 WHERE type = 'PUBLISH'`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.m.problem(t.Context(), int64(at(v, "client_id").(float64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(p)
+	_ = json.Unmarshal(raw, &v)
+	is(t, v, `"broke"`, "kind")
+	is(t, v, `"network"`, "by")
 	// Again connected: the same card.
 	s.app(5, "shop", options{})
 	s.card("shop", func(v any) bool { return at(v, "links") == 2.0 && at(v, "state") == "online" })
