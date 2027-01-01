@@ -38,6 +38,7 @@ var sources = []struct{ module, kind, table, project, query, where string }{
 	{"sentry", "crons", "cron_monitors", "project_id", `COUNT(*), MAX(last_checkin_at)`, ""},
 	{"genai", "llm", "genai_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`, ""},
 	{"mcp-debug", "mcp", "mcp_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`, "service = 0"},
+	{"mqtt", "mqtt", "mqtt_clients", "project", `COUNT(*), MAX(last_at) / 1000.0`, ""},
 }
 
 // Register adds GET /api/kinds; enabled tells whether a module is on, protect

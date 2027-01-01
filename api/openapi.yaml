@@ -14447,6 +14447,12 @@ components:
         max_messages:
           type: integer
           description: Kept of one topic.
+        max_size_mb:
+          type: integer
+          description: "`mqtt.max_size_mb`: messages and packets together take this much at most, the oldest go first. 0: no limit."
+        stored_bytes:
+          type: integer
+          description: About what messages and packets take now.
       required:
       - enabled
     MQTTClient:

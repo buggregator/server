@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"iter"
 	"maps"
 	"math"
 	"net"
@@ -38,6 +39,8 @@ const (
 // of one topic.
 type caps struct {
 	messages, packets, links, clients, topics int
+
+	bytes int64 // of all messages and packets together, 0: no cap
 }
 
 // recorder makes rows out of frames. Only the one writer uses it, so it has no
@@ -58,10 +61,14 @@ type recorder struct {
 
 	lastClient, lastLink, lastTopic, lastMessage, lastPacket int64
 
-	// Messages of topics and packets of clients to delete, up to their n. They
-	// go in slices, a batch at a time, and their owner may be gone already.
-	purges map[owner]int64
-	clears int // how often all was cleared
+	// Rows of topics and clients to delete, up to their n. They go in slices, a
+	// batch at a time, and their owner may be gone already.
+	purges  map[owner]int64
+	pace    float64   // of a slice, as a share of the largest
+	over    bool      // the last batch has left more than the cap of all
+	farOver bool      // by a quarter and more
+	cutoff  time.Time // topics and clients silent since before it go, zero: none
+	clears  int       // how often all was cleared
 
 	changes
 }
@@ -78,6 +85,7 @@ type changes struct {
 
 	goneClients, goneTopics []int64
 	purged                  []owner // those of purges that are done
+	aged                    bool    // rows were deleted for their age
 }
 
 // updates are of rows that may be stored already. They outlive a batch that
@@ -90,10 +98,10 @@ type updates struct {
 	cuts  []*packet
 }
 
-// owner is a topic with its messages, or a client with its packets.
+// owner is a topic or a client with its rows in one table.
 type owner struct {
-	client bool
-	id     int64
+	kind kind
+	id   int64
 }
 
 type client struct {
@@ -252,6 +260,7 @@ func newRecorder(project string, maxMessages int) *recorder {
 	r := &recorder{project: project,
 		caps:    caps{messages: maxMessages, packets: 5000, links: 200, clients: 2000, topics: 10_000},
 		purges:  map[owner]int64{},
+		pace:    paceStart,
 		clients: map[string]*client{}, topics: map[string]*topic{}, ties: map[tie]*message{}, wills: map[willKey][]*link{}, online: map[*link]bool{}}
 	r.dirtyClients, r.dirtyLinks, r.dirtyTopics = map[*client]bool{}, map[*link]bool{}, map[*topic]bool{}
 	return r
@@ -747,32 +756,56 @@ func (r *recorder) forget(now time.Time) {
 		return false
 	})
 
-	if over := len(r.topics) - r.caps.topics; over > 0 {
-		for _, t := range oldest(maps.Values(r.topics), func(t *topic) time.Time { return t.last }, over) {
-			delete(r.topics, t.name)
-			delete(r.dirtyTopics, t)
-			r.goneTopics = append(r.goneTopics, t.id)
-			r.purges[owner{id: t.id}] = math.MaxInt64
-		}
-	}
-	if over := len(r.clients) - r.caps.clients; over > 0 {
-		silent := func(yield func(*client) bool) {
-			for _, c := range r.clients {
-				if c.open == 0 && !yield(c) {
-					return
-				}
+	silent := func(yield func(*client) bool) {
+		for _, c := range r.clients {
+			if c.open == 0 && !yield(c) {
+				return
 			}
 		}
-		rows := int64(0)
-		for _, c := range oldest(silent, func(c *client) time.Time { return c.last }, over) {
-			if rows += min(c.packets, int64(r.caps.packets)); rows > 5000 && len(r.goneClients) > 0 {
-				break
+	}
+	topics, moreTopics := r.toDrop(len(r.topics)-r.caps.topics, func(yield func(time.Time) bool) {
+		for _, t := range r.topics {
+			if !yield(t.last) {
+				return
 			}
-			delete(r.clients, c.name)
-			c.gone = true
-			r.goneClients = append(r.goneClients, c.id)
+		}
+	})
+	for _, t := range oldest(maps.Values(r.topics), func(t *topic) time.Time { return t.last }, topics) {
+		delete(r.topics, t.name)
+		delete(r.dirtyTopics, t)
+		r.goneTopics = append(r.goneTopics, t.id)
+		r.purges[owner{kindMessages, t.id}] = math.MaxInt64
+	}
+	clients, moreClients := r.toDrop(len(r.clients)-r.caps.clients, func(yield func(time.Time) bool) {
+		for c := range silent {
+			if !yield(c.last) {
+				return
+			}
+		}
+	})
+	for _, c := range oldest(silent, func(c *client) time.Time { return c.last }, clients) {
+		delete(r.clients, c.name)
+		c.gone = true
+		r.goneClients = append(r.goneClients, c.id)
+		r.purgeClient(c.id)
+	}
+	if !moreTopics && !moreClients {
+		r.cutoff = time.Time{}
+	}
+}
+
+// toDrop is how many of the longest silent ones go now: those over the cap and
+// those silent since before cutoff, which may be more than one batch drops.
+func (r *recorder) toDrop(over int, last iter.Seq[time.Time]) (n int, more bool) {
+	if !r.cutoff.IsZero() {
+		for at := range last {
+			if at.Before(r.cutoff) {
+				n++
+			}
 		}
 	}
+	more = n > dropOwners
+	return min(max(n, over, 0), dropOwners), more
 }
 
 // clear forgets what is known of a project, "" for all. Who is connected stays,
@@ -788,7 +821,9 @@ func (r *recorder) clear(project string) {
 	}
 	r.broken, r.tieLine = nil, nil
 	r.ties, r.topics = map[tie]*message{}, map[string]*topic{}
-	r.changes = changes{dirtyClients: map[*client]bool{}, dirtyLinks: map[*link]bool{}, dirtyTopics: map[*topic]bool{}, cleared: r.cleared}
+	// The subscriptions of who is connected stay, and so do their changes.
+	subs := slices.DeleteFunc(r.subs, func(b sub) bool { return !r.online[b.link] })
+	r.changes = changes{dirtyClients: map[*client]bool{}, dirtyLinks: map[*link]bool{}, dirtyTopics: map[*topic]bool{}, cleared: r.cleared, updates: updates{subs: subs}}
 	for name, c := range r.clients {
 		if c.open == 0 {
 			delete(r.clients, name)

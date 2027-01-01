@@ -36,6 +36,7 @@ type live struct {
 	projects        map[string]bool // to send ChangedEvent to
 	dropped         bool            // something went over a cap, and nobody was told yet
 	toldAt          time.Time       // of something dropped
+	telling         bool            // the notice of it is on its way
 	running         bool            // a tick is on its way
 	last            time.Time
 	closed          bool
@@ -96,10 +97,19 @@ func (l *live) stored(r *recorder) {
 		}
 		l.change(p)
 	}
-	l.dropped = l.dropped || len(r.goneTopics)+len(r.goneClients) > 0
-	if l.dropped && time.Since(l.toldAt) >= droppedEvery {
-		l.dropped, l.toldAt = false, time.Now()
-		l.change(r.project)
+	l.dropped = l.dropped || r.aged || len(r.goneTopics)+len(r.goneClients) > 0
+	if wait := droppedEvery - time.Since(l.toldAt); wait <= 0 {
+		l.tellDropped()
+	} else if l.dropped && !l.telling {
+		// Nothing may be stored any more by then.
+		l.telling = true
+		time.AfterFunc(wait, func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.telling = false
+			l.tellDropped()
+			l.plan()
+		})
 	}
 	if l.clients == nil {
 		l.clients, l.topics = map[int64]bool{}, map[int64]bool{}
@@ -111,6 +121,14 @@ func (l *live) stored(r *recorder) {
 		l.more = !put(l.topics, t.id, tickTopics) || l.more
 	}
 	l.plan()
+}
+
+// tellDropped has the lists read again when something went. l.mu is held.
+func (l *live) tellDropped() {
+	if l.dropped {
+		l.dropped, l.toldAt = false, time.Now()
+		l.change(l.m.rec.project)
+	}
 }
 
 func (l *live) change(project string) {
