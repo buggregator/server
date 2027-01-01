@@ -305,7 +305,12 @@ func TestServers_DeleteAfterPrune(t *testing.T) {
 	id := at(s.put("gone", fmt.Sprintf(`{"url": %q}`, u), 200), "id").(string)
 	s.ask("stay", callOrders)
 	s.ask("gone", callOrders)
-	s.m.rec.queue.Flush()
+	// An answer reaches the asker before its call is recorded as ended, and a call that goes on is not pruned.
+	for deadline := time.Now().Add(20 * time.Second); s.count(`SELECT COUNT(*) FROM mcp_calls WHERE state = 'ok'`) < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the calls do not end")
+		}
+	}
 	if n, err := s.m.PruneBefore(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 2 {
 		t.Fatalf("%d deleted, %v", n, err)
 	}

@@ -108,8 +108,15 @@ func TestTraceQueries_ProjectDoesNotScanTheProject(t *testing.T) {
 			}
 		},
 		"signals": func() {
-			if res, _, err := TraceSignals(context.Background(), rec, trace, "default", 0); err != nil || len(res) == 0 {
+			if res, _, err := TraceSignals(context.Background(), rec, trace, "default", 0, nil); err != nil || len(res) == 0 {
 				t.Errorf("TraceSignals: %v %v", res, err)
+			}
+			tree, err := ReadTraceTree(context.Background(), rec, trace)
+			if err != nil || len(tree.Rows) == 0 {
+				t.Fatalf("ReadTraceTree: %v %v", tree, err)
+			}
+			if res, _, err := TraceSignals(context.Background(), rec, trace, "", 0, []string{tree.Rows[0].ID}); err != nil || len(res) != 1 {
+				t.Errorf("TraceSignals of one: %v %v", res, err)
 			}
 		},
 	}

@@ -662,6 +662,8 @@ func TestNameOf_NoSecret(t *testing.T) {
 		{"uvx", []string{"uvx", "--allow-insecure-host", "hunter22", "tool"}},
 		{"my-stock", []string{"node", spaced}},
 		{"my-tool", []string{program}},
+		{"server", []string{"PIN=hunter22", "npx", "-y", "pkg"}},
+		{"server", []string{"PIN=hunter22 npx -y pkg"}},
 	} {
 		if got := nameOf(tt.command, hide); got != tt.want {
 			t.Errorf("%v: %q, want %q", tt.command, got, tt.want)
@@ -745,5 +747,22 @@ func TestRecorder_FullQueue(t *testing.T) {
 	}
 	if r.dropped != 1 || r.log.bytes > maxStderr || r.log.size != 1_010_000 {
 		t.Errorf("%d dropped, %d bytes of %d", r.dropped, r.log.bytes, r.log.size)
+	}
+}
+
+// A variable before the program is a slip: without contents its name alone is sent.
+func TestCommand_Variable(t *testing.T) {
+	for _, command := range [][]string{{"PIN=hunter22", "npx"}, {" PIN=hunter22 npx -y pkg"}} {
+		if got := newHider(nil, true).command(command); len(got) != 1 || got[0] != "PIN" {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+}
+
+// A request with "result": null is a request still.
+func TestSkeleton_RequestWithNullResult(t *testing.T) {
+	got := string(skeleton([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"},"result":null}`)))
+	if !strings.Contains(got, `"method":"tools/call"`) || strings.Contains(got, "result") {
+		t.Error(got)
 	}
 }

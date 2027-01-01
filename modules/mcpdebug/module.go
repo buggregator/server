@@ -34,6 +34,7 @@ type Config struct {
 	// Kept at most, the oldest go first. 0: no limit.
 	MaxCalls, MaxSizeMB int
 	SignIn              bool // people sign in: no key of one is used for another
+	NoTrace             bool // no trace id for a call whose agent sent none
 	Servers             []ServerConfig
 }
 

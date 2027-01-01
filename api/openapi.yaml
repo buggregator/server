@@ -2316,6 +2316,41 @@ paths:
           $ref: '#/components/responses/Error'
         '502':
           $ref: '#/components/responses/MCPAskError'
+  /api/mcp/calls/{id}/inside:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPCallInside
+      summary: Get what happened in the server during a call.
+      description: >-
+        Errors, requests, logs and dumps the server sent to Buggregator. `tie` says how they were found. `trace`: by the trace id, which
+        is exact; a call whose agent sent none gets one of ours, as the headers `traceparent` and `sentry-trace` for the server
+        (`mcp_debug.trace`). `time`: nothing came with the trace id, so these are a guess, what the project got between the start of the
+        call and 500 ms after its end. They may come later than the call itself. Under a trace of the agent, which may cover many
+        calls, an item whose parent span was not reported is placed by its time within the trace: with `other_calls_at_once` over 0 it
+        may be of another call, and is listed in each.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The call's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: What is known of it; no items when nothing came.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPInside'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/runs:
     get:
       tags:
@@ -2394,6 +2429,36 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/runs/{id}/timeline:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPRunTimeline
+      summary: Get a run on one scale of time.
+      description: >-
+        Its calls in their order, each followed by what happened inside it. At most 500 rows.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The run's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPTimeline'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -11078,6 +11143,7 @@ components:
               type:
               - string
               - 'null'
+              description: "`agent`: the agent sent it. `buggregator`: it sent none, the server got one of ours."
         tool_use_id:
           type:
           - string
@@ -11111,6 +11177,141 @@ components:
               type:
               - string
               - 'null'
+    MCPInside:
+      type: object
+      properties:
+        tie:
+          type:
+          - string
+          - 'null'
+          enum:
+          - trace
+          - time
+          - null
+          description: "`trace`: found by the trace id. `time`: a guess. Null without items."
+        trace_id:
+          type:
+          - string
+          - 'null'
+        other_calls_at_once:
+          type: integer
+          description: Other calls of the project at the same time. With some, a guess by time is weak.
+        truncated:
+          type: boolean
+          description: There is more than what is listed.
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                description: "`exception`, `transaction`, `span`, `log`, `dump` and the other kinds of `/api/related`."
+              type:
+                type:
+                - string
+                - 'null'
+                description: The event type when `id` is an event of the feed. Null for a row of `trace_id`.
+              id:
+                type: string
+              title:
+                type: string
+              is_error:
+                type: boolean
+              word:
+                type:
+                - string
+                - 'null'
+                description: The HTTP status of the answer to a request.
+              offset_ms:
+                type: integer
+                description: Since the start of the call.
+              duration_ms:
+                type:
+                - integer
+                - 'null'
+              depth:
+                type: integer
+                description: "1: directly in the call. More: under an item before it."
+              tie:
+                type: string
+                enum:
+                - trace
+                - time
+    MCPTimeline:
+      type: object
+      properties:
+        run:
+          $ref: '#/components/schemas/MCPRun'
+        total_ms:
+          type: integer
+        model:
+          type: string
+          enum:
+          - none
+          description: "`none`: the requests to the model are not part of it."
+        truncated:
+          type: boolean
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              parent:
+                type:
+                - string
+                - 'null'
+                description: The `id` of the row it hangs under.
+              kind:
+                type: string
+                enum:
+                - call
+                - inside
+                - error
+                description: "`error`: an exception inside a call."
+              title:
+                type: string
+              sub:
+                type:
+                - string
+                - 'null'
+                description: The server of a call.
+              start_ms:
+                type: integer
+                description: Since the start of the run.
+              duration_ms:
+                type:
+                - integer
+                - 'null'
+                description: "`0`: a moment. Null: a call that still runs."
+              is_error:
+                type: boolean
+              word:
+                type:
+                - string
+                - 'null'
+                description: "`failed` or the state of a call that is not `ok`; the HTTP status of a request."
+              tie:
+                type:
+                - string
+                - 'null'
+                description: "`trace` or `time`, as in `/api/mcp/calls/{id}/inside`. Null for a call."
+              call_id:
+                type:
+                - string
+                - 'null'
+              event:
+                type:
+                - object
+                - 'null'
+                description: The event of the feed.
+                properties:
+                  type:
+                    type: string
+                  id:
+                    type: string
     GenAICall:
       type: object
       properties:

@@ -98,7 +98,7 @@ func (a *asker) headers(method string) http.Header {
 }
 
 func (a *asker) send(ctx context.Context, httpMethod string, h http.Header, body []byte) (*http.Response, error) {
-	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, body)
+	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, body, traceContext{})
 }
 
 // ask sends a request and waits for its answer.

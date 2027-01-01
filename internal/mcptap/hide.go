@@ -315,7 +315,7 @@ func skeleton(raw json.RawMessage) json.RawMessage {
 	if json.Unmarshal(raw, &m) != nil || m.Method == "notifications/message" {
 		return nil
 	}
-	if m.Result == nil && m.Error == nil { // "result": null is an answer, too
+	if m.Method == "" && m.Result == nil && m.Error == nil { // "result": null is an answer, too
 		var l line
 		if _ = json.Unmarshal(raw, &l); l.Result != nil {
 			m.Result = fields{}
