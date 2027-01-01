@@ -362,6 +362,7 @@ func (a *App) Run() bool {
 	srv := &http.Server{Addr: a.cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	go func() {
 		slog.Info("HTTP server started", "addr", a.cfg.HTTPAddr)
+		a.logAddresses(httpLn.Addr(), selfupdate.InContainer())
 		if err := srv.Serve(httpLn); err != http.ErrServerClosed {
 			slog.Error("HTTP server error", "err", err)
 		}
