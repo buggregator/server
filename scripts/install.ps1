@@ -103,6 +103,7 @@
 
     Write-Host ''
     Write-Host "Installed $bin"
+    Write-Host 'One binary installed. Nothing else to install, nothing to configure.'
     Write-Host ''
     Write-Host 'Start it (web UI at http://127.0.0.1:8000):'
     Write-Host "  & '$q'"
@@ -110,8 +111,11 @@
     Write-Host 'Only on this machine (no other hosts on the network):'
     Write-Host "  `$env:HTTP_ADDR='127.0.0.1:8000'; `$env:SMTP_ADDR='127.0.0.1:1025'; `$env:MONOLOG_ADDR='127.0.0.1:9913'; `$env:PROXY_ADDR='127.0.0.1:8080'; `$env:OTLP_GRPC_ADDR='127.0.0.1:4317'; `$env:OTLP_HTTP_ADDR='127.0.0.1:4318'; & '$q'"
     Write-Host ''
-    Write-Host 'Connect an AI agent (Claude Code) while it runs:'
+    Write-Host 'Connect Claude Code while it runs, then start a new session:'
     Write-Host '  claude mcp add --transport http buggregator http://localhost:8000/mcp'
+    Write-Host ''
+    Write-Host 'Or let your AI agent do the rest. Paste this to it:'
+    Write-Host '  Use Buggregator to debug this: https://docs.buggregator.dev/agent-setup.md'
     Write-Host ''
     Write-Host 'VarDumper (port 9912) is not available on Windows.'
 }
