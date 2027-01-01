@@ -78,6 +78,9 @@ func (m *Module) runCard(ctx context.Context, id string, create bool) error {
 		return err
 	}
 	run, key := list[0], "mcp:run:"+id
+	if run.By == "person" { // they see the answer where they made the call
+		return nil
+	}
 	c, err := scanCall(m.db.QueryRowContext(ctx, callSelect+` WHERE c.run_id = ? AND c.state IN `+failedStates+`
 		ORDER BY c.started_at + COALESCE(c.duration_ms, 0) DESC, c.id DESC LIMIT 1`, id))
 	none := errors.Is(err, sql.ErrNoRows)

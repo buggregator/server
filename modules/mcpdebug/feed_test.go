@@ -101,6 +101,34 @@ func TestFeed_Run(t *testing.T) {
 	}
 }
 
+// A person sees the answer where they made the call: no card, also when the run
+// of an agent beside it has one.
+func TestFeed_Person(t *testing.T) {
+	f := newToolServer(false, func(w http.ResponseWriter, _ *http.Request, h heard) {
+		h.answer(w, `{"isError":true,"content":[{"type":"text","text":"Payment failed"}]}`)
+	})
+	s := shop(t, f.ServeHTTP).feed()
+	s.pay(202)
+	s.until("tool_error")
+	s.noneOpen()
+	s.send("repeat", fmt.Sprintf(`{"call_id":%q,"confirm":true}`, at(s.call(), "call", "id")), 202)
+	s.until("tool_error")
+	s.noneOpen()
+	check(t, s.list("runs")[0], "person", "by")
+	check(t, s.list("runs")[0], 2, "failed")
+	if cards := s.cards(); len(cards) != 0 {
+		t.Fatalf("cards of calls a person made: %v", cards)
+	}
+
+	s.post(callOrders, "Mcp-Method", "tools/call")
+	run := at(s.call(), "call", "run_id").(string)
+	cards := s.cards()
+	if len(cards) != 1 {
+		t.Fatalf("cards %v, want that of the agent's run", cards)
+	}
+	check(t, cards["mcp:run:"+run], 1, "failed")
+}
+
 func TestFeed_Names(t *testing.T) {
 	u := upstream(t, func(w http.ResponseWriter, _ *http.Request) {
 		answerJSONBody(w, 200, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"Payment failed"}]}}`)
