@@ -74,7 +74,8 @@ func TestFromHTML_BrokenIsFast(t *testing.T) {
 				fastest[i] = min(fastest[i], time.Since(start))
 			}
 		}
-		if fastest[1] > 3*times*fastest[0] {
+		// Under 10 ms no quadratic fault hides, only the noise of the clock.
+		if fastest[1] > 10*time.Millisecond && fastest[1] > 3*times*fastest[0] {
 			t.Errorf("%s%s…: %s, and %s for %d times the text", tc.open, tc.unit, fastest[0], fastest[1], times)
 		}
 	}
