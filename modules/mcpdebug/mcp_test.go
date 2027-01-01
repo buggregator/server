@@ -3,6 +3,7 @@ package mcpdebug
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -70,6 +71,8 @@ func TestMCP_Problems(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// An agent that leaves before the end of the answer has cancelled the call.
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}
 	s.until(stateProtocol)
