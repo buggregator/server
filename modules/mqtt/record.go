@@ -61,6 +61,7 @@ type recorder struct {
 	// Messages of topics and packets of clients to delete, up to their n. They
 	// go in slices, a batch at a time, and their owner may be gone already.
 	purges map[owner]int64
+	clears int // how often all was cleared
 
 	changes
 }
@@ -133,6 +134,7 @@ type link struct {
 	reason         string // in the words of the broker
 
 	ended   time.Time
+	clears  int // of the recorder when it ended
 	endedBy string
 	last    time.Time
 	pings   int64
@@ -331,6 +333,9 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 }
 
 func (r *recorder) row(l *link, f frame) {
+	if !l.ended.IsZero() && l.clears != r.clears {
+		return // it was cleared, and a late answer does not bring it back
+	}
 	c := l.client
 	r.dirtyClients[c], r.dirtyLinks[l] = true, true
 	if !l.ended.IsZero() {
@@ -670,6 +675,7 @@ func (r *recorder) end(l *link, f frame) {
 		by = "broker"
 	}
 	l.ended, l.endedBy, l.reason, l.refusal = f.at, by, clean(reason), code
+	l.clears = r.clears
 	l.trimmed = false // it may be over the cap itself, and could not go before
 	c.open--
 	delete(r.online, l)
@@ -770,12 +776,13 @@ func (r *recorder) forget(now time.Time) {
 }
 
 // clear forgets what is known of a project, "" for all. Who is connected stays,
-// with counters that begin anew.
+// with a new id and counters that begin anew.
 func (r *recorder) clear(project string) {
 	r.cleared = append(r.cleared, project)
 	if project != "" && project != r.project {
 		return
 	}
+	r.clears++
 	for _, l := range r.broken {
 		r.dropWill(l)
 	}
@@ -788,6 +795,8 @@ func (r *recorder) clear(project string) {
 			c.gone = true
 			continue
 		}
+		r.lastClient++
+		c.id = r.lastClient // the old one is purged with its packets
 		c.links, c.sent, c.recv, c.refused, c.breaks, c.packets, c.broke = int64(c.open), 0, 0, 0, 0, 0, false
 		c.began = [3]time.Time{c.began[0]}
 		r.dirtyClients[c] = true

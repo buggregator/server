@@ -21,6 +21,9 @@ const (
 	tickClients = 20
 	tickTopics  = 50
 	tickStart   = 120 // characters of a content
+	// droppedEvery is how often the lists are read again because something went
+	// over a cap. With client names at random that is all the time.
+	droppedEvery = 5 * time.Second
 )
 
 // live tells the open pages what has changed.
@@ -31,6 +34,8 @@ type live struct {
 	clients, topics map[int64]bool
 	more            bool            // than fit into a tick
 	projects        map[string]bool // to send ChangedEvent to
+	dropped         bool            // something went over a cap, and nobody was told yet
+	toldAt          time.Time       // of something dropped
 	running         bool            // a tick is on its way
 	last            time.Time
 	closed          bool
@@ -91,7 +96,9 @@ func (l *live) stored(r *recorder) {
 		}
 		l.change(p)
 	}
-	if len(r.goneTopics)+len(r.goneClients) > 0 {
+	l.dropped = l.dropped || len(r.goneTopics)+len(r.goneClients) > 0
+	if l.dropped && time.Since(l.toldAt) >= droppedEvery {
+		l.dropped, l.toldAt = false, time.Now()
 		l.change(r.project)
 	}
 	if l.clients == nil {

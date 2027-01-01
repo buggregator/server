@@ -628,7 +628,7 @@ func (m *Module) getPacket(r *http.Request, _ url.Values) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := m.packets(ctx, `p.id = ?`, id)
+	list, err := m.packets(ctx, `p.id = ? AND p.client_id IN (SELECT id FROM mqtt_clients)`, id)
 	if err != nil {
 		return nil, err
 	}

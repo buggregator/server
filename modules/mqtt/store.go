@@ -310,24 +310,15 @@ func (s *statements) sub(b sub) {
 // again: clear has marked them, but for the subscriptions.
 func (r *recorder) wipe(s *statements, project string) {
 	const clients = `(SELECT id FROM mqtt_clients WHERE ? IN ('', project))`
-	// Messages, and packets of clients that are gone, are left to purge.
+	// Messages and packets are left to purge: clear gives who stays a new id.
 	s.each(`SELECT id, 0 FROM mqtt_topics WHERE ? IN ('', project)`, func(id, _ int64) bool {
 		r.purges[owner{id: id}] = math.MaxInt64
 		return true
 	}, project)
-	stay := map[int64]bool{}
-	for l := range r.online {
-		stay[l.client.id] = true
-	}
 	s.each(`SELECT id, 0 FROM mqtt_clients WHERE ? IN ('', project)`, func(id, _ int64) bool {
-		if !stay[id] {
-			r.purges[owner{client: true, id: id}] = math.MaxInt64
-		}
+		r.purges[owner{client: true, id: id}] = math.MaxInt64
 		return true
 	}, project)
-	for id := range stay {
-		s.exec(`DELETE FROM mqtt_packets WHERE client_id IN (SELECT id FROM mqtt_clients WHERE id = ? AND ? IN ('', project))`, id, project)
-	}
 	s.exec(`DELETE FROM mqtt_topics WHERE ? IN ('', project)`, project)
 	s.exec(`DELETE FROM mqtt_subs WHERE link_id IN (SELECT id FROM mqtt_links WHERE client_id IN `+clients+`)`, project)
 	s.exec(`DELETE FROM mqtt_links WHERE client_id IN `+clients, project)

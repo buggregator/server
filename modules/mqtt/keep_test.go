@@ -3,9 +3,11 @@ package mqtt
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
@@ -313,5 +315,78 @@ func TestLinksStayUnderTheCap(t *testing.T) {
 				t.Errorf("%d links, %v", n, err)
 			}
 		})
+	}
+}
+
+func text(l *link, topic, content string) frame {
+	return frame{link: l, at: l.at, packet: &mqttwire.Packet{Dir: mqttwire.Up, Type: mqttwire.Publish, Topic: topic, Content: []byte(content), ContentSize: int64(len(content))}}
+}
+
+// An app that is connected when all is cleared, and leaves in the same batch:
+// what comes after the clearing stays, and nothing else.
+func TestClearWithConnected(t *testing.T) {
+	m := bare(openDB(t), newRecorder("default", 1000))
+	rows := func(want string) {
+		t.Helper()
+		var got string
+		if err := m.db.QueryRow(`SELECT (SELECT COUNT(*) FROM mqtt_clients) || ' ' || (SELECT COUNT(*) FROM mqtt_links) || ' ' || (SELECT COUNT(*) FROM mqtt_packets)
+			|| ' ' || (SELECT COUNT(*) FROM mqtt_messages)`).Scan(&got); err != nil || got != want {
+			t.Errorf("clients, links, packets, messages: %s, want %s, %v", got, want, err)
+		}
+	}
+	early, l := &link{addr: "10.0.0.1:1", at: time.Now()}, &link{addr: "10.0.0.1:2", at: time.Now()}
+	m.store([]frame{signIn(early, "shop", nil), signIn(l, "shop", nil), text(l, "t", "1"), text(l, "t", "2"), {link: early, at: l.at, end: &ending{}}})
+	rows("1 2 5 2")
+	c, other := &clearing{}, &link{addr: "10.0.0.2:1", at: time.Now()}
+	m.store([]frame{{at: l.at, clear: c}, text(l, "t", "3"), {link: l, at: l.at, end: &ending{}}, signIn(other, "other", nil)})
+	if c.err != nil {
+		t.Fatal(c.err)
+	}
+	rows("2 2 3 1")
+	// A late answer does not bring back a link that was cleared.
+	m.store([]frame{{link: early, at: l.at, packet: &mqttwire.Packet{Dir: mqttwire.Down, Type: mqttwire.Puback, ID: 7, Codes: []byte{0}}}})
+	rows("2 2 3 1")
+}
+
+// The packets of who is connected go in slices too, and do not open any more.
+func TestClearOfManyPackets(t *testing.T) {
+	m := bare(openDB(t), newRecorder("default", 1000))
+	for i := range 4 {
+		m.store([]frame{signIn(&link{addr: "10.0.0.1:1", at: time.Now()}, fmt.Sprint("c", i), nil)})
+	}
+	if _, err := m.db.Exec(`WITH RECURSIVE k(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM k WHERE n < 3000)
+		INSERT INTO mqtt_packets (client_id, n, link_id, at, dir, type) SELECT c.id, k.n, 1, 1, 'up', 'PUBLISH' FROM k, mqtt_clients c`); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := m.db.QueryRow(`SELECT MAX(id) FROM mqtt_packets`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	m.store([]frame{{at: time.Now(), clear: &clearing{}}})
+	left := func() (n int) {
+		if err := m.db.QueryRow(`SELECT COUNT(*) FROM mqtt_packets`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := left(); n < 4*3000-purgeRows {
+		t.Errorf("one batch has deleted all but %d", n)
+	}
+	var open int
+	for p := id - 12_000 + 1; p <= id; p += 1000 {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.SetPathValue("id", fmt.Sprint(p))
+		if _, err := m.getPacket(req, nil); !errors.Is(err, sql.ErrNoRows) {
+			open++
+		}
+	}
+	if open > 0 {
+		t.Errorf("%d cleared packets still open", open)
+	}
+	for range 3 {
+		m.store([]frame{{at: time.Now()}})
+	}
+	if n := left(); n != 0 {
+		t.Errorf("%d packets in the end", n)
 	}
 }

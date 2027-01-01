@@ -3259,7 +3259,7 @@ paths:
       operationId: deleteMQTTMessages
       summary: Delete the stored clients, topics and messages.
       description: >-
-        Clients that are connected stay in the list, with their subscriptions and with counters that begin anew. An unknown parameter is 400 and deletes nothing.
+        Clients that are connected stay in the list, with their subscriptions, a new id and counters that begin anew. An unknown parameter is 400 and deletes nothing.
       security:
       - authToken: []
       parameters:
