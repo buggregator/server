@@ -34,6 +34,9 @@ func TestRefresh_KeyRepeated(t *testing.T) {
 		"the password": {"Authorization", basic, 502, func(w http.ResponseWriter, _ *http.Request) {
 			says(w, 200, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"wrong: `+key+`"}}`)
 		}},
+		"a short password": {"Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("me:zebra7")), 502, func(w http.ResponseWriter, _ *http.Request) {
+			says(w, 403, "wrong password zebra7")
+		}},
 		"a redirect": {"X-Api-Key", key, 502, func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "http://127.0.0.2:1/"+key, http.StatusTemporaryRedirect)
 		}},
@@ -105,6 +108,20 @@ func TestRefresh_WhichError(t *testing.T) {
 	if text, _ := s.refresh(`{}`, 502)["message"].(string); !strings.Contains(text, "2027-01-01") {
 		t.Errorf("only a newer version: %s", text)
 	}
+
+	// Silent first, then it says what is wrong.
+	old := tryTime
+	tryTime = 100 * time.Millisecond
+	defer func() { tryTime = old }()
+	s = shop(t, func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "server/discover") {
+			<-r.Context().Done()
+			return
+		}
+		answerJSONBody(w, 200, `{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"this project is suspended"}}`)
+	})
+	check(t, s.refresh(`{}`, 502), "this project is suspended", "message")
+	tryTime = old
 
 	f := newFake()
 	s = shop(t, f.ServeHTTP)

@@ -492,7 +492,8 @@ func TestLists_Unfinished(t *testing.T) {
 	old := pagesFor
 	pagesFor = 300 * time.Millisecond
 	defer func() { pagesFor = old }()
-	r := &recorder{now: time.Now}
+	began := time.Now()
+	r := &recorder{now: func() time.Time { return began }} // all in one tick of the clock
 	l := r.link(&server{}, http.Header{})
 	page := make([]json.RawMessage, 30)
 	for i := range page {

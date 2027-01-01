@@ -29,6 +29,8 @@ const (
 	// minSecret is the length from which a key is looked for in what a server
 	// says: a shorter one is a part of too many words.
 	minSecret = 8
+	// minPassword is that of a password: it is no word of the protocol.
+	minPassword = 4
 )
 
 // askTime is how long a refresh may take.
@@ -93,11 +95,12 @@ func (a *asker) link(h http.Header) *link {
 // secretsIn are the keys in headers as a server may repeat them.
 func secretsIn(h http.Header) secrets.Values {
 	var all []string
-	add := func(v string) {
-		if v = strings.TrimSpace(v); len(v) >= minSecret {
+	addFrom := func(least int, v string) {
+		if v = strings.TrimSpace(v); len(v) >= least {
 			all = append(all, v, url.QueryEscape(v), url.PathEscape(v))
 		}
 	}
+	add := func(v string) { addFrom(minSecret, v) }
 	for name, values := range h {
 		for _, v := range values {
 			add(v)
@@ -114,7 +117,7 @@ func secretsIn(h http.Header) secrets.Values {
 				pair, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
 				_, password, _ := strings.Cut(string(pair), ":")
 				add(string(pair))
-				add(password)
+				addFrom(minPassword, password)
 			}
 		}
 	}
@@ -281,6 +284,7 @@ func (a *asker) connect(ctx context.Context, known string) (map[string]json.RawM
 		ways[0], ways[1] = ways[1], ways[0]
 	}
 	var first error
+	wasSilent := false
 	for i, way := range ways {
 		try, cancel := ctx, context.CancelFunc(func() {})
 		if i == 0 && known == "" {
@@ -298,7 +302,8 @@ func (a *asker) connect(ctx context.Context, known string) (map[string]json.RawM
 		isAsk := errors.As(err, &e)
 		if i > 0 {
 			// The more telling one of the two errors.
-			if isAsk && (e.reason == whyKey || e.versions) {
+			spoke := isAsk && e.reason == whyBadAnswer && e.code != 0 && e.code != -32601
+			if isAsk && (e.reason == whyKey || e.versions) || wasSilent && spoke {
 				return nil, err
 			}
 			return nil, cmp.Or(first, err)
@@ -309,7 +314,7 @@ func (a *asker) connect(ctx context.Context, known string) (map[string]json.RawM
 			return nil, err
 		}
 		if known != "" || e.versions || silent {
-			first = err
+			first, wasSilent = err, silent
 		}
 	}
 	return nil, first

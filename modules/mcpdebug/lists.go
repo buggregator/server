@@ -221,14 +221,14 @@ func (l *link) listed(c *call, kind *listKind, items []listItem, next string) {
 		}
 	})
 	for {
-		oldest, total := key+next, 0
+		oldest, total := "", 0
 		for k, one := range r.pages {
 			total += one.bytes
-			if one.at.Before(r.pages[oldest].at) {
+			if k != key+next && (oldest == "" || one.at.Before(r.pages[oldest].at)) {
 				oldest = k
 			}
 		}
-		if len(r.pages) <= maxOpenPages && total <= maxOpenBytes {
+		if oldest == "" || len(r.pages) <= maxOpenPages && total <= maxOpenBytes {
 			return
 		}
 		r.pages[oldest].over.Stop()
