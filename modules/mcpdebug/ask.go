@@ -48,6 +48,7 @@ const (
 	whyProgram      = "program"
 	whyNotConnected = "not_connected"
 	whyForwardOff   = "forward_off"
+	whyOldSSE       = "old_sse"
 )
 
 // askError is an error with one of these reasons.
@@ -159,7 +160,7 @@ func (a *asker) headers(method string) http.Header {
 }
 
 func (a *asker) send(ctx context.Context, httpMethod string, h http.Header, body []byte) (*http.Response, error) {
-	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, body, traceContext{})
+	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, "", body, traceContext{})
 }
 
 // ask sends a request and waits for its answer. The key is hidden in all of
@@ -465,6 +466,8 @@ func (m *Module) askable(row *serverRow) (s *server, why *askError) {
 	switch {
 	case row.Transport == "stdio":
 		return nil, &askError{reason: whyProgram, text: fmt.Sprintf("«%s» is a program: Buggregator never starts one, its lists are what an agent asked for", row.Name)}
+	case row.Transport == "sse":
+		return nil, &askError{reason: whyOldSSE, text: fmt.Sprintf("«%s» speaks the old HTTP+SSE: Buggregator does not ask such a server itself, its lists are what an agent asked for", row.Name)}
 	case s == nil || s.row.ID != row.ID:
 		return nil, &askError{reason: whyNotConnected, text: fmt.Sprintf("«%s» has no address any more: add it again", row.Name)}
 	case m.client == nil:

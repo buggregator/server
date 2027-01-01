@@ -2553,7 +2553,8 @@ paths:
       description: >-
         The path has the name, not the `id`. Agents reach the server at `/mcp/{name}` at once, and after a restart. A server of the configuration file, or a name a program has in
         the project, is 409. Cloud metadata and link-local addresses are refused, with `mcp_debug.forward: public` local ones too; a
-        host name is checked when it is dialled. The address is stored as given, keys in it included, and shown with them hidden.
+        host name is checked when it is dialled. For a server of the old transport HTTP+SSE give the address of its stream; the address for
+        messages it names must be of the same origin. The address is stored as given, keys in it included, and shown with them hidden.
       security:
       - authToken: []
       parameters:
@@ -9917,11 +9918,12 @@ components:
                   - program
                   - not_connected
                   - forward_off
+                  - old_sse
                   description: >-
                     `key_needed` (409): it answered 401, send the key in `headers`. `not_reached` (502): no connection, no answer in
                     time, a redirect elsewhere, or an address that is not allowed. `bad_answer` (502): what answers is no MCP server, or
                     it refused. `program` (409): it is no HTTP server. `not_connected` (409): it has no address any more.
-                    `forward_off` (403): `mcp_debug.forward` is `off`.
+                    `forward_off` (403): `mcp_debug.forward` is `off`. `old_sse` (409): a server of the old HTTP+SSE is not asked.
     Unauthorized:
       description: Auth is on and the X-Auth-Token header is missing or invalid.
       content:
@@ -10422,6 +10424,7 @@ components:
           - http
           - sse
           - stdio
+          description: "`sse`: the old HTTP+SSE of 2024-11-05, known after the first answer. `stdio`: a program behind `buggregator mcp-tap`."
         source:
           type: string
           enum:
@@ -10571,7 +10574,7 @@ components:
               type:
               - string
               - 'null'
-              description: "`program`, `not_connected` or `forward_off`."
+              description: "`program`, `old_sse`, `not_connected` or `forward_off`."
             key:
               type: string
               description: "`in_memory`: a refresh will use the key of the last request of an agent. `none`."
@@ -10883,7 +10886,7 @@ components:
           - protocol_error
           - cancelled
           - lost
-          description: "`waiting`: for a person's answer. `lost`: no answer came."
+          description: "`waiting`: for the answer to a question of the server, to a person or their model; the time of the call stands still. `lost`: no answer came."
         error:
           type:
           - object

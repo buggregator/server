@@ -98,6 +98,9 @@ func (m *Module) loadServer(ctx context.Context, row *serverRow) (transport stri
 	if old.URL == "" {
 		old.URL = added
 	}
+	if transport == "sse" && row.Transport == "http" {
+		old.Transport = transport
+	}
 	if target != row.Target {
 		old.unlearn()
 	}
@@ -158,7 +161,7 @@ func (m *Module) putServer(r *http.Request) (any, error) {
 	switch {
 	case err != nil:
 		return nil, err
-	case transport != "" && transport != s.row.Transport:
+	case transport == "stdio":
 		return nil, conflictError(fmt.Sprintf("«%s» is a server that runs as a program in the project %s: take another name", name, s.row.Project))
 	case cur != nil && transport != "" && s.row.ID != was.ID:
 		return nil, conflictError(fmt.Sprintf("the project %s had a server «%s» already: delete that one first", s.row.Project, name))

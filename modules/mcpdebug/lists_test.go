@@ -526,3 +526,35 @@ func TestLists_Unfinished(t *testing.T) {
 		}
 	}
 }
+
+// Over the old HTTP+SSE a list is what an agent asked for: its answers come on
+// the stream. Buggregator does not ask such a server itself.
+func TestLists_OldSSE(t *testing.T) {
+	u := oldServer(t, func(*http.Request) string { return "/messages/?session_id=s%201" }, func(body string, say func(string)) {
+		switch {
+		case strings.Contains(body, "initialize"):
+			say(oldHelloA)
+		case strings.Contains(body, `"cursor"`):
+			say(`{"jsonrpc":"2.0","id":2,"result":{"tools":[` + payOrder + `]}}`)
+		case strings.Contains(body, "tools/list"):
+			say(`{"jsonrpc":"2.0","id":1,"result":{"tools":[` + findOrders + `],"nextCursor":"p1"}}`)
+		}
+	})
+	s := newStand(t, Config{Servers: []ServerConfig{{Name: "shop", URL: u}}})
+	a := s.connect()
+	for _, body := range []string{oldHello, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"p1"}}`} {
+		a.post(body, 202)
+		a.event()
+	}
+	var list map[string]any
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) { // the record is beside the talk
+		if list = s.api("GET", "servers/"+s.id()+"/tools", 200); list["hash"] != nil || time.Now().After(end) {
+			break
+		}
+	}
+	check(t, list, 2, "count")
+	check(t, list, "agent", "by")
+	check(t, list, "cursor", "client")
+	check(t, list, map[string]any{"can": false, "why_not": "old_sse", "key": "none"}, "refresh")
+	check(t, s.refresh(`{}`, 409), "old_sse", "reason")
+}
