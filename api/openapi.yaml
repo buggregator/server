@@ -11935,7 +11935,7 @@ components:
           - costly_unused
           description: >-
             `broke_down`: a program answered, then ended with an error. `no_answer`: it runs for over 5 s and has not answered.
-            `stray_output`: it writes to stdout what is no message. `failed`: equal failed calls counted together. `version`: of the protocol.
+            `stray_output`: it writes to stdout what is no message. `failed`: failed calls with the same error text counted together; another number in the text makes another problem. `version`: of the protocol.
             `big_answer`: over 50,000 characters, which Claude Code puts into a file. `answered_twice`: the same data as text and as structure.
             Guesses: `queue` (calls of a tool without a «read only» mark, one right after the other), `wrong_argument` (a failed call and the next
             good one differ in this argument only), `same_again` (the same arguments after the call had gone well), `costly_unused` (a long

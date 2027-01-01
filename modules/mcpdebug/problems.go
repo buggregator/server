@@ -182,7 +182,7 @@ func (m *Module) problems(ctx context.Context, a about) (*findings, error) {
 	if err = m.failures(ctx, a, seen, out); err != nil {
 		return nil, err
 	}
-	if seen.tools, err = m.toolMarks(ctx, seen); err != nil {
+	if err = m.markTools(ctx, seen); err != nil {
 		return nil, err
 	}
 	out.list = append(out.list, seen.measured(m.cfg.SlowMs)...)
@@ -224,17 +224,17 @@ func (m *Module) brokenServers(ctx context.Context, out *findings) error {
 			continue
 		}
 		p := &problem{Level: levelError, Sure: true, Server: s, Count: 1, First: s.Seen, Last: s.Seen, Facts: map[string]any{"text": nil, "http_status": nil}}
-		var proof string
 		switch s.State {
 		case serverUnreachable:
-			p.Kind, proof = notReached, `c.http_status IS NULL AND c.state = 'lost'`
+			p.Kind = notReached
 		case serverNeedsKey:
-			p.Kind, proof = wantsKey, `c.http_status = 401`
+			p.Kind = wantsKey
 		default:
 			continue
 		}
-		// What it failed with, a message around a call included.
-		list, err := m.calls(ctx, callSelect+` WHERE c.server_id = ? AND `+proof+` ORDER BY c.started_at DESC, c.id DESC LIMIT 1`, s.ID)
+		// What it failed with, a message around a call included. A notification
+		// leaves no call.
+		list, err := m.calls(ctx, callSelect+` WHERE c.id = ?`, s.StateCall)
 		if err != nil {
 			return err
 		}
@@ -267,16 +267,17 @@ func startProblems(s *serverRow, starts []*startRow) (list []*problem) {
 		stderr = orNull(text)
 	}
 	if kind := ended(last); kind != "" {
-		failed := 0
+		failed, first := 0, last.Started
 		for _, one := range starts {
 			if ended(one) != "" {
-				failed++
+				failed, first = failed+1, one.Started
 			}
 		}
 		// Of a start that Buggregator or the tap lost sight of, nobody saw the end.
 		seen := last.Error != "" || last.ExitCode != nil || last.Signal != ""
-		add(kind, levelError, seen, map[string]any{"exit_code": last.ExitCode, "signal": orNull(last.Signal), "error": orNull(last.Error), "stderr": stderr,
-			"end_seen": seen, "lived_ms": last.Ended.Sub(last.Started).Milliseconds(), "starts": len(starts), "failed_starts": failed}).Count = failed
+		p := add(kind, levelError, seen, map[string]any{"exit_code": last.ExitCode, "signal": orNull(last.Signal), "error": orNull(last.Error), "stderr": stderr,
+			"end_seen": seen, "lived_ms": last.Ended.Sub(last.Started).Milliseconds(), "starts": len(starts), "failed_starts": failed})
+		p.Count, p.First = failed, first
 	} else if running := time.Since(last.Started); last.state() == startRunning && running > 5*time.Second {
 		add(noAnswer, levelWarn, true, map[string]any{"running_ms": running.Milliseconds(), "stderr": stderr})
 	}
@@ -310,7 +311,6 @@ func ended(s *startRow) string {
 // seenCall is what the problems need to know of a call.
 type seenCall struct {
 	id, server, run, method, name, state, source, client, hash string
-	code                                                       int
 	progress                                                   bool
 	started, took, ended                                       int64 // unix milliseconds, milliseconds
 	rounds, size                                               int
@@ -338,7 +338,7 @@ func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, 
 	s := &seenCalls{runs: map[string][]*seenCall{}}
 	f := a.filter()
 	f.add(`c.service = 0`)
-	query := `SELECT c.id, c.server_id, c.run_id, c.method, c.name, c.state, c.source, c.client, c.args_hash, COALESCE(c.error_code, 0), c.progress IS NOT NULL,
+	query := `SELECT c.id, c.server_id, c.run_id, c.method, c.name, c.state, c.source, c.client, c.args_hash, c.progress IS NOT NULL,
 		c.started_at, COALESCE(c.duration_ms, -1), COALESCE(c.ended_us / 1000, 0), c.rounds, c.bytes_out, c.answer_chars, COALESCE(c.answer_twice, 0)
 		FROM mcp_calls c WHERE ` + f.and()
 	var last *seenCall
@@ -353,7 +353,7 @@ func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, 
 		}
 		for rows.Next() {
 			c := &seenCall{}
-			if err := rows.Scan(&c.id, &c.server, &c.run, &c.method, &c.name, &c.state, &c.source, &c.client, &c.hash, &c.code, &c.progress,
+			if err := rows.Scan(&c.id, &c.server, &c.run, &c.method, &c.name, &c.state, &c.source, &c.client, &c.hash, &c.progress,
 				&c.started, &c.took, &c.ended, &c.rounds, &c.size, &c.chars, &c.twice); err != nil {
 				rows.Close()
 				return nil, err
@@ -397,6 +397,7 @@ func (m *Module) failures(ctx context.Context, a about, seen *seenCalls, out *fi
 	if out.failed = len(list) > lookedFailures; out.failed {
 		list = list[:lookedFailures]
 	}
+	there := map[toolKey]bool{} // tools that were said not to be found
 	found := map[string]*problem{}
 	for _, c := range list {
 		server := seen.servers[c.ServerID]
@@ -414,8 +415,17 @@ func (m *Module) failures(ctx context.Context, a about, seen *seenCalls, out *fi
 			p = &problem{Kind: callFailed, Level: levelError, Sure: true, Server: server, Method: c.Method, Tool: c.Name, of: of, call: c}
 			var explain any
 			if c.State == stateProtocol && c.ErrorCode != nil {
-				explain = explainKey(c)
-				switch explain {
+				key := explainKey(c, false)
+				if k := (toolKey{c.ServerID, c.Method, c.Name}); key == "unknown_tool" {
+					if _, asked := there[k]; !asked {
+						if there[k], err = m.isTool(ctx, c); err != nil {
+							return err
+						}
+					}
+					key = explainKey(c, there[k])
+				}
+				explain = key
+				switch key {
 				case "unknown_tool":
 					p.Kind = unknownTool
 				case "unsupported_version":
@@ -505,13 +515,14 @@ func (s *seenCalls) measured(slowMs int) (list []*problem) {
 		found, _ := s.by(func(c *seenCall) bool { return c.source == byAgents && which(c) })
 		return found
 	}
+	ended := agents(func(c *seenCall) bool { return c.ended > 0 })
 	answered := map[toolKey]int{} // of agents
 	for k, calls := range agents(func(c *seenCall) bool { return c.state == stateOK || c.state == stateTool }) {
 		answered[k] = len(calls)
 	}
 	for k, calls := range agents(func(c *seenCall) bool { return c.state == stateCancelled }) {
 		p := s.problem(k, wasCancelled, levelInfo, true, calls)
-		p.Facts = map[string]any{"longest_ms": longest(calls).took, "calls_total": max(total[k], len(calls))}
+		p.Facts = map[string]any{"longest_ms": longest(calls).took, "calls_total": len(ended[k])}
 		list = append(list, p)
 	}
 	for k, calls := range agents(func(c *seenCall) bool { return c.twice }) {
@@ -673,55 +684,67 @@ type toolMark struct {
 	seen       time.Time
 }
 
-// toolMarks reads the newest lists of tools of the servers that were called.
-func (m *Module) toolMarks(ctx context.Context, s *seenCalls) (map[toolKey]*toolMark, error) {
+// markTools reads the tools of the servers that were called.
+func (m *Module) markTools(ctx context.Context, s *seenCalls) error {
+	s.tools = map[toolKey]*toolMark{}
 	called := map[string]bool{}
 	for _, c := range s.all {
 		called[c.server] = true
 	}
-	all := map[toolKey]*toolMark{}
 	for id := range called {
-		srv := s.servers[id]
-		if srv == nil {
+		if s.servers[id] == nil {
 			continue
 		}
-		var items []byte
-		var seen int64
-		err := m.db.QueryRowContext(ctx, `SELECT items, last_seen FROM mcp_lists WHERE server_id = ? AND kind = ? AND target = ? ORDER BY last_seen DESC, rowid DESC LIMIT 1`,
-			id, tools.name, srv.listTarget()).Scan(&items, &seen)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+		marks, err := m.toolMarks(ctx, s.servers[id])
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var list []listItem
-		if err := json.Unmarshal(items, &list); err != nil {
-			return nil, err
+		for name, mark := range marks {
+			s.tools[toolKey{id, tools.use, name}] = mark
 		}
-		for _, it := range list {
-			var tool struct {
-				Name        string                     `json:"name"`
-				Annotations map[string]json.RawMessage `json:"annotations"`
-				Schema      json.RawMessage            `json:"inputSchema"`
-			}
-			if json.Unmarshal(it.Item, &tool) != nil || tool.Name == "" {
-				continue
-			}
-			mark := &toolMark{size: it.Size, destroys: destructive(it.Item), idempotent: string(tool.Annotations["idempotentHint"]) == "true", seen: time.UnixMilli(seen)}
-			switch string(tool.Annotations["readOnlyHint"]) {
-			case "true":
-				mark.reads = true
-			case "false":
-				mark.reads = false
-			}
-			var schema struct {
-				Properties map[string]json.RawMessage `json:"properties"`
-			}
-			_ = json.Unmarshal(tool.Schema, &schema)
-			mark.schema = schema.Properties
-			all[toolKey{id, tools.use, start(tool.Name, startLen)}] = mark
+	}
+	return nil
+}
+
+// toolMarks reads the newest list of tools of a server, by name.
+func (m *Module) toolMarks(ctx context.Context, srv *serverRow) (map[string]*toolMark, error) {
+	all := map[string]*toolMark{}
+	var items []byte
+	var seen int64
+	err := m.db.QueryRowContext(ctx, `SELECT items, last_seen FROM mcp_lists WHERE server_id = ? AND kind = ? AND target = ? ORDER BY last_seen DESC, rowid DESC LIMIT 1`,
+		srv.ID, tools.name, srv.listTarget()).Scan(&items, &seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return all, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []listItem
+	if err := json.Unmarshal(items, &list); err != nil {
+		return nil, err
+	}
+	for _, it := range list {
+		var tool struct {
+			Name        string                     `json:"name"`
+			Annotations map[string]json.RawMessage `json:"annotations"`
+			Schema      json.RawMessage            `json:"inputSchema"`
 		}
+		if json.Unmarshal(it.Item, &tool) != nil || tool.Name == "" {
+			continue
+		}
+		mark := &toolMark{size: it.Size, destroys: destructive(it.Item), idempotent: string(tool.Annotations["idempotentHint"]) == "true", seen: time.UnixMilli(seen)}
+		switch string(tool.Annotations["readOnlyHint"]) {
+		case "true":
+			mark.reads = true
+		case "false":
+			mark.reads = false
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		_ = json.Unmarshal(tool.Schema, &schema)
+		mark.schema = schema.Properties
+		all[start(tool.Name, startLen)] = mark
 	}
 	return all, nil
 }
@@ -733,7 +756,7 @@ func (m *Module) wrongArguments(ctx context.Context, s *seenCalls) ([]*problem, 
 	var pairs []retry
 	ids := []string{}
 	for _, c := range s.all {
-		if ok := worked[c.id]; ok != nil && c.method == "tools/call" && (c.state == stateTool || c.state == stateProtocol) && c.hash != "" && c.hash != ok.hash {
+		if ok := worked[c.id]; ok != nil && c.method == "tools/call" && (c.state == stateTool || c.state == stateProtocol) && (c.hash == "" || c.hash != ok.hash) {
 			pairs = append(pairs, retry{bad: c, good: ok})
 			ids = append(ids, c.id, ok.id)
 		}
@@ -814,7 +837,7 @@ type retry struct {
 
 // telling: how the two values differ says that the first was wrong in itself.
 func (r *retry) telling() bool {
-	if r.sent == nil || r.worked == nil || r.bad.code == -32602 {
+	if r.sent == nil || r.worked == nil {
 		return true
 	}
 	var a, b any
@@ -837,19 +860,27 @@ func (m *Module) arguments(ctx context.Context, ids []string) (map[string]map[st
 		return nil, err
 	}
 	defer rows.Close()
-	all := map[string]map[string]json.RawMessage{}
+	bodies := map[string][]byte{}
 	for rows.Next() {
 		var id string
 		var body []byte
 		if err := rows.Scan(&id, &body); err != nil {
 			return nil, err
 		}
+		bodies[id] = body
+	}
+	rows.Close() // others store while these are read
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	all := map[string]map[string]json.RawMessage{}
+	for id, body := range bodies {
 		var args map[string]json.RawMessage
 		if json.Unmarshal(body, &args) == nil {
 			all[id] = args
 		}
 	}
-	return all, rows.Err()
+	return all, nil
 }
 
 // onlyOther is the one argument in which a and b differ.

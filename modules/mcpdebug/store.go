@@ -217,14 +217,14 @@ func saveServer(ctx context.Context, tx interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, s *serverRow) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO mcp_servers (id, project, name, transport, source, target, title, version, protocol, instructions, capabilities, first_seen, last_seen,
-			state, url, tools, resources, prompts)
-		VALUES (?`+strings.Repeat(", ?", 17)+`)
+			state, url, tools, resources, prompts, state_call)
+		VALUES (?`+strings.Repeat(", ?", 18)+`)
 		ON CONFLICT (id) DO UPDATE SET project = excluded.project, transport = excluded.transport, source = excluded.source, target = excluded.target, title = excluded.title,
 			version = excluded.version, protocol = excluded.protocol, instructions = excluded.instructions, capabilities = excluded.capabilities,
 			last_seen = excluded.last_seen, state = excluded.state, url = excluded.url,
-			tools = excluded.tools, resources = excluded.resources, prompts = excluded.prompts`,
+			tools = excluded.tools, resources = excluded.resources, prompts = excluded.prompts, state_call = excluded.state_call`,
 		s.ID, s.Project, s.Name, s.Transport, s.Source, s.Target, s.Title, s.Version, s.Protocol, s.Instructions, s.Capabilities,
-		time.Now().UnixMilli(), millis(s.Seen), s.State, s.URL, s.Tools, s.Resources, s.Prompts)
+		time.Now().UnixMilli(), millis(s.Seen), s.State, s.URL, s.Tools, s.Resources, s.Prompts, s.StateCall)
 	return err
 }
 

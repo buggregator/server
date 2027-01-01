@@ -103,6 +103,96 @@ func TestProblems_Servers(t *testing.T) {
 	}
 }
 
+// What shows that a server is not reached is the call that met it, not one the
+// agent left before. A notification leaves none.
+func TestProblems_UnreachableProof(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer up.Close()
+	s := newStand(t, Config{Servers: []ServerConfig{{Name: "shop", URL: up.URL + "/mcp"}}})
+	old := []string{"Mcp-Protocol-Version", "2025-06-18"}
+	legacy := strings.ReplaceAll(callOrders, "2026-07-28", "2025-06-18")
+	left := &http.Client{Timeout: 300 * time.Millisecond}
+	if resp, err := left.Do(s.request(t.Context(), "POST", "/mcp/shop", legacy, old...)); err == nil {
+		resp.Body.Close()
+	}
+	s.until(stateLost)
+	up.CloseClientConnections()
+	up.Close()
+	s.post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, old...)
+	p := s.problems("")["unreachable shop"]
+	check(t, p, nil, "facts", "text")
+	check(t, p, nil, "call_id")
+	s.post(legacy, old...)
+	p = s.problems("")["unreachable shop"]
+	if text, _ := at(p, "facts", "text").(string); !strings.Contains(text, "refused") || at(p, "call_id") == nil {
+		t.Errorf("the call that was refused is no proof: %v", p)
+	}
+}
+
+// Two starts that failed began at two times.
+func TestProblems_FirstStart(t *testing.T) {
+	s, one := newStand(t, Config{}), 1
+	for i := range 2 {
+		f := s.tap("stock")
+		f.began = time.Now().Add(time.Duration(i-2) * time.Hour)
+		f.head.At = f.began
+		f.send(f.msg(10, "in", hello), f.after(30, mcpwire.Frame{Kind: mcpwire.End, ExitCode: &one}))
+	}
+	if p := s.problems("")["did_not_start stock"]; at(p, "first_at") == at(p, "last_at") {
+		t.Errorf("two starts are told as one: %v", p)
+	}
+}
+
+// What is true of a tool is not told wrong: an order that is not there is no
+// unknown tool and no wrong argument, calls of a person are not the agent's, and
+// calls with a hidden argument may differ in it.
+func TestProblems_NotSo(t *testing.T) {
+	s := newStand(t, Config{})
+	f := s.tap("shop")
+	f.send(f.msg(10, "in", hello), f.msg(20, "out", helloA), f.msg(30, "in", `{"jsonrpc":"2.0","id":"l","method":"tools/list"}`),
+		f.msg(40, "out", `{"jsonrpc":"2.0","id":"l","result":{"tools":[{"name":"listed"},{"name":"login"},{"name":"pay"}]}}`))
+	id, ms := 1, 1000
+	call := func(name, args, answer string) {
+		id, ms = id+1, ms+3000
+		f.send(f.msg(ms, "in", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, args)),
+			f.msg(ms+10, "out", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, id, answer)))
+	}
+	const good = `"result":{"content":[{"type":"text","text":"x"}]}`
+	no := func(text string) string { return `"error":{"code":-32602,"message":"` + text + `"}` }
+	call("worked", `{"id":77}`, no("worked: order 77 not found"))
+	call("worked", `{"id":78}`, good)
+	call("listed", `{"id":77}`, no("The tool says: not found"))
+	call("unlisted", `{"id":77}`, no("Order 77 not found"))
+	call("gone", `{"id":77}`, no("Tool gone not found"))
+	call("login", `{"password":"aaaa1111"}`, good)
+	call("login", `{"password":"bbbb2222"}`, good)
+	f.send(f.msg(60_000, "in", `{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"pay","arguments":{}}}`),
+		f.msg(60_700, "in", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}`))
+	s.m.rec.queue.Flush()
+	server, err := s.m.texts(t.Context(), `SELECT id FROM mcp_servers`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, took := time.Now(), int64(5)
+	s.m.rec.queue.Put(write{call: &callRow{ID: newID(), Project: "default", ServerID: server[0], Source: "form", Method: "tools/call", Name: "pay", State: stateOK,
+		Started: now, Ended: now, DurationMs: &took, Content: true}}, 0, true)
+
+	all := s.problems("")
+	for _, name := range []string{"worked", "listed", "unlisted"} {
+		check(t, all, "invalid_params", "failed shop "+name, "facts", "explain")
+		id := at(all, "failed shop "+name, "call_id").(string)
+		check(t, s.api("GET", "calls/"+id, 200), "invalid_params", "explain", "key")
+	}
+	check(t, all, "unknown_tool", "unknown_tool shop gone", "facts", "explain")
+	check(t, all, 1, "cancelled shop pay", "facts", "calls_total")
+	if len(all) != 5 {
+		t.Errorf("the problems are %v, want 5", all)
+	}
+}
+
 // Nobody saw the end of a start that was open when Buggregator stopped.
 func TestProblems_EndNotSeen(t *testing.T) {
 	s := newStand(t, Config{})
