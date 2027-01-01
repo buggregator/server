@@ -72,7 +72,8 @@ jobs:
           MCP_TAP_NPX: "1"
         run: go test -count=1 -v ./internal/mcptap
 
-      # The settings of Claude Code name folders in their own way there.
+      # The settings of Claude Code name folders in their own way there, and a
+      # settings file is replaced while it is read.
       - name: Test mcp attach and detach
         if: always()
         run: go test -count=1 -v ./internal/mcpcli
