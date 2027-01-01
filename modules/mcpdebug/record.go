@@ -224,6 +224,7 @@ func isCall(method string) bool {
 type link struct {
 	rec     *recorder
 	srv     *server
+	keep    bool   // the contents, not only the names
 	session string // Mcp-Session-Id, "" in the modern protocol
 	agent   string // stands for the session where there is none
 	version string
@@ -237,7 +238,7 @@ type link struct {
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
-	return &link{rec: r, srv: srv, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now}
+	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now}
 }
 
 func (l *link) sessionKey() string {
@@ -273,7 +274,7 @@ func (l *link) request(m *message, p *params) {
 	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
 	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
 		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
-		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: srv.keep}
+		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: l.keep}
 	if m.Method == "subscriptions/listen" {
 		c.State = stateListening
 	}
@@ -306,7 +307,7 @@ func (l *link) request(m *message, p *params) {
 	argsHash := hex.EncodeToString(hash[:16])
 
 	var parts []part
-	if srv.keep {
+	if l.keep {
 		c.ArgsHash = argsHash
 		if string(clean) != "null" {
 			c.ArgsStart = start(string(clean), startLen)
@@ -346,7 +347,7 @@ func (l *link) request(m *message, p *params) {
 	if len(p.InputResponses) > 0 {
 		if old := r.takeWaiting(c, argsHash, stateHash(p.RequestState)); old != nil {
 			old.goOn(c)
-			if srv.keep {
+			if l.keep && old.Content {
 				body, _ := secrets.JSON(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
 			} else {

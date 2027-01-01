@@ -116,6 +116,7 @@ func TestHide_NamesOnly(t *testing.T) {
 		{mcpwire.Out, `{"id":4,"error":{"code":"CONTENTS","message":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":5,"error":"CONTENTS"}`},
 		{mcpwire.Out, `{"id":6,"result":["CONTENTS"]}`},
+		{mcpwire.Out, `{"id":7,"result":null}`},
 		{mcpwire.Out, s},
 	} {
 		sent += msg(h, x.dir, x.line) + "\n"
@@ -123,7 +124,7 @@ func TestHide_NamesOnly(t *testing.T) {
 	if strings.Contains(sent, s) {
 		t.Errorf("sent: %s", sent)
 	}
-	for _, want := range []string{"find_orders", "claude-code", `"isError":true`, "-32602", "toolu_1", `"progress":1`, `"inputResponses":{"_":null}`, `{"id":3,"result":{}}`, `{"id":4,"error":{"code":0`, `{"id":5,"error":{"code":0`, `{"id":6,"result":{}}`} {
+	for _, want := range []string{"find_orders", "claude-code", `"isError":true`, "-32602", "toolu_1", `"progress":1`, `"inputResponses":{"_":null}`, `{"id":3,"result":{}}`, `{"id":4,"error":{"code":0`, `{"id":5,"error":{"code":0`, `{"id":6,"result":{}}`, `{"id":7,"result":{}}`} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("%s is missing in %s", want, sent)
 		}

@@ -87,24 +87,38 @@ func (c *copier) pass(b []byte) error {
 	return err
 }
 
-// settle waits until all the output of a program that ended at began is passed
-// on. A child it left behind may hold the pipe open: then until nothing came for
-// a while.
-func (c *copier) settle(began time.Time, quiet time.Duration) {
-	for {
-		select {
-		case <-c.done:
-			return
-		case <-time.After(10 * time.Millisecond):
-		}
-		since := time.Unix(0, c.last.Load())
-		if since.Before(began) {
-			since = began
-		}
-		if !c.writing.Load() && time.Since(since) >= quiet {
-			return
+// settle waits until all the output of a program that ended just now is passed
+// on. A child it left behind may hold the pipes open: then until nothing came
+// for a while. A child that goes on writing is heard as long as the agent likes:
+// once it told us to stop, all of them together have lastQuiet.
+func settle(stop <-chan struct{}, quiet func() time.Duration, copiers ...*copier) {
+	ended := time.Now()
+	var enough <-chan time.Time
+	for _, c := range copiers {
+		for !c.settled(ended, quiet()) {
+			select {
+			case <-c.done:
+			case <-stop:
+				stop, enough = nil, time.After(lastQuiet)
+			case <-enough:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
+}
+
+func (c *copier) settled(ended time.Time, quiet time.Duration) bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+	}
+	since := time.Unix(0, c.last.Load())
+	if since.Before(ended) {
+		since = ended
+	}
+	return !c.writing.Load() && time.Since(since) >= quiet
 }
 
 // lines cuts what passes into lines for the record.

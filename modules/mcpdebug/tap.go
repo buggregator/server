@@ -111,7 +111,7 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	if head.Content == "names" && len(command) > 1 {
 		command = command[:1]
 	}
-	srv, err := m.tapServer(ctx, project, name, start(strings.Join(command, " "), 2000), !m.cfg.Names && head.Content != "names")
+	srv, err := m.tapServer(ctx, project, name, start(strings.Join(command, " "), 2000))
 	if err != nil {
 		return nil, err
 	}
@@ -127,8 +127,9 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	default:
 		return nil, err
 	}
-	t.row.ServerID, t.row.Project, t.row.Command, t.row.Content = srv.row.ID, project, start(strings.Join(command, " "), 2000), srv.keep
+	t.row.ServerID, t.row.Project, t.row.Command, t.row.Content = srv.row.ID, project, start(strings.Join(command, " "), 2000), !m.cfg.Names && head.Content != "names"
 	t.link = m.rec.link(srv, http.Header{})
+	t.link.keep = t.row.Content // of this start: two agents may differ in it
 	t.link.session, t.link.stdio = head.Start, true
 	t.link.now = func() time.Time { return t.at }
 	if head.PPID > 0 {
@@ -141,10 +142,10 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 
 // tapServer is the server of a program. An HTTP server of the same name is
 // another one: this gets a name beside it. taps.mu is held.
-func (m *Module) tapServer(ctx context.Context, project, name, command string, keep bool) (*server, error) {
+func (m *Module) tapServer(ctx context.Context, project, name, command string) (*server, error) {
 	for {
 		key := project + "\n" + name
-		s := &server{keep: keep, row: serverRow{Project: project, Name: name, Transport: "stdio", Source: "tap", Target: command, face: face{State: serverNeverCalled}}}
+		s := &server{row: serverRow{Project: project, Name: name, Transport: "stdio", Source: "tap", Target: command, face: face{State: serverNeverCalled}}}
 		transport, err := m.loadServer(ctx, &s.row)
 		if err != nil {
 			return nil, err
@@ -155,13 +156,10 @@ func (m *Module) tapServer(ctx context.Context, project, name, command string, k
 		}
 		s.told = s.row.face
 		if old := m.taps.servers[key]; old != nil && (transport == "" || old.row.ID == s.row.ID) {
-			if old.keep == keep {
-				m.rec.mu.Lock()
-				old.row.Target = command
-				m.rec.mu.Unlock()
-				return old, nil
-			}
-			s.row.ID = old.row.ID // it may not be stored yet
+			m.rec.mu.Lock()
+			old.row.Target = command
+			m.rec.mu.Unlock()
+			return old, nil
 		}
 		if s.row.ID == "" {
 			s.row.ID = newID()

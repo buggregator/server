@@ -1,10 +1,14 @@
 package mcptap
 
 import (
+	"errors"
+	"os"
+	"os/exec"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
 )
@@ -24,7 +28,10 @@ var launchers = map[string][]string{
 
 // alone are the options without a value. After any other that is not listed
 // the next word may be its value, a password too, or code.
-var alone = regexp.MustCompile(`^(?:--|-[ymquisBEIOSA]|--(?:yes|quiet|silent|verbose|offline|isolated|bun|watch|(?:no|prefer|experimental|enable|allow|trace|inspect)(?:-[\w-]+)?))$`)
+var alone = regexp.MustCompile(`^(?:--|-[ymquisBEIOSA]|--(?:yes|quiet|silent|verbose|offline|isolated|bun|watch|inspect|inspect-brk|enable-source-maps` +
+	`|prefer-(?:offline|online|dedupe)|no-(?:install|cache|project|sync|dev|config|env-file|progress|index|build|binary|warnings|deprecation|lock|check|prompt|remote)` +
+	`|experimental-(?:modules|vm-modules|strip-types|transform-types|sqlite)|trace-(?:warnings|deprecation|uncaught)` +
+	`|allow-(?:all|net|read|write|env|run|sys|ffi|import)))$`)
 
 // subcommands stand between a launcher and what it runs.
 var subcommands = map[string]bool{"run": true, "exec": true, "dlx": true, "x": true, "tool": true}
@@ -36,7 +43,7 @@ var placeNames = map[string]bool{"index": true, "main": true, "server": true, "c
 // index.js, else the program. The name is sent also without contents, so a word
 // that hide would change, an address or code gives none.
 func nameOf(command []string, hide func(string) string) string {
-	program := baseName(command[0])
+	program := baseName(programOf(command))
 	name := program
 	if hide(program) != program {
 		name = ""
@@ -46,8 +53,7 @@ func nameOf(command []string, hide func(string) string) string {
 			if _, again := launchers[baseName(next)]; again {
 				return nameOf(append([]string{next}, rest...), hide)
 			}
-			code := program == "cmd" && strings.Contains(next, " ")
-			if !code && !strings.Contains(next, "://") && hide(next) == next {
+			if !isLine(next) && !strings.Contains(next, "://") && hide(next) == next {
 				name = wordName(next)
 			}
 		}
@@ -56,6 +62,28 @@ func nameOf(command []string, hide func(string) string) string {
 		return "server"
 	}
 	return name
+}
+
+// programOf is the program of a command. A common slip in the settings of an
+// agent is the whole command in one string: then its first word.
+func programOf(command []string) string {
+	if _, err := exec.LookPath(command[0]); (err == nil || errors.Is(err, exec.ErrDot)) || !isLine(command[0]) {
+		return command[0]
+	}
+	words := strings.Fields(command[0])
+	if len(words) == 0 {
+		return ""
+	}
+	return words[0]
+}
+
+// isLine: a word with a space is a file, or a command with its arguments.
+func isLine(word string) bool {
+	if !strings.ContainsFunc(word, unicode.IsSpace) {
+		return false
+	}
+	_, err := os.Stat(word)
+	return err != nil
 }
 
 var variable = regexp.MustCompile(`^[A-Za-z_]\w*=`)

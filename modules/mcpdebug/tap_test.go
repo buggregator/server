@@ -320,6 +320,31 @@ func TestTap_IsAServer(t *testing.T) {
 	}
 }
 
+// Two agents run one server, the newer without contents. It is one server.
+func TestTap_MixedContent(t *testing.T) {
+	s := newStand(t, Config{})
+	code := 0
+	f, g := s.tap("files"), s.tap("files")
+	g.head.Content = "names"
+	g.began, g.head.At = f.began.Add(time.Second), f.began.Add(time.Second)
+	f.send(f.msg(1, "in", hello), f.msg(2, "out", helloA), f.msg(3, "in", read), f.msg(4, "out", readA))
+	check(t, s.call(), true, "call", "content")
+	g.send(g.msg(1, "in", hello), g.msg(2, "out", helloA), g.msg(3, "in", `{"id":8,"method":"tools/list"}`), g.msg(4, "out", `{"id":8,"result":{"tools":[{},{}]}}`))
+	f.send(f.after(5000, mcpwire.Frame{Kind: mcpwire.End, ExitCode: &code}))
+	s.m.rec.queue.Flush()
+	list := s.list("servers")
+	if len(list) != 1 {
+		t.Fatalf("servers: %v", list)
+	}
+	check(t, list[0], "answers", "state")
+	check(t, list[0], 2, "tools")
+	starts := s.starts("files")
+	check(t, starts[0], false, "content")
+	check(t, starts[1], true, "content")
+	g.send(g.msg(6000, "in", read), g.msg(6001, "out", readA))
+	check(t, s.call(), false, "call", "content")
+}
+
 // Hiding makes an answer shorter than it was. That is not one cut on its way:
 // what it says about the call still counts.
 func TestTap_HiddenIsNotCut(t *testing.T) {

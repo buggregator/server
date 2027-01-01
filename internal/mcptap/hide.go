@@ -94,7 +94,7 @@ func (h *hider) known(s string) string {
 // command is the command as it may be shown, the program alone without contents.
 func (h *hider) command(command []string) []string {
 	if h.names {
-		command = command[:1]
+		command = []string{programOf(command)}
 	}
 	out := make([]string, len(command))
 	secret := false // the argument before was --token
@@ -313,6 +313,12 @@ func skeleton(raw json.RawMessage) json.RawMessage {
 	}
 	if json.Unmarshal(raw, &m) != nil || m.Method == "notifications/message" {
 		return nil
+	}
+	if m.Result == nil && m.Error == nil { // "result": null is an answer, too
+		var l line
+		if _ = json.Unmarshal(raw, &l); l.Result != nil {
+			m.Result = fields{}
+		}
 	}
 	if m.Error != nil {
 		var code int // any other is a text of the server, or no code

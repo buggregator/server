@@ -391,6 +391,41 @@ func TestTap_Signals(t *testing.T) {
 	}
 }
 
+// A program leaves a child that goes on writing. The agent still can stop us.
+func TestTap_ChildWrites(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no signals there, and no sh")
+	}
+	child := `(while echo log >&2; do sleep 0.02; done) & `
+	for name, script := range map[string]string{
+		"ended by the signal": child + `trap 'exit 5' TERM; echo ready; while :; do sleep 0.02; done`,
+		"ended before it":     child + `echo ready; exit 5`,
+	} {
+		b := newBuggregator(t, nil)
+		cmd := exec.Command(self(t), "-to", b.url, "--", "sh", "-c", script)
+		cmd.Env = append(os.Environ(), helper+"=tap")
+		stdin, _ := cmd.StdinPipe() // stays open
+		out, _ := cmd.StdoutPipe()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if line, _ := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
+			t.Fatalf("%s: %q", name, line)
+		}
+		time.Sleep(200 * time.Millisecond) // into the wait for the child
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		kill := time.AfterFunc(15*time.Second, func() { _ = cmd.Process.Kill() })
+		_ = cmd.Wait()
+		if !kill.Stop() {
+			t.Errorf("%s: the tap did not end", name)
+		}
+		stdin.Close()
+		if code, end := cmd.ProcessState.ExitCode(), b.of(mcpwire.End); code != 5 || len(end) != 1 {
+			t.Errorf("%s: code %d, end %+v", name, code, end)
+		}
+	}
+}
+
 // A kill leaves the tap no last word, yet the program must end.
 func TestTap_KilledTakesTheProgramAlong(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
@@ -597,6 +632,17 @@ func TestNameOf(t *testing.T) {
 // The name leaves the process with -content names, too.
 func TestNameOf_NoSecret(t *testing.T) {
 	hide := newHider([]string{"SHOP_KEY=s3cr3tpass"}, false).text
+	// A space in the path of a file is none between arguments.
+	spaced := filepath.Join(t.TempDir(), "my stock", "index.js")
+	program := filepath.Join(filepath.Dir(spaced), "my tool.exe")
+	if err := os.MkdirAll(filepath.Dir(spaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{spaced, program} {
+		if err := os.WriteFile(file, nil, 0o755); err != nil { //nolint:gosec // a program
+			t.Fatal(err)
+		}
+	}
 	for _, tt := range []struct {
 		want    string
 		command []string
@@ -611,10 +657,25 @@ func TestNameOf_NoSecret(t *testing.T) {
 		{"node", []string{"node", "-e", "run('hunter22')"}},
 		{"node", []string{"node", "-p", "run('hunter22')"}},
 		{"cmd", []string{"cmd", "/c", "set A=hunter22&& npx pkg"}},
+		{"npx", []string{"npx -y pkg --pin hunter22"}},
+		{"env", []string{"env", "node x.js --pin hunter22"}},
+		{"uvx", []string{"uvx", "--allow-insecure-host", "hunter22", "tool"}},
+		{"my-stock", []string{"node", spaced}},
+		{"my-tool", []string{program}},
 	} {
 		if got := nameOf(tt.command, hide); got != tt.want {
 			t.Errorf("%v: %q, want %q", tt.command, got, tt.want)
 		}
+	}
+}
+
+func TestHide_CommandInOneString(t *testing.T) {
+	line := []string{"npx -y pkg --pin hunter22"}
+	if got := newHider(nil, true).command(line); !slices.Equal(got, []string{"npx"}) {
+		t.Errorf("without contents: %q", got)
+	}
+	if got := newHider(nil, false).command(line); !slices.Equal(got, line) {
+		t.Errorf("with contents: %q", got)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -156,7 +157,9 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 		return notStarted
 	}
 
-	var hurry atomic.Bool // the agent is stopping us
+	var hurry atomic.Bool       // the agent is stopping us
+	stop := make(chan struct{}) // it told us so by a signal: the next one kills
+	stopOnce := sync.OnceFunc(func() { close(stop) })
 	over := make(chan struct{})
 	defer close(over)
 	go func() {
@@ -165,6 +168,7 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 			case s := <-signals:
 				if s != syscall.SIGPIPE {
 					hurry.Store(true)
+					stopOnce()
 					_ = cmd.Process.Signal(s) // on Windows the console tells it
 				}
 			case <-over:
@@ -189,13 +193,16 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 	go func() { _ = log.run() }()
 
 	_ = cmd.Wait() // the state says it all
-	quiet, limit := time.Second, lastWordCalm
+	settle(stop, func() time.Duration {
+		if hurry.Load() {
+			return lastQuiet
+		}
+		return time.Second
+	}, fromProgram, log)
+	limit := lastWordCalm
 	if hurry.Load() { // the wait for a child and the last send share the time
-		quiet, limit = lastQuiet, lastWord-lastQuiet
+		limit = lastWord - lastQuiet
 	}
-	ended := time.Now()
-	fromProgram.settle(ended, quiet)
-	log.settle(ended, quiet)
 
 	last := mcpwire.Frame{LivedMs: time.Since(started).Milliseconds()}
 	code := cmd.ProcessState.ExitCode()
