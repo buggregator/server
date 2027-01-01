@@ -104,3 +104,38 @@ func TestInside_ManyRounds(t *testing.T) {
 		t.Errorf("%d traces of deleted calls", n)
 	}
 }
+
+// TestInside_AgentSpans: the agent reports its own span around each round, in one trace. None of them
+// is something the server did. rootKnown: the span above them was reported.
+func TestInside_AgentSpans(t *testing.T) {
+	for _, rootKnown := range []bool{true, false} {
+		for _, lead := range []time.Duration{0, 2 * time.Millisecond} {
+			t.Run(fmt.Sprint(rootKnown, lead), func(t *testing.T) {
+				s := newInsideStand(t)
+				const span2, root = "c7ad6b7169203332", "99ad6b7169203399"
+				ask := func(span, rest string) {
+					s.post(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay"%s,"_meta":{"traceparent":"00-%s-%s-01"}}}`, rest, agentTrace, span))
+				}
+				one := s.now
+				s.answer = `{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"a":{}},"requestState":"s"}}`
+				ask(agentSpan, "")
+				s.pass(5 * time.Second)
+				two := s.now
+				s.answer = okAnswer
+				ask(span2, `,"requestState":"s","inputResponses":{"a":{}}`)
+				id := at(s.call(), "call", "id").(string)
+				if rootKnown {
+					s.transaction("root", agentTrace, root, "", one.Add(-time.Second))
+				}
+				s.span("agent-1", agentTrace, agentSpan, root, one.Add(-lead))
+				s.span("agent-2", agentTrace, span2, root, two.Add(-lead))
+				s.transaction("server-1", agentTrace, "aaaaaaaaaaaaaaaa", agentSpan, one.Add(5*time.Millisecond))
+				s.transaction("server-2", agentTrace, "bbbbbbbbbbbbbbbb", span2, two.Add(5*time.Millisecond))
+				_, got := s.inside(id)
+				if got != "server-1 1, server-2 1" {
+					t.Errorf("the agent's own spans are inside: %q", got)
+				}
+			})
+		}
+	}
+}

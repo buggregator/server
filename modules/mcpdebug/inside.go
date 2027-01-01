@@ -79,7 +79,7 @@ func (l *looker) inside(ctx context.Context, c *callRow) (*inside, error) {
 		}
 		cut = cut || t.Truncated
 		// Two rounds may have one trace.
-		ids := slices.DeleteFunc(t.under(round, periods), func(id string) bool { return found[id] })
+		ids := slices.DeleteFunc(t.under(round, rounds, periods), func(id string) bool { return found[id] })
 		if len(ids) == 0 {
 			continue
 		}
@@ -207,19 +207,19 @@ func (t *traceRead) owner(span string) string {
 	return found
 }
 
-// under are the ids of what belongs to the call. A trace we made is all of its
-// call. An agent's covers a whole question: there it is what hangs under the
-// call's span, and where the way up is not known, what happened during the
-// call.
-func (t *traceRead) under(c *callRow, periods []related.Period) (ids []string) {
+// under are the ids of what belongs to the call, in the trace of one of its
+// rounds. A trace we made is all of its call. An agent's covers a whole
+// question: there it is what hangs under the call's span, and where the way up
+// is not known, what happened during the call.
+func (t *traceRead) under(c *callRow, rounds []*callRow, periods []related.Period) (ids []string) {
 	all := c.TraceBy == "buggregator" && t.calls <= 1
 	for _, r := range t.Rows {
 		if isOwnType(t.Types[r.ID]) {
 			continue
 		}
 		if !all {
-			if r.Span != "" && r.Span == c.SpanID {
-				continue // the agent's own span around the call
+			if r.Span != "" && slices.ContainsFunc(rounds, func(o *callRow) bool { return o.TraceID == c.TraceID && o.SpanID == r.Span }) {
+				continue // the agent's own span around the call, or a round of it
 			}
 			if owner := t.owner(r.Above); owner != c.SpanID {
 				at := float64(r.Start.UnixMicro()) / 1e6

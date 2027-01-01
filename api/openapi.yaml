@@ -10780,7 +10780,7 @@ components:
                 type:
                 - string
                 - 'null'
-                description: The event type when `id` is an event of the feed. Null for a row of `trace_id`.
+                description: The event type when `id` is an event of the feed. Null for a row of a trace, which for a later round may not be `trace_id`.
               id:
                 type: string
               title:
