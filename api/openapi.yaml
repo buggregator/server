@@ -65,7 +65,9 @@ tags:
 - name: MCP debugger
   description: Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug)
 - name: MQTT
-  description: Talks of apps with the MQTT broker behind Buggregator (module mqtt)
+  description: >-
+    Talks of apps with the MQTT broker behind Buggregator (module mqtt). Messages are no events. Each client has one event,
+    of the type `mqtt`, updated in place by its `replace_key`.
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs

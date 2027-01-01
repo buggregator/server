@@ -32,7 +32,7 @@ type Config struct {
 }
 
 // Module keeps the talks of apps with an MQTT broker. A message is no event of
-// the feed.
+// the feed, a client has a card there: see feed.go.
 type Module struct {
 	module.BaseModule
 	cfg    Config
@@ -45,11 +45,13 @@ type Module struct {
 
 	upstream    *upstream // nil: none
 	live        *live
+	feed        *feed
 	broadcaster module.Broadcaster
 }
 
 var (
 	_ module.Broadcasting             = (*Module)(nil)
+	_ module.EventServiceAware        = (*Module)(nil)
 	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
 )
 
@@ -64,6 +66,7 @@ func New(cfg Config) *Module {
 	}
 	m := &Module{cfg: cfg}
 	m.live = &live{m: m}
+	m.feed = &feed{m: m, quiet: cardQuiet, waiting: map[int64]waitingCard{}, told: map[int64]toldCard{}}
 	if strings.TrimSpace(cfg.Upstream) == "" {
 		if cfg.Addr == "" {
 			m.why = "off"
@@ -100,7 +103,7 @@ func (m *Module) OnInit(db *sql.DB) error {
 	}
 	m.queue = batch.New(10_000, 32<<20, 1000, 100*time.Millisecond, m.store)
 	m.goOn()
-	return nil
+	return m.feed.restored(context.Background())
 }
 
 // TCPServers implements module.Module. A broker on the same machine may have
@@ -118,6 +121,7 @@ func (m *Module) SetBroadcaster(b module.Broadcaster) { m.broadcaster = b }
 // Close writes what is still to be written.
 func (m *Module) Close() {
 	m.live.close()
+	m.feed.close()
 	if m.queue != nil {
 		m.queue.Close()
 	}

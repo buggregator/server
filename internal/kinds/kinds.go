@@ -77,7 +77,8 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 		out = append(out, k)
 	}
 
-	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "", project)
+	// The cards of MQTT clients are not counted beside the clients.
+	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "type != 'mqtt'", project)
 	if err != nil {
 		return nil, err
 	}

@@ -57,6 +57,7 @@ func (m *Module) store(frames []frame) {
 	}
 	if err == nil {
 		m.live.stored(m.rec)
+		m.feed.stored(m.rec)
 	}
 	m.rec.saved(err == nil)
 	if err != nil {

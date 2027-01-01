@@ -27,7 +27,7 @@ func heapMB() int64 {
 
 // bare is a module without a front and a queue: the test calls store.
 func bare(db *sql.DB, r *recorder) *Module {
-	m := &Module{db: db, rec: r}
+	m := &Module{db: db, rec: r, feed: &feed{}}
 	m.live = &live{m: m}
 	return m
 }
