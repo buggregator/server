@@ -132,13 +132,7 @@ func (m *Module) starts(ctx context.Context, serverID string) ([]any, error) {
 // listStarts answers GET /api/mcp/servers/{id}/starts. A program that did not
 // start has no call to take the id from, so the name does as well.
 func (m *Module) listStarts(r *http.Request) (any, error) {
-	project := strings.TrimSpace(r.URL.Query().Get("project"))
-	var id string
-	err := m.db.QueryRowContext(r.Context(), `SELECT id FROM mcp_servers WHERE id = ?1 OR name = ?1 AND (?2 = '' OR project = ?2)
-		ORDER BY id = ?1 DESC, COALESCE(last_seen, 0) DESC LIMIT 1`, r.PathValue("id"), project).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, notFoundError("there is no such server")
-	}
+	id, err := m.serverID(r.Context(), r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("project")))
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +141,17 @@ func (m *Module) listStarts(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"data": list}, nil
+}
+
+// serverID finds a server by its id or its name, the last seen one when several
+// projects have the name.
+func (m *Module) serverID(ctx context.Context, server, project string) (id string, err error) {
+	err = m.db.QueryRowContext(ctx, `SELECT id FROM mcp_servers WHERE id = ?1 OR name = ?1 AND (?2 = '' OR project = ?2)
+		ORDER BY id = ?1 DESC, COALESCE(last_seen, 0) DESC LIMIT 1`, server, project).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = notFoundError("there is no such server")
+	}
+	return id, err
 }
 
 // closeStarts: nobody saw the end of the starts that were open when

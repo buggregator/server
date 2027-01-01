@@ -23,6 +23,13 @@ func millis(t time.Time) any {
 	return t.UnixMilli()
 }
 
+func micros(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixMicro()
+}
+
 // store writes a batch. It is called by the queue, one at a time.
 func (m *Module) store(items []write) {
 	from := 0
@@ -59,6 +66,7 @@ func (m *Module) storeRows(items []write) {
 		slog.Warn("mcp-debug: calls are not stored", "err", err)
 		return
 	}
+	m.ends.tell(items)
 	// A page gets a call once per batch, as it is now.
 	last := map[string]int{}
 	servers := map[string]*serverRow{}
@@ -137,11 +145,12 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 			ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, state = excluded.state, error_code = excluded.error_code, error = excluded.error,
 				http_status = excluded.http_status, duration_ms = excluded.duration_ms, bytes_in = excluded.bytes_in, bytes_out = excluded.bytes_out,
 				rounds = excluded.rounds, progress = excluded.progress, progress_total = excluded.progress_total, progress_text = excluded.progress_text,
-				protocol = excluded.protocol, answer_start = excluded.answer_start, started_at = excluded.started_at`,
+				protocol = excluded.protocol, answer_start = excluded.answer_start, started_at = excluded.started_at,
+				ended_us = excluded.ended_us`,
 			c.ID, c.Project, c.ServerID, c.RunID, c.Service, c.Source, c.Method, c.Name, c.State, c.ErrorCode, c.Error, c.HTTPStatus,
 			millis(c.Started), c.DurationMs, c.BytesIn, c.BytesOut, c.Rounds, c.Progress, c.ProgressTotal, c.ProgressText,
 			c.Client, c.ClientTitle, c.ClientVersion, c.Protocol, c.TraceID, c.SpanID, c.TraceBy, c.ToolUseID, c.ArgsHash,
-			c.Content, c.ArgsStart, c.AnswerStart); err != nil {
+			c.Content, c.ArgsStart, c.AnswerStart, micros(c.Ended)); err != nil {
 			return err
 		}
 	}
@@ -190,7 +199,7 @@ const rowSize = 1500
 const callColumns = `id, project, server_id, run_id, service, source, method, name, state, error_code, error, http_status,
 	started_at, duration_ms, bytes_in, bytes_out, rounds, progress, progress_total, progress_text,
 	client, client_title, client_version, protocol, trace_id, span_id, trace_by, tool_use_id, args_hash,
-	content, args_start, answer_start`
+	content, args_start, answer_start, ended_us`
 
 func saveServer(ctx context.Context, tx interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -396,7 +405,7 @@ func (m *Module) restore(ctx context.Context) error {
 		if err := closeStarts(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET state = 'lost' WHERE state IN ('running', 'waiting', 'listening')`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET state = 'lost', ended_us = ? WHERE state IN ('running', 'waiting', 'listening')`, time.Now().UnixMicro()); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE mcp_runs SET failed = (SELECT COUNT(*) FROM mcp_calls WHERE run_id = mcp_runs.id AND run_id != '' AND state IN `+failedStates+`)
