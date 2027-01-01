@@ -168,6 +168,11 @@ func TestMCPWords(t *testing.T) {
 	} {
 		cmd := exec.Command(os.Args[0], tt.args...)
 		cmd.Env = append(os.Environ(), "BUGGREGATOR_TEST_MAIN=1", "MCP_SOCKET_PATH="+socket, "HOME="+dir)
+		// Open until the program ends, as a client keeps it: the bridge stops
+		// when either side does, and may then leave the answer unsaid.
+		if _, err := cmd.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
 		out, _ := cmd.CombinedOutput()
 		if code := cmd.ProcessState.ExitCode(); code != tt.code || !strings.Contains(string(out), tt.out) {
 			t.Errorf("%v: %d %s", tt.args, code, out)
