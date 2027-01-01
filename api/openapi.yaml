@@ -2257,7 +2257,8 @@ paths:
       description: >-
         Errors, requests, logs and dumps the server sent to Buggregator. `tie` says how they were found. `trace`: by the trace id, which
         is exact; a call whose agent sent none gets one of ours, as the headers `traceparent` and `sentry-trace` for the server
-        (`mcp_debug.trace`). `time`: nothing came with the trace id, so these are a guess, what the project got between the start of the
+        (`mcp_debug.trace`). Where a person answered in between, each round of the call may have a trace id of its own, as with
+        `mcp-tap -trace`: what came with any of them is listed. `time`: nothing came with the trace id, so these are a guess, what the project got between the start of the
         call and 500 ms after its end. They may come later than the call itself. Under a trace of the agent, which may cover many
         calls, an item whose parent span was not reported is placed by its time within the trace: with `other_calls_at_once` over 0 it
         may be of another call, and is listed in each.
@@ -10760,6 +10761,7 @@ components:
           type:
           - string
           - 'null'
+          description: That of the first round.
         other_calls_at_once:
           type: integer
           description: Other calls of the project at the same time. With some, a guess by time is weak.

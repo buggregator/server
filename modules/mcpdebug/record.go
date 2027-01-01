@@ -137,11 +137,15 @@ type write struct {
 	call   *callRow
 	start  *startRow
 	parts  []part
+	trace  *roundTrace
 	notify bool // tell the pages about the call
 	news   bool // and about the server
 	clear  *string
 	drop   *serverRow // delete it with its calls
 }
+
+// roundTrace is the trace context a later round of a call came with.
+type roundTrace struct{ call, id, span, by string }
 
 // recorder turns the messages seen on the way into calls. What it stores has
 // its secrets hidden before. Both ways in, HTTP and the tap, use it.
@@ -356,6 +360,10 @@ func (l *link) request(m *message, p *params) {
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
 			} else { // when it was, for what happened inside
 				old.save([]part{old.round("reply", 0, nil)}, true)
+			}
+			// Over HTTP a trace of ours is that of the first round: see resumedTrace.
+			if c.TraceID != "" && (c.TraceBy == "agent" || l.traced) && (c.TraceID != old.TraceID || c.SpanID != old.SpanID) {
+				r.queue.Put(write{trace: &roundTrace{old.ID, c.TraceID, c.SpanID, c.TraceBy}}, 0, true)
 			}
 			l.calls = append(l.calls, old)
 			r.open[old] = true

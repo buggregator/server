@@ -21,6 +21,7 @@ const (
 	// atOnceBack bounds how long ago a call that still ran may have begun.
 	atOnceBack = time.Hour
 	maxRows    = 500 // of a timeline
+	maxTraces  = 20  // of the later rounds of a call: each is read on its own
 )
 
 // How an item was found to be of a call.
@@ -66,23 +67,40 @@ func (l *looker) inside(ctx context.Context, c *callRow) (*inside, error) {
 	if err != nil {
 		return nil, err
 	}
-	cut := false
-	if c.TraceID != "" {
-		t, err := l.trace(ctx, c.TraceID)
+	rounds, cut, err := l.m.roundTraces(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	out, found := &inside{tie: tieTrace}, map[string]bool{}
+	for _, round := range rounds {
+		t, err := l.trace(ctx, round.TraceID)
 		if err != nil {
 			return nil, err
 		}
-		cut = t.Truncated
-		if ids := t.under(c, periods); len(ids) > 0 {
-			onlyTied := 0.0
-			res, err := related.Find(ctx, l.m.db, related.Input{TraceID: t.id, Only: ids, WindowSec: &onlyTied, Limit: related.MaxLimit})
-			if err == nil {
-				return &inside{tie: tieTrace, items: t.nest(c, res.Items), truncated: cut || res.Truncated || res.Omitted > 0}, nil
-			}
-			if !errors.Is(err, related.ErrNotFound) { // deleted meanwhile
-				return nil, err
-			}
+		cut = cut || t.Truncated
+		// Two rounds may have one trace.
+		ids := slices.DeleteFunc(t.under(round, periods), func(id string) bool { return found[id] })
+		if len(ids) == 0 {
+			continue
 		}
+		onlyTied := 0.0
+		res, err := related.Find(ctx, l.m.db, related.Input{TraceID: t.id, Only: ids, WindowSec: &onlyTied, Limit: related.MaxLimit})
+		if errors.Is(err, related.ErrNotFound) { // deleted meanwhile
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			found[id] = true
+		}
+		cut = cut || res.Truncated || res.Omitted > 0
+		out.items = append(out.items, t.nest(round, res.Items)...)
+	}
+	if len(out.items) > 0 {
+		slices.SortStableFunc(out.items, func(a, b insideItem) int { return cmp.Compare(a.Start(), b.Start()) })
+		out.truncated = cut
+		return out, nil
 	}
 	in, err := l.byTime(ctx, c, periods)
 	if err != nil {
@@ -90,6 +108,34 @@ func (l *looker) inside(ctx context.Context, c *callRow) (*inside, error) {
 	}
 	in.truncated = in.truncated || cut
 	return in, nil
+}
+
+// roundTraces is the call once for each trace context its rounds came with. It
+// reports whether some are left out.
+func (m *Module) roundTraces(ctx context.Context, c *callRow) (list []*callRow, cut bool, err error) {
+	if c.TraceID != "" {
+		list = append(list, c)
+	}
+	if c.Rounds < 2 {
+		return list, false, nil
+	}
+	rows, err := m.db.QueryContext(ctx, `SELECT trace_id, span_id, trace_by FROM mcp_traces WHERE call_id = ? ORDER BY id LIMIT ?`, c.ID, maxTraces+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for n := 0; rows.Next(); n++ {
+		if n == maxTraces {
+			cut = true
+			break
+		}
+		round := *c
+		if err := rows.Scan(&round.TraceID, &round.SpanID, &round.TraceBy); err != nil {
+			return nil, false, err
+		}
+		list = append(list, &round)
+	}
+	return list, cut, rows.Err()
 }
 
 func (l *looker) trace(ctx context.Context, id string) (*traceRead, error) {
@@ -101,7 +147,8 @@ func (l *looker) trace(ctx context.Context, id string) (*traceRead, error) {
 		return nil, err
 	}
 	t := &traceRead{Trace: whole, id: id, spans: map[string]int{}, owners: map[string]string{}}
-	rows, err := l.m.db.QueryContext(ctx, `SELECT span_id, COUNT(*) FROM mcp_calls WHERE trace_id = ? AND trace_id != '' GROUP BY span_id`, id)
+	rows, err := l.m.db.QueryContext(ctx, `SELECT span_id, COUNT(*) FROM (SELECT span_id FROM mcp_calls WHERE trace_id = ?1 AND trace_id != ''
+		UNION ALL SELECT span_id FROM mcp_traces WHERE trace_id = ?1) GROUP BY span_id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +302,8 @@ func (l *looker) byTime(ctx context.Context, c *callRow, periods []related.Perio
 	}
 	taken := []string{}
 	if len(traces) > 0 {
-		if taken, err = l.m.texts(ctx, `SELECT DISTINCT trace_id FROM mcp_calls WHERE trace_id != '' AND trace_id IN (SELECT value FROM json_each(?))`, string(marshal(traces))); err != nil {
+		if taken, err = l.m.texts(ctx, `SELECT trace_id FROM mcp_calls WHERE trace_id != '' AND trace_id IN (SELECT value FROM json_each(?1))
+			UNION SELECT trace_id FROM mcp_traces WHERE trace_id IN (SELECT value FROM json_each(?1))`, string(marshal(traces))); err != nil {
 			return nil, err
 		}
 	}
