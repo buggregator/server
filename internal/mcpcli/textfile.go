@@ -218,7 +218,9 @@ func (t *text) ours(r *record) string {
 		if mark(r, srv.entry) == r.Wrote {
 			return r.Name
 		}
-		return ""
+		if throughUs(r, srv.entry) { // ours, changed by hand
+			return ""
+		}
 	}
 	for name, srv := range t.servers {
 		if mark(r, srv.entry) == r.Wrote {
