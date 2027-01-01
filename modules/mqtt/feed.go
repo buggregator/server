@@ -90,12 +90,18 @@ func (f *feed) stored(r *recorder) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := time.Now()
-	if len(r.cleared) > 0 {
-		clear(f.told)
-	}
-	// Who is gone may have a card that waits: it says «online» until then.
-	if len(r.goneClients) > 0 {
-		maps.DeleteFunc(f.told, func(_ string, t toldCard) bool { return slices.Contains(r.goneClients, t.client) })
+	cleared := slices.Contains(r.cleared, "") || slices.Contains(r.cleared, r.project)
+	if cleared || len(r.goneClients) > 0 {
+		maps.DeleteFunc(f.told, func(key string, t toldCard) bool {
+			if !cleared && !slices.Contains(r.goneClients, t.client) {
+				return false
+			}
+			// It may have ended in this very batch, and its card says «online».
+			if _, waits := f.waiting[key]; !waits && t.online {
+				f.waiting[key] = waitingCard{project: r.project, client: t.client, due: now, news: true}
+			}
+			return true
+		})
 	}
 	for c := range r.dirtyClients {
 		if c.gone {
@@ -307,9 +313,10 @@ func (f *feed) write(ctx context.Context, project, key string, payload map[strin
 }
 
 // problem is the last thing that went wrong with a client, without contents;
-// null when it is not kept any more.
+// null when it is not kept any more. An app that leaves with an error of its own
+// has said goodbye: no connection broke.
 func (m *Module) problem(ctx context.Context, client int64) (any, error) {
-	list, err := m.packets(ctx, `p.client_id = ? AND p.bad = 1 ORDER BY p.id DESC LIMIT 2`, client)
+	list, err := m.packets(ctx, `p.client_id = ? AND p.bad = 1 AND NOT (p.type = 'DISCONNECT' AND p.dir = 'up') ORDER BY p.id DESC LIMIT 2`, client)
 	if err != nil || len(list) == 0 {
 		return nil, err
 	}
@@ -328,7 +335,11 @@ func (m *Module) problem(ctx context.Context, client int64) (any, error) {
 		kind, reason = "faulty", p.info.Error
 	}
 	if p.kind != "closed" && kind != "faulty" {
-		by = cmp.Or(by, any("broker"))
+		side := "broker"
+		if p.kind == "PUBLISH" && p.dir == "down" { // the app answers a delivery
+			side = "app"
+		}
+		by = cmp.Or(by, any(side))
 		reason = cmp.Or(reason, p.info.Props["reason"])
 	}
 	if p.kind == "SUBACK" {
@@ -354,14 +365,17 @@ func (previewMapper) ToSearchableText(payload json.RawMessage) string {
 	var p struct {
 		Name, State string
 		Problem     *struct {
-			Kind, Type, Topic, Reason string
-			Code                      int
+			Kind, Type, Topic, By, Reason string
+			Code                          int
 		}
 	}
 	_ = json.Unmarshal(payload, &p)
 	said := p.Name + ": " + p.State
 	if b := p.Problem; b != nil {
 		said += ", " + map[string]string{"refused": b.Type + " refused", "broke": "connection broke", "faulty": "faulty " + b.Type}[b.Kind]
+		if b.By == "app" {
+			said += " by the app"
+		}
 		if b.Topic != "" {
 			said += " " + b.Topic
 		}

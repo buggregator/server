@@ -13,6 +13,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
+	"github.com/buggregator/server/v2/internal/mqttwire"
 	serverhttp "github.com/buggregator/server/v2/internal/server/http"
 	"github.com/buggregator/server/v2/internal/server/ws"
 	"github.com/buggregator/server/v2/internal/storage"
@@ -301,4 +302,63 @@ func TestFeed_Reasons(t *testing.T) {
 	is(t, v, `"CONNACK"`, "problem", "type")
 	is(t, v, `"broker"`, "problem", "by")
 	is(t, v, `"not on the list"`, "problem", "reason")
+}
+
+// An app leaves, and in the same batch it is deleted: by a clearing, or as one
+// over the cap.
+func TestFeed_GoneWithItsEnd(t *testing.T) {
+	online := func(v any) bool { return at(v, "state") == "online" }
+	offline := func(v any) bool { return at(v, "state") == "offline" }
+	for _, how := range []string{"clearing", "cap"} {
+		t.Run(how, func(t *testing.T) {
+			s := withFeed(newStand(t))
+			s.app(4, "old", options{})
+			s.app(4, "stays", options{})
+			s.card("old", online)
+			s.card("stays", online)
+			s.settle()
+			// What the queue would give in one batch.
+			s.m.queue.Flush()
+			var l *link
+			for open := range s.m.rec.online {
+				if open.client.name == "old" {
+					l = open
+				}
+			}
+			end := frame{link: l, at: time.Now(), end: &ending{side: mqttwire.Up}}
+			if how == "clearing" {
+				s.m.store([]frame{end, {clear: &clearing{}, at: time.Now()}})
+			} else {
+				s.m.rec.caps.clients = 1
+				s.m.store([]frame{end})
+			}
+			s.card("old", offline)
+			s.settle()
+			s.card("stays", online)
+		})
+	}
+}
+
+// What the app itself refuses or ends is not the broker's doing.
+func TestFeed_ByTheApp(t *testing.T) {
+	s := withFeed(newStand(t))
+	s.m.feed.quiet = 0
+	a := s.app(5, "a", options{})
+	a.publish("admin/x", "1", 1)
+	is(t, s.card("a", func(v any) bool { return at(v, "bad") == true }), `"broker"`, "problem", "by")
+	a.subscribe("t")
+	s.broker.mu.Lock()
+	for c := range s.broker.subs {
+		_, _ = c.Write(publishBytes(5, "t", "1", 1, 9, 0))
+	}
+	s.broker.mu.Unlock()
+	a.want(mqttwire.Publish)
+	a.send(wire(0x40, []byte{0, 9, 0x87}))
+	v := s.card("a", func(v any) bool { return at(v, "problem", "by") == "app" })
+	is(t, v, `"refused"`, "problem", "kind")
+	is(t, v, `"t"`, "problem", "topic")
+	a.send(wire(0xe0, []byte{0x82, 0}))
+	a.c.Close()
+	v = s.card("a", func(v any) bool { return at(v, "state") == "offline" })
+	is(t, v, `"PUBLISH"`, "problem", "type")
 }
