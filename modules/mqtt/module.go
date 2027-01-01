@@ -66,7 +66,7 @@ func New(cfg Config) *Module {
 	}
 	m := &Module{cfg: cfg}
 	m.live = &live{m: m}
-	m.feed = &feed{m: m, quiet: cardQuiet, waiting: map[int64]waitingCard{}, told: map[int64]toldCard{}}
+	m.feed = &feed{m: m, quiet: cardQuiet, waiting: map[string]waitingCard{}, told: map[string]toldCard{}}
 	if strings.TrimSpace(cfg.Upstream) == "" {
 		if cfg.Addr == "" {
 			m.why = "off"
@@ -103,7 +103,7 @@ func (m *Module) OnInit(db *sql.DB) error {
 	}
 	m.queue = batch.New(10_000, 32<<20, 1000, 100*time.Millisecond, m.store)
 	m.goOn()
-	return m.feed.restored(context.Background())
+	return nil
 }
 
 // TCPServers implements module.Module. A broker on the same machine may have
