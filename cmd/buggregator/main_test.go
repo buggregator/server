@@ -132,3 +132,50 @@ func TestProxyModuleOffLeavesItsPort(t *testing.T) {
 		t.Fatal("the server did not answer in 30 s")
 	})
 }
+
+// «buggregator mcp» alone is the bridge to the socket; a word after it is a
+// command, and an unknown one an error.
+func TestMCPWords(t *testing.T) {
+	dir, err := os.MkdirTemp("", "b") // short: a socket's path is
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := dir + "/s"
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, "from the socket")
+			c.Close()
+		}
+	}()
+	for _, tt := range []struct {
+		args []string
+		code int
+		out  string
+	}{
+		{[]string{"mcp"}, 0, "from the socket"},
+		{[]string{"mcp", "atach", "claude"}, 2, `Unknown command: buggregator mcp "atach"`},
+		{[]string{"mcp", "--help"}, 0, "buggregator mcp attach claude"},
+	} {
+		cmd := exec.Command(os.Args[0], tt.args...)
+		cmd.Env = append(os.Environ(), "BUGGREGATOR_TEST_MAIN=1", "MCP_SOCKET_PATH="+socket, "HOME="+dir)
+		// Open until the program ends, as a client keeps it: the bridge stops
+		// when either side does, and may then leave the answer unsaid.
+		if _, err := cmd.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := cmd.CombinedOutput()
+		if code := cmd.ProcessState.ExitCode(); code != tt.code || !strings.Contains(string(out), tt.out) {
+			t.Errorf("%v: %d %s", tt.args, code, out)
+		}
+	}
+}

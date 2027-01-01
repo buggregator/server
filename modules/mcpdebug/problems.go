@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
 )
 
@@ -732,7 +733,7 @@ func (m *Module) toolMarks(ctx context.Context, srv *serverRow) (map[string]*too
 		if json.Unmarshal(it.Item, &tool) != nil || tool.Name == "" {
 			continue
 		}
-		mark := &toolMark{size: it.Size, destroys: destructive(it.Item), idempotent: string(tool.Annotations["idempotentHint"]) == "true", seen: time.UnixMilli(seen)}
+		mark := &toolMark{size: it.Size, destroys: mcpwire.Destructive(it.Item), idempotent: string(tool.Annotations["idempotentHint"]) == "true", seen: time.UnixMilli(seen)}
 		switch string(tool.Annotations["readOnlyHint"]) {
 		case "true":
 			mark.reads = true
