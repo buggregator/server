@@ -199,6 +199,29 @@ func TestCall_AndRepeat(t *testing.T) {
 	})
 }
 
+// A server speaks both protocols, its last agent only the older one: a person
+// calls in the newer.
+func TestCall_OlderAgent(t *testing.T) {
+	f := newToolServer(false, fineAnswer)
+	s := shop(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		if strings.Contains(string(body), `"initialize"`) {
+			answerJSONBody(w, 200, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`)
+			return
+		}
+		f.ServeHTTP(w, r)
+	})
+	for range 2 {
+		s.post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_orders"}}`, "Mcp-Protocol-Version", "2025-11-25")
+		check(t, s.list("servers")[0], "2025-11-25", "protocol")
+		s.pay(202)
+		s.until("ok")
+		s.noneOpen()
+		check(t, s.call(), modern, "protocol")
+	}
+}
+
 // What a person calls is never taken for a call of an agent.
 func TestCall_NotTheAgents(t *testing.T) {
 	f := newToolServer(false, fineAnswer)
@@ -476,7 +499,7 @@ func TestCall_LeftWhileWaiting(t *testing.T) {
 		s.noneOpen()
 		check(t, s.send("repeat/reply", fmt.Sprintf(`{"call_id":%q,"replies":{"a":{"action":"decline"}}}`, id), 409), "not_running", "reason")
 	}
-	s, f, id := waits(t)
+	s, _, id := waits(t)
 	check(t, s.send("repeat/stop", fmt.Sprintf(`{"call_id":%q}`, id), 202), "cancelled", "call", "state")
 	over(s, id)
 	s.until("cancelled")
@@ -492,7 +515,7 @@ func TestCall_LeftWhileWaiting(t *testing.T) {
 	check(t, s.list("calls"), []any{})
 
 	// An agent that answers a question of its own does not take it.
-	s, f, id = waits(t)
+	s, f, id := waits(t)
 	s.post(strings.Replace(callOrders, `"name":"find_orders","arguments":{"status":"paid"}`, `"name":"pay_order","arguments":{"id":7},"inputResponses":{"a":{"action":"accept"}},"requestState":"s"`, 1), "Mcp-Method", "tools/call")
 	check(t, s.api("GET", "calls/"+id, 200), 1, "call", "rounds")
 	if n := len(f.calls("tools/call")); n != 2 {

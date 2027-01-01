@@ -123,7 +123,7 @@ func (o *ownCalls) close() {
 
 // start shakes hands with the server and calls. An error means that it was not
 // called.
-func (o *ownCall) start(r *http.Request, known string) (map[string]any, error) {
+func (o *ownCall) start(r *http.Request) (map[string]any, error) {
 	m := o.m
 	if err := m.own.take(); err != nil {
 		return nil, err
@@ -132,7 +132,7 @@ func (o *ownCall) start(r *http.Request, known string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), askTime)
 	defer cancel()
 	defer context.AfterFunc(m.stopped, cancel)()
-	_, err := o.a.connect(ctx, known)
+	_, err := o.a.connect(ctx)
 	if err == nil && ctx.Err() != nil { // nobody would see the call
 		err = &askError{reason: whyNotReached, text: "the request was over before the call was made"}
 	}
@@ -636,7 +636,7 @@ func (m *Module) startCall(r *http.Request, row *serverRow, o *ownCall, key http
 		o.more = paramHeaders(tool, args)
 	}
 	o.a = m.newAsker(srv, key)
-	shown, err := o.start(r, row.Protocol)
+	shown, err := o.start(r)
 	if err != nil {
 		return nil, err
 	}

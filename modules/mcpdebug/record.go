@@ -184,6 +184,7 @@ type server struct {
 	last        *tap // of a program: the start whose state it has, and when that began
 	lastStarted time.Time
 	key         *credentials // see remember
+	spoke       spoken       // to us
 }
 
 type run struct {

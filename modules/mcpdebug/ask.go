@@ -90,6 +90,7 @@ type asker struct {
 	secrets *secrets.Keys
 	version string
 	session string
+	known   string // the version the server spoke before, "" when that is not known
 	lastID  int
 	name    string // stands for the session where there is none
 	can     any    // capabilities, nil for none
@@ -107,6 +108,13 @@ func (m *Module) newAsker(srv *server, given http.Header) *asker {
 	a.address, a.shown = srv.url, srv.row.Target
 	if len(given) == 0 {
 		a.key = srv.keyOf()
+	}
+	// An agent may speak an older version than the server could: that it does is
+	// known only from a handshake of our own.
+	if srv.row.Protocol >= modern {
+		a.known = srv.row.Protocol
+	} else if a.address != nil && srv.spoke.address == a.address.String() {
+		a.known = srv.spoke.version
 	}
 	m.rec.mu.Unlock()
 	a.secrets = keysIn(a.address, a.key)
@@ -376,8 +384,8 @@ func (a *asker) exchange(ctx context.Context, x *exchange) (*result, http.Header
 var askInfo = map[string]string{"name": "buggregator", "title": "Buggregator", "version": "2"}
 
 // connect finds the protocol the server speaks and returns its capabilities.
-// known is the version it spoke before, "" when that is not known.
-func (a *asker) connect(ctx context.Context, known string) (map[string]json.RawMessage, error) {
+func (a *asker) connect(ctx context.Context) (map[string]json.RawMessage, error) {
+	known := a.known
 	ways := []func(context.Context) (*result, error){a.discover, a.initialize}
 	if known != "" && known < modern {
 		ways[0], ways[1] = ways[1], ways[0]
@@ -393,6 +401,9 @@ func (a *asker) connect(ctx context.Context, known string) (map[string]json.RawM
 		silent := try.Err() != nil && ctx.Err() == nil
 		cancel()
 		if err == nil {
+			a.m.rec.mu.Lock()
+			a.srv.spoke = spoken{a.address.String(), a.version}
+			a.m.rec.mu.Unlock()
 			var has map[string]json.RawMessage
 			_ = json.Unmarshal(res.Capabilities, &has)
 			return has, nil
@@ -498,6 +509,9 @@ type credentials struct {
 	address string
 	headers http.Header
 }
+
+// spoken is the version a server at an address took from Buggregator.
+type spoken struct{ address, version string }
 
 // remember keeps the key of a request the server took, in memory only, for
 // what the person asks at the same address. Not with sign-in: one would act
@@ -627,7 +641,7 @@ func (m *Module) refresh(r *http.Request) (any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), askTime)
 	defer cancel()
 	defer context.AfterFunc(m.stopped, cancel)()
-	failed, err := a.lists(ctx, row.Protocol)
+	failed, err := a.lists(ctx)
 	m.rec.queue.Flush()
 	if err != nil {
 		a.forgetKey(err)
@@ -665,9 +679,9 @@ func (m *Module) refresh(r *http.Request) (any, error) {
 
 // lists reads all lists the server says it has. failed are those it has an
 // error for; the others are read all the same.
-func (a *asker) lists(ctx context.Context, known string) (failed map[*listKind]*askError, err error) {
+func (a *asker) lists(ctx context.Context) (failed map[*listKind]*askError, err error) {
 	defer a.close()
-	has, err := a.connect(ctx, known)
+	has, err := a.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
