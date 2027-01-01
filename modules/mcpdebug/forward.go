@@ -132,8 +132,8 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trace := l.trace
-	if old != nil {
-		<-recorded // the answer comes on the stream, maybe before this exchange ends
+	if old != nil || l.replies {
+		<-recorded // the answer of the call comes elsewhere, maybe before this exchange ends
 	}
 	if trace.resumed { // the record knows the call this goes on with
 		<-recorded

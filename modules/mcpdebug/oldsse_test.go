@@ -297,3 +297,60 @@ func TestQuestion_Streamable(t *testing.T) {
 	check(t, c, "decline", "questions", 0, "action")
 	check(t, c, nil, "questions", 1, "action")
 }
+
+// TestQuestion_FastServer: the server ends the call as soon as it has the reply,
+// on another exchange. The reply, a long one too, is in the record.
+func TestQuestion_FastServer(t *testing.T) {
+	got := make(chan struct{})
+	s := shop(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"result"`) {
+			got <- struct{}{}
+			w.WriteHeader(202)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", strings.Replace(askOrder, `"id":1`, `"id":"q1"`, 1))
+		_ = http.NewResponseController(w).Flush()
+		<-got
+		fmt.Fprintf(w, "data: %s\n\n", okAnswer)
+	})
+	legacy := []string{"Mcp-Session-Id", "s1", "Mcp-Protocol-Version", "2025-06-18"}
+	one := `{"jsonrpc":"2.0","id":"q1","result":{"action":"accept","content":{"text":"` + strings.Repeat("some words of a model, ", 50_000) + `"}}}`
+	for _, reply := range []string{one, one, "[" + `{"jsonrpc":"2.0","method":"notifications/x"},` + one + "]"} {
+		done := make(chan struct{})
+		go func() { defer close(done); s.post(callFind, legacy...) }()
+		s.until("waiting")
+		s.post(reply, legacy...)
+		<-done
+		c := s.call()
+		check(t, c, "ok", "call", "state")
+		check(t, c, "accept", "questions", 0, "action")
+	}
+}
+
+// TestOldSSE_HugeAnswer: an answer too long to be read does not end a call it
+// may not belong to.
+func TestOldSSE_HugeAnswer(t *testing.T) {
+	u := oldServer(t, func(*http.Request) string { return "/messages/?session_id=s%201" }, func(body string, say func(string)) {
+		switch {
+		case strings.Contains(body, `"id":2`):
+			say(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"` + strings.Repeat("x", 33<<20) + `"}]}}`)
+		case strings.Contains(body, `"id":3`):
+			say(`{"jsonrpc":"2.0","id":3,"result":{"content":[]}}`)
+		}
+	})
+	s := newStand(t, Config{Servers: []ServerConfig{{Name: "shop", URL: u}}})
+	a := s.connect()
+	for id, name := range []string{"first", "second", "third"} {
+		a.post(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"%s"}}`, id+1, name), 202)
+	}
+	a.event()
+	a.event()
+	s.until("ok") // the third: what came before it is recorded
+	for _, c := range s.list("calls") {
+		if name := at(c, "name"); name != "third" && at(c, "state") != "running" {
+			t.Errorf("the call %v is %v", name, at(c, "state"))
+		}
+	}
+}

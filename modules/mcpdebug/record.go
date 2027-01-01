@@ -250,6 +250,7 @@ type link struct {
 	shared  bool // one connection for all calls: a program, or a stream of old SSE
 	sse     bool // old SSE
 	over    bool // it ended
+	replies bool // the agent answers a question of the server, set before the record begins
 	// stream is the link the answers come on, when that is another one.
 	stream *link
 	parent string // the process that started the program, "" when not known
@@ -803,29 +804,39 @@ func (r *recorder) dropBroken() {
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return now.Sub(c.ended) >= resumeFor })
 }
 
-// unreadable is an answer too long to be read: it is kept by its beginning.
+// unreadable is an answer too long to be read: it is kept by its beginning. On
+// a shared link with several calls open there is no telling whose it is.
 func (l *link) unreadable(k kept) {
 	text := cutBytes(strings.ToValidUTF8(string(k.body[:min(len(k.body), 2*maxBody)]), "\uFFFD"), 2*maxBody)
 	text = cutBytes(secrets.Text(text), maxBody)
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, c := range l.calls {
-		if c.done() || c.parked() {
+	var c *call
+	for _, one := range l.calls {
+		if one.done() || one.parked() {
 			continue
 		}
-		c.BytesOut += k.size
-		c.end(stateOK)
-		var parts []part
-		if c.Content {
-			c.AnswerStart = start(text, startLen)
-			p := c.round("answer", k.size, nil)
-			p.body, p.cut = text, true
-			parts = append(parts, p)
+		if c != nil && l.shared {
+			return
 		}
-		c.save(parts, true)
+		if c == nil {
+			c = one
+		}
+	}
+	if c == nil {
 		return
 	}
+	c.BytesOut += k.size
+	c.end(stateOK)
+	var parts []part
+	if c.Content {
+		c.AnswerStart = start(text, startLen)
+		p := c.round("answer", k.size, nil)
+		p.body, p.cut = text, true
+		parts = append(parts, p)
+	}
+	c.save(parts, true)
 }
 
 // answer ends a call, or makes it wait when the server asks a person first.
