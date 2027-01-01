@@ -274,7 +274,7 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 		t.Errorf("otlp = %+v", cfg.OTLP)
 	}
 	// An unknown content is the safer one.
-	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
+	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
 	if cfg.MQTT != (MQTTConfig{Addr: "127.0.0.1:18830", Upstream: "mosquitto:1883", Project: "default", MaxMessages: 1000}) || cfg.ListenPorts()["mqtt"] != 18830 {

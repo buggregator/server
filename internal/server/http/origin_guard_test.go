@@ -142,6 +142,8 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"openapi import preflight", evil, "cross-site", "OPTIONS", "/api/mocks/import/openapi", "POST", "", 403, ""},
 		{"websocket", evil, "cross-site", "GET", "/connection/websocket", "", "", 403, ""},
 		{"mcp server of the person", evil, "cross-site", "POST", "/mcp/shop", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 403, ""},
+		{"frames of mcp-tap", evil, "cross-site", "POST", "/mcp/_tap", "", "{}", 403, ""},
+		{"frames of mcp-tap, by the tap", "", "", "POST", "/mcp/_tap", "", "{}", 400, ""},
 		{"mcp server, no fetch metadata", evil, "", "POST", "/mcp/shop", "", "{}", 403, ""},
 		{"mcp server, asked by an agent", "", "", "POST", "/mcp/shop", "", "{}", 404, ""},
 		{"mcp server, preflight", evil, "cross-site", "OPTIONS", "/mcp/shop", "POST", "", 403, ""},

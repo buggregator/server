@@ -89,7 +89,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		return err
 	}
 	defer tx.Rollback()
-	servers, runs, calls := map[string]*serverRow{}, map[string]*runRow{}, map[string]*callRow{}
+	servers, runs, calls, starts := map[string]*serverRow{}, map[string]*runRow{}, map[string]*callRow{}, map[string]*startRow{}
 	for _, w := range items {
 		if w.server != nil {
 			servers[w.server.ID] = w.server
@@ -100,9 +100,17 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		if w.call != nil {
 			calls[w.call.ID] = w.call
 		}
+		if w.start != nil {
+			starts[w.start.ID] = w.start
+		}
 	}
 	for _, s := range servers {
 		if err := saveServer(ctx, tx, s); err != nil {
+			return err
+		}
+	}
+	for _, s := range starts {
+		if err := saveStart(ctx, tx, s); err != nil {
 			return err
 		}
 	}
@@ -111,7 +119,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_runs (id, project, by, title, client, client_title, client_version, trace_id, chat_id, servers, started_at, last_at, calls, failed)
 			VALUES (?`+strings.Repeat(", ?", 13)+`)
 			ON CONFLICT (id) DO UPDATE SET by = excluded.by, title = excluded.title, chat_id = excluded.chat_id, servers = excluded.servers,
-				last_at = excluded.last_at, calls = excluded.calls, failed = excluded.failed`,
+				started_at = excluded.started_at, last_at = excluded.last_at, calls = excluded.calls, failed = excluded.failed`,
 			r.ID, r.Project, r.By, r.Title, r.Client, r.ClientTitle, r.ClientVersion, r.TraceID, r.ChatID, string(names),
 			millis(r.Started), millis(r.Last), r.Calls, r.Failed); err != nil {
 			return err
@@ -122,7 +130,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 			ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, state = excluded.state, error_code = excluded.error_code, error = excluded.error,
 				http_status = excluded.http_status, duration_ms = excluded.duration_ms, bytes_in = excluded.bytes_in, bytes_out = excluded.bytes_out,
 				rounds = excluded.rounds, progress = excluded.progress, progress_total = excluded.progress_total, progress_text = excluded.progress_text,
-				protocol = excluded.protocol, answer_start = excluded.answer_start`,
+				protocol = excluded.protocol, answer_start = excluded.answer_start, started_at = excluded.started_at`,
 			c.ID, c.Project, c.ServerID, c.RunID, c.Service, c.Source, c.Method, c.Name, c.State, c.ErrorCode, c.Error, c.HTTPStatus,
 			millis(c.Started), c.DurationMs, c.BytesIn, c.BytesOut, c.Rounds, c.Progress, c.ProgressTotal, c.ProgressText,
 			c.Client, c.ClientTitle, c.ClientVersion, c.Protocol, c.TraceID, c.SpanID, c.TraceBy, c.ToolUseID, c.ArgsHash,
@@ -188,8 +196,9 @@ func saveServer(ctx context.Context, tx interface {
 // that go on. A question nobody answered in time does not.
 const oldCalls = `state NOT IN ('running', 'listening') AND (state != 'waiting' OR started_at < unixepoch() * 1000 - 600000)`
 
-// clear deletes the calls of a project, "" for all, with their runs. It returns
-// the projects that may have lost some.
+// clear deletes the calls of a project, "" for all, with their runs, and the
+// ended starts of its programs: they hold texts as well. It returns the projects
+// that may have lost some.
 func (m *Module) clear(project string) ([]string, error) {
 	ctx := context.Background()
 	where, args := "1 = 1", []any{}
@@ -200,7 +209,10 @@ func (m *Module) clear(project string) ([]string, error) {
 	if err != nil {
 		return projects, err
 	}
-	_, err = m.db.ExecContext(ctx, `DELETE FROM mcp_runs WHERE `+where, args...)
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_runs WHERE `+where, args...); err != nil {
+		return projects, err
+	}
+	_, err = m.db.ExecContext(ctx, `DELETE FROM mcp_starts WHERE ended_at IS NOT NULL AND `+where, args...)
 	return projects, err
 }
 
@@ -264,6 +276,14 @@ func (m *Module) dropServer(ctx context.Context, s *serverRow) ([]string, error)
 		WHERE id IN (SELECT run_id FROM mcp_calls WHERE server_id = ?1 AND run_id != '')`, s.ID, s.Name); err != nil {
 		return nil, err
 	}
+	// A run may have its name and none of its calls: they went by a limit.
+	if _, err := m.db.ExecContext(ctx, `UPDATE mcp_runs SET servers = (SELECT json_group_array(value) FROM json_each(mcp_runs.servers) WHERE value != ?2)
+		WHERE project = ?1 AND EXISTS (SELECT 1 FROM json_each(mcp_runs.servers) WHERE value = ?2)`, s.Project, s.Name); err != nil {
+		return nil, err
+	}
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_starts WHERE server_id = ?`, s.ID); err != nil {
+		return nil, err
+	}
 	_, projects, err := m.deleteWhere(ctx, `server_id = ?`, s.ID)
 	if err != nil {
 		return projects, err
@@ -275,8 +295,8 @@ func (m *Module) dropServer(ctx context.Context, s *serverRow) ([]string, error)
 	return projects, err
 }
 
-// PruneBefore deletes calls older than cutoff. It implements module.AgePruner
-// for retention.
+// PruneBefore deletes calls and starts older than cutoff. It implements
+// module.AgePruner for retention.
 func (m *Module) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) {
 	if m.db == nil {
 		return 0, nil
@@ -284,6 +304,9 @@ func (m *Module) PruneBefore(ctx context.Context, cutoff time.Time) (int, error)
 	n, projects, err := m.deleteWhere(ctx, `started_at < ? AND `+oldCalls, cutoff.UnixMilli())
 	m.live.changed(projects...)
 	if err != nil {
+		return n, err
+	}
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_starts WHERE ended_at < ?`, cutoff.UnixMilli()); err != nil {
 		return n, err
 	}
 	return n, m.dropIdleServers(ctx)
@@ -298,7 +321,8 @@ func (m *Module) OldestShare(ctx context.Context, share float64) (time.Time, err
 }
 
 // dropIdleServers deletes the servers nobody configured, or nobody does any
-// more, once they have no calls.
+// more, once they have no calls and no starts. One with an address of the API
+// waits until the file gives its name back.
 func (m *Module) dropIdleServers(ctx context.Context) error {
 	configured := []string{}
 	m.rec.mu.Lock()
@@ -306,8 +330,8 @@ func (m *Module) dropIdleServers(ctx context.Context) error {
 		configured = append(configured, s.row.ID)
 	}
 	m.rec.mu.Unlock()
-	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE source != 'api' AND id NOT IN (SELECT value FROM json_each(?))
-		AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = mcp_servers.id)`, string(marshal(configured)))
+	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE source != 'api' AND url = '' AND id NOT IN (SELECT value FROM json_each(?))
+		AND NOT EXISTS (SELECT 1 FROM mcp_starts WHERE server_id = mcp_servers.id) AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = mcp_servers.id)`, string(marshal(configured)))
 	return err
 }
 
@@ -345,6 +369,9 @@ func (m *Module) inTx(ctx context.Context, f func(*sql.Tx) error) error {
 // that may go on. Calls that were open then have no answer to wait for.
 func (m *Module) restore(ctx context.Context) error {
 	err := m.inTx(ctx, func(tx *sql.Tx) error {
+		if err := closeStarts(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET state = 'lost' WHERE state IN ('running', 'waiting', 'listening')`); err != nil {
 			return err
 		}

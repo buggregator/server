@@ -135,6 +135,7 @@ type write struct {
 	server *serverRow
 	run    *runRow
 	call   *callRow
+	start  *startRow
 	parts  []part
 	notify bool // tell the pages about the call
 	news   bool // and about the server
@@ -143,7 +144,7 @@ type write struct {
 }
 
 // recorder turns the messages seen on the way into calls. What it stores has
-// its secrets hidden before. Both ways in, HTTP and later the tap, use it.
+// its secrets hidden before. Both ways in, HTTP and the tap, use it.
 type recorder struct {
 	queue *batch.Queue[write]
 	now   func() time.Time
@@ -164,17 +165,20 @@ type session struct {
 }
 
 type server struct {
-	row  serverRow
-	keep bool // the contents, not only the names
-	url  *url.URL
-	told face // to the pages
-	gone bool // deleted: nothing is recorded any more
+	row         serverRow
+	keep        bool // the contents, not only the names
+	url         *url.URL
+	told        face // to the pages
+	gone        bool // deleted: nothing is recorded any more
+	last        *tap // of a program: the start whose state it has, and when that began
+	lastStarted time.Time
 }
 
 type run struct {
 	runRow
 	names     []string          // of its calls, for the title
 	of        map[string]*share // by server id
+	parent    string            // see link
 	open      int
 	lastEnd   time.Time
 	askedTill time.Time
@@ -186,12 +190,15 @@ type share struct{ calls, failed int }
 type call struct {
 	callRow
 	rec        *recorder
+	now        func() time.Time // of its link
+	parent     string
 	srv        *server
 	run        *run
 	id         string // of the request, on this exchange
 	session    string // sessionKey
 	token      string // of its progress
 	stateHash  string // of the server's requestState
+	runTrace   string // the trace id that groups calls into a run
 	roundStart time.Time
 	workedMs   int64
 	rounds     int // parts of rounds stored so far
@@ -212,21 +219,28 @@ func isCall(method string) bool {
 	return method == "tools/call" || method == "resources/read" || method == "prompts/get"
 }
 
-// link is one connection between an agent and a server: an HTTP exchange. The
-// ids of JSON-RPC are unique on it only, every client counts from 0.
+// link is one connection between an agent and a server: an HTTP exchange, or
+// the life of a program. The ids of JSON-RPC are unique on it only, every
+// client counts from 0.
 type link struct {
 	rec     *recorder
 	srv     *server
+	keep    bool   // the contents, not only the names
 	session string // Mcp-Session-Id, "" in the modern protocol
 	agent   string // stands for the session where there is none
 	version string
 	headers http.Header
 	status  int
 	calls   []*call
+	trace   traceContext // of the exchange, set before the record begins
+	now     func() time.Time
+	stdio   bool
+	parent  string // the process that started the program, "" when not known
+	traced  bool   // the trace id is of the tap
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
-	return &link{rec: r, srv: srv, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h}
+	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now}
 }
 
 func (l *link) sessionKey() string {
@@ -258,11 +272,11 @@ func (l *link) fromAgent(raw []byte, size int) {
 
 // request begins a call, or goes on with one that waited for a person.
 func (l *link) request(m *message, p *params) {
-	srv, now := l.srv, l.rec.now()
-	c := &call{rec: l.rec, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
+	srv, now := l.srv, l.now()
+	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
 	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
 		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
-		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: srv.keep}
+		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: l.keep}
 	if m.Method == "subscriptions/listen" {
 		c.State = stateListening
 	}
@@ -270,7 +284,12 @@ func (l *link) request(m *message, p *params) {
 		c.Protocol = p.Meta.Version
 	}
 	if c.TraceID, c.SpanID = readTraceparent(p.Meta.TraceParent); c.TraceID != "" {
-		c.TraceBy = "agent"
+		c.TraceBy, c.runTrace = "agent", c.TraceID
+		if l.traced { // the tap gives each call one of its own
+			c.TraceBy, c.runTrace = "buggregator", ""
+		}
+	} else if l.trace.by == "agent" || !c.Service {
+		c.TraceID, c.SpanID, c.TraceBy = l.trace.id, l.trace.span, l.trace.by
 	}
 
 	args := p.Arguments
@@ -292,7 +311,7 @@ func (l *link) request(m *message, p *params) {
 	argsHash := hex.EncodeToString(hash[:16])
 
 	var parts []part
-	if srv.keep {
+	if l.keep {
 		c.ArgsHash = argsHash
 		if string(clean) != "null" {
 			c.ArgsStart = start(string(clean), startLen)
@@ -332,11 +351,11 @@ func (l *link) request(m *message, p *params) {
 	if len(p.InputResponses) > 0 {
 		if old := r.takeWaiting(c, argsHash, stateHash(p.RequestState)); old != nil {
 			old.goOn(c)
-			if srv.keep {
+			if l.keep && old.Content {
 				body, _ := secrets.JSON(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
-			} else {
-				old.save(nil, true)
+			} else { // when it was, for what happened inside
+				old.save([]part{old.round("reply", 0, nil)}, true)
 			}
 			l.calls = append(l.calls, old)
 			r.open[old] = true
@@ -448,11 +467,12 @@ func (c *call) goOn(next *call) {
 func (c *call) round(kind string, size int, body []byte) part {
 	fitted, cut := fit(body, maxBody)
 	c.rounds++
-	return part{seq: seqRounds + min(c.rounds, seqProgress-seqRounds-1), at: c.rec.now(), kind: kind, size: size, cut: cut, body: string(fitted)}
+	return part{seq: seqRounds + min(c.rounds, seqProgress-seqRounds-1), at: c.now(), kind: kind, size: size, cut: cut, body: string(fitted)}
 }
 
 // assignRun puts a call into a run: that of the agent's trace, else the last
-// one of the same agent with no long silence since.
+// one of the same agent with no long silence since. Two agents of one name are
+// told apart by the process, as far as it is known: programs only.
 func (r *recorder) assignRun(c *call) {
 	now := c.Started
 	var found *run
@@ -460,23 +480,24 @@ func (r *recorder) assignRun(c *call) {
 		if old.Project != c.Project {
 			continue
 		}
-		if c.TraceID != "" {
-			if old.TraceID == c.TraceID {
+		if c.runTrace != "" {
+			if old.TraceID == c.runTrace {
 				found = old
 				break
 			}
 			continue
 		}
 		if old.By == "time" && old.Client == c.Client && old.ClientVersion == c.ClientVersion &&
+			(old.parent == "" || c.parent == "" || old.parent == c.parent) &&
 			(old.open > 0 || now.Sub(old.lastEnd) < runGap || now.Before(old.askedTill)) {
 			found = old
 			break
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.TraceID, Started: now,
+		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.runTrace, Started: now,
 			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
-		if c.TraceID != "" {
+		if c.runTrace != "" {
 			found.By = "trace"
 		}
 		r.runs = append(r.runs, found)
@@ -489,6 +510,9 @@ func (r *recorder) assignRun(c *call) {
 
 func (r *run) add(c *call) {
 	c.run, c.RunID = r, r.ID
+	if r.parent == "" {
+		r.parent = c.parent
+	}
 	r.Calls++
 	if r.of == nil {
 		r.of = map[string]*share{}
@@ -574,7 +598,7 @@ func (l *link) cancelled(p *params) {
 	// The agent closed the stream first: the call is «lost» already. One that
 	// the server broke stays so: the agent only ran out of patience.
 	if c := r.takeBroken(key, id, true); c != nil {
-		c.roundStart, c.Error = r.now(), ""
+		c.roundStart, c.Error = c.now(), ""
 		c.end(stateCancelled)
 		c.save(nil, true)
 	}
@@ -742,7 +766,7 @@ func (l *link) answer(c *call, m *message) {
 	}
 	c.BytesOut += m.size
 	if m.Error != nil {
-		code := m.Error.Code
+		code := int(m.Error.Code)
 		c.ErrorCode = &code
 	}
 	if c.Content {
@@ -758,6 +782,9 @@ func (l *link) answer(c *call, m *message) {
 		if state == stateTool || state == stateProtocol {
 			c.Error = start(text, errorLen)
 		}
+	}
+	if state == stateWaiting && !c.Content {
+		parts = append(parts, c.round("question", 0, nil))
 	}
 	if state == stateWaiting {
 		c.ask(stateHash(res.RequestState))
@@ -800,7 +827,7 @@ func sizesOf(r *result) sizes {
 func (c *call) ask(state string) {
 	r := c.rec
 	delete(r.open, c)
-	now := r.now()
+	now := c.now()
 	c.workedMs += now.Sub(c.roundStart).Milliseconds()
 	worked := c.workedMs
 	c.State, c.DurationMs = stateWaiting, &worked
@@ -817,7 +844,7 @@ func (c *call) ask(state string) {
 
 // end gives the call its last state. An answer may still replace «lost».
 func (c *call) end(state string) {
-	r, now := c.rec, c.rec.now()
+	r, now := c.rec, c.now()
 	delete(r.open, c)
 	was := c.State
 	first := c.ended.IsZero()
@@ -928,7 +955,7 @@ func (l *link) progress(m *message) {
 		if c.done() || c.token == "" || c.token != token {
 			continue
 		}
-		now := r.now()
+		now := c.now()
 		c.Progress, c.ProgressTotal, c.ProgressText = p.Progress, p.Total, ""
 		if c.Content {
 			c.ProgressText = start(secrets.Text(p.Message), errorLen)
@@ -968,7 +995,7 @@ func (l *link) log(m *message) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range l.calls {
-		if c.done() || !c.Content {
+		if c.done() || !c.Content || l.stdio && c.Service {
 			continue
 		}
 		data, _ := secrets.JSON(p.Data)
@@ -977,7 +1004,7 @@ func (l *link) log(m *message) {
 			text = string(data)
 		}
 		body := marshal(map[string]string{"level": start(p.Level, 20), "logger": start(p.Logger, 100), "text": cutBytes(text, 8<<10)})
-		r.queue.Put(write{parts: []part{{call: c.ID, seq: seqLog + ring(c.logs), at: r.now(), kind: "log", size: m.size, body: string(body)}}}, len(body), false)
+		r.queue.Put(write{parts: []part{{call: c.ID, seq: seqLog + ring(c.logs), at: c.now(), kind: "log", size: m.size, body: string(body)}}}, len(body), false)
 		c.logs++
 		return
 	}
@@ -999,7 +1026,7 @@ func (l *link) end(by ending, why string) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if by == byServer && l.status == 0 {
+	if by == byServer && l.status == 0 && !l.stdio {
 		r.seen(l.srv, serverUnreachable)
 	}
 	for _, c := range l.calls {
@@ -1036,6 +1063,58 @@ func (l *link) end(by ending, why string) {
 			}
 		}
 		c.save(parts, true)
+	}
+}
+
+// tooLong ends the open call with an answer nobody kept: only its size is
+// known. With several open there is no telling whose it is.
+func (l *link) tooLong(size int) {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(l.calls) != 1 || l.calls[0].done() || l.calls[0].State == stateWaiting {
+		return
+	}
+	c := l.calls[0]
+	c.BytesOut += size
+	var parts []part
+	if c.Content {
+		p := c.round("answer", size, nil)
+		p.cut = true
+		parts = append(parts, p)
+	}
+	c.end(stateOK)
+	c.save(parts, true)
+}
+
+// settle lets go of the calls that are over: a link of a program lives long. It
+// returns the name of the agent when a call told it.
+func (l *link) settle() (client string) {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.Client != "" {
+			client = c.Client
+		}
+	}
+	l.calls = slices.DeleteFunc(l.calls, func(c *call) bool { return c.done() || c.State == stateWaiting })
+	return client
+}
+
+// shift moves the open calls by d: the clock of the tap is known better now.
+func (l *link) shift(d time.Duration) {
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range l.calls {
+		if c.done() || c.State == stateWaiting {
+			continue
+		}
+		if c.run != nil && c.run.Started.Equal(c.Started) {
+			c.run.Started = c.run.Started.Add(d)
+		}
+		c.Started, c.roundStart = c.Started.Add(d), c.roundStart.Add(d)
 	}
 }
 
@@ -1079,11 +1158,14 @@ func (r *recorder) dropServer(row serverRow) {
 	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool {
 		of := run.of[id]
 		if of == nil {
-			return false
+			if run.Project != row.Project {
+				return false
+			}
+			of = &share{} // its calls went before, its name may be left
 		}
 		delete(run.of, id)
 		run.Calls, run.Failed = run.Calls-of.calls, run.Failed-of.failed
 		run.Servers = slices.DeleteFunc(slices.Clone(run.Servers), func(name string) bool { return name == row.Name })
-		return run.Calls <= 0
+		return of.calls > 0 && run.Calls <= 0
 	})
 }

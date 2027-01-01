@@ -13,6 +13,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/app"
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
+	"github.com/buggregator/server/v2/internal/mcptap"
 	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/runas"
@@ -64,6 +65,12 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	// "buggregator mcp-tap -- <command>": an MCP server that is a program, with
+	// its talk shown in a running Buggregator.
+	if len(os.Args) > 1 && os.Args[1] == "mcp-tap" {
+		os.Exit(mcptap.Command(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, version))
 	}
 
 	// "buggregator proxy trust": save the running server's proxy CA and say
@@ -382,7 +389,7 @@ func run() bool {
 
 // mcpDebugConfig converts the mcp_debug section of buggregator.yaml.
 func mcpDebugConfig(c app.MCPDebugConfig) mcpdebug.Config {
-	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs, MaxCalls: *c.MaxCalls, MaxSizeMB: *c.MaxSizeMB}
+	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs, MaxCalls: *c.MaxCalls, MaxSizeMB: *c.MaxSizeMB, NoTrace: !*c.Trace}
 	for _, s := range c.Servers {
 		out.Servers = append(out.Servers, mcpdebug.ServerConfig{Name: s.Name, URL: s.URL, Project: s.Project, Names: s.Content == "names"})
 	}

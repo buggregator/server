@@ -60,11 +60,17 @@ const exchangeHeader = "X-Test-Exchange"
 // newStand is Buggregator with these servers behind /mcp/{name}.
 func newStand(t *testing.T, cfg Config) *stand {
 	t.Helper()
+	return standOn(t, openDB(t), cfg)
+}
+
+// openDB is a database for several stands, one after another.
+func openDB(t *testing.T) *sql.DB {
+	t.Helper()
 	db, err := storage.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return standOn(t, db, cfg)
+	return db
 }
 
 func standOn(t *testing.T, db *sql.DB, cfg Config) *stand {

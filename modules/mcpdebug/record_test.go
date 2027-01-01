@@ -241,7 +241,6 @@ func TestRecord_SecretsAreHidden(t *testing.T) {
 	check(t, one, []string{"headers.Authorization", "headers.Mcp-Param-Token", "headers.X-Shop", "arguments.api_key"}, "request", "hidden")
 	check(t, one, `{"token":"***","id":7}`, "answer", "text")
 	check(t, one, true, "answer", "twice")
-	check(t, one, nil, "trace", "id")
 }
 
 // TestRecord_NamesOnly: content: names keeps nothing of what was said.

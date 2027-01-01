@@ -63,7 +63,7 @@ tags:
 - name: Traces
   description: Traces from Sentry and OpenTelemetry under a neutral address
 - name: MCP debugger
-  description: Calls of agents to MCP servers behind `/mcp/{name}` (module mcp-debug)
+  description: Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug)
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs
@@ -2088,7 +2088,7 @@ paths:
       operationId: listMCPCalls
       summary: List the calls of MCP servers, the newest first.
       description: >-
-        A call is one `tools/call`, `resources/read` or `prompts/get` that went through `/mcp/{name}`, with its end. When the server
+        A call is one `tools/call`, `resources/read` or `prompts/get` that went through `/mcp/{name}` or `mcp-tap`, with its end. When the server
         asks a person first, the question and the retry with the answer are one call.
       security:
       - authToken: []
@@ -2248,6 +2248,41 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/calls/{id}/inside:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPCallInside
+      summary: Get what happened in the server during a call.
+      description: >-
+        Errors, requests, logs and dumps the server sent to Buggregator. `tie` says how they were found. `trace`: by the trace id, which
+        is exact; a call whose agent sent none gets one of ours, as the headers `traceparent` and `sentry-trace` for the server
+        (`mcp_debug.trace`). `time`: nothing came with the trace id, so these are a guess, what the project got between the start of the
+        call and 500 ms after its end. They may come later than the call itself. Under a trace of the agent, which may cover many
+        calls, an item whose parent span was not reported is placed by its time within the trace: with `other_calls_at_once` over 0 it
+        may be of another call, and is listed in each.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The call's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: What is known of it; no items when nothing came.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPInside'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/runs:
     get:
       tags:
@@ -2326,6 +2361,36 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/runs/{id}/timeline:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPRunTimeline
+      summary: Get a run on one scale of time.
+      description: >-
+        Its calls in their order, each followed by what happened inside it. At most 500 rows.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The run's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPTimeline'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -2458,6 +2523,48 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/starts:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPStarts
+      summary: List the last 20 runs of an MCP server that is a program, the newest first.
+      description: >-
+        Runs seen by `buggregator mcp-tap`: how the program ended, its stderr, and why it did not start. Empty for an HTTP server.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Id or name of the server.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key, when servers of several projects have that name.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPStart'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -10116,7 +10223,7 @@ components:
           - config
           - api
           - tap
-          description: "`config`: the configuration file. `api`: added over the API."
+          description: "`config`: the configuration file. `api`: added over the API. `tap`: a program behind `buggregator mcp-tap`."
         target:
           type: string
           description: Its address or command, secrets hidden.
@@ -10130,7 +10237,7 @@ components:
           - running
           - did_not_start
           - ended
-          description: "What was last seen of it, not a check. `unreachable`: the last request got no answer. `needs_key`: it answered 401."
+          description: "What was last seen of it, not a check. `unreachable`: the last request got no answer. `needs_key`: it answered 401. A program has the state of its newest run: `running` before its first answer, `answers`, `did_not_start`, `ended`."
         last_seen:
           type:
           - string
@@ -10198,9 +10305,9 @@ components:
                 - 'null'
           starts:
             type: array
-            description: The last runs of a server that is a program. Not yet.
+            description: The last 20 runs of a server that is a program, the newest first. Empty for an HTTP server.
             items:
-              type: object
+              $ref: '#/components/schemas/MCPStart'
     MCPCallList:
       type: object
       required:
@@ -10406,6 +10513,88 @@ components:
         content:
           type: boolean
           description: "`false`: only names, sizes and times were kept."
+    MCPStart:
+      type: object
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum:
+          - running
+          - answers
+          - did_not_start
+          - ended
+          description: "`running`: it has not answered yet. `did_not_start`: it ended before its first answer."
+        client:
+          type:
+          - string
+          - 'null'
+          description: The agent, as it names itself (`claude-code`).
+        command:
+          type: string
+          description: Without secrets; the program alone when `content` is `false`.
+        content:
+          type: boolean
+          description: "`false`: only names, sizes and times were kept; `stderr` and `stray` are null."
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        lived_ms:
+          type:
+          - integer
+          - 'null'
+        first_answer_ms:
+          type:
+          - integer
+          - 'null'
+          description: From the start to the first answer, null when none came.
+        last_method:
+          type:
+          - string
+          - 'null'
+          description: What the agent sent last (`initialize`).
+        exit_code:
+          type:
+          - integer
+          - 'null'
+          description: >-
+            127 when the program could not be started, see `error`. Null while it runs, after a signal, and when nobody saw the end.
+        signal:
+          type:
+          - string
+          - 'null'
+          description: The signal that ended it (`SIGKILL`).
+        error:
+          type:
+          - string
+          - 'null'
+          description: Why the program could not be started.
+        dropped:
+          type: integer
+          description: Messages that could not be sent to Buggregator.
+        stderr:
+          type:
+          - string
+          - 'null'
+          description: The last 64 KB of it.
+        stderr_size:
+          type: integer
+          description: All of it, in bytes.
+        stray:
+          type:
+          - array
+          - 'null'
+          description: The first 20 lines on stdout that are no messages of the protocol. They break many agents.
+          items:
+            type: string
+        stray_count:
+          type: integer
     MCPCallDetail:
       type: object
       properties:
@@ -10521,6 +10710,7 @@ components:
               type:
               - string
               - 'null'
+              description: "`agent`: the agent sent it. `buggregator`: it sent none, the server got one of ours."
         tool_use_id:
           type:
           - string
@@ -10554,6 +10744,141 @@ components:
               type:
               - string
               - 'null'
+    MCPInside:
+      type: object
+      properties:
+        tie:
+          type:
+          - string
+          - 'null'
+          enum:
+          - trace
+          - time
+          - null
+          description: "`trace`: found by the trace id. `time`: a guess. Null without items."
+        trace_id:
+          type:
+          - string
+          - 'null'
+        other_calls_at_once:
+          type: integer
+          description: Other calls of the project at the same time. With some, a guess by time is weak.
+        truncated:
+          type: boolean
+          description: There is more than what is listed.
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                description: "`exception`, `transaction`, `span`, `log`, `dump` and the other kinds of `/api/related`."
+              type:
+                type:
+                - string
+                - 'null'
+                description: The event type when `id` is an event of the feed. Null for a row of `trace_id`.
+              id:
+                type: string
+              title:
+                type: string
+              is_error:
+                type: boolean
+              word:
+                type:
+                - string
+                - 'null'
+                description: The HTTP status of the answer to a request.
+              offset_ms:
+                type: integer
+                description: Since the start of the call.
+              duration_ms:
+                type:
+                - integer
+                - 'null'
+              depth:
+                type: integer
+                description: "1: directly in the call. More: under an item before it."
+              tie:
+                type: string
+                enum:
+                - trace
+                - time
+    MCPTimeline:
+      type: object
+      properties:
+        run:
+          $ref: '#/components/schemas/MCPRun'
+        total_ms:
+          type: integer
+        model:
+          type: string
+          enum:
+          - none
+          description: "`none`: the requests to the model are not part of it."
+        truncated:
+          type: boolean
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              parent:
+                type:
+                - string
+                - 'null'
+                description: The `id` of the row it hangs under.
+              kind:
+                type: string
+                enum:
+                - call
+                - inside
+                - error
+                description: "`error`: an exception inside a call."
+              title:
+                type: string
+              sub:
+                type:
+                - string
+                - 'null'
+                description: The server of a call.
+              start_ms:
+                type: integer
+                description: Since the start of the run.
+              duration_ms:
+                type:
+                - integer
+                - 'null'
+                description: "`0`: a moment. Null: a call that still runs."
+              is_error:
+                type: boolean
+              word:
+                type:
+                - string
+                - 'null'
+                description: "`failed` or the state of a call that is not `ok`; the HTTP status of a request."
+              tie:
+                type:
+                - string
+                - 'null'
+                description: "`trace` or `time`, as in `/api/mcp/calls/{id}/inside`. Null for a call."
+              call_id:
+                type:
+                - string
+                - 'null'
+              event:
+                type:
+                - object
+                - 'null'
+                description: The event of the feed.
+                properties:
+                  type:
+                    type: string
+                  id:
+                    type: string
     GenAICall:
       type: object
       properties:

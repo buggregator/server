@@ -64,6 +64,14 @@ jobs:
       - name: Test the plugin processes
         run: go test -count=1 -v ./modules/luaplugins
 
+      # mcp-tap starts npx.cmd, passes arguments on and takes the program along
+      # when it is killed: all of that is different on Windows.
+      - name: Test mcp-tap with a real MCP server
+        if: always()
+        env:
+          MCP_TAP_NPX: "1"
+        run: go test -count=1 -v ./internal/mcptap
+
   sdk:
     runs-on: ubuntu-latest
     steps:

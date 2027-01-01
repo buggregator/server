@@ -284,6 +284,7 @@ otlp:
 #   slow_ms: 5000                       # a longer call is slow
 #   max_calls: 20000                    # kept at most, the oldest go first; 0 = no limit
 #   max_size_mb: 256                    # and at most this much of them; 0 = no limit
+#   trace: true                         # give a call a trace id, as headers for the server, when the agent sent none
 #   servers:                            # names: small letters, digits and -; the UI can add more
 #     - name: shop
 #       url: http://127.0.0.1:3000/mcp  # in Docker: http://host.docker.internal:3000/mcp
@@ -291,6 +292,11 @@ otlp:
 #       url: https://crm.example.com/mcp
 #       project: sales                  # default: default
 #       content: names                  # default: that of mcp_debug
+# A server that is a program (stdio) needs no entry: put the tap before its command
+# in the agent's settings, on the agent's machine.
+#   buggregator mcp-tap -name files -- npx -y @modelcontextprotocol/server-filesystem .
+# BUGGREGATOR_URL (or -to) is the address of Buggregator, http://127.0.0.1:8000 if
+# not set; MCP_TAP_CONTENT=names (or -content names) keeps the contents there.
 
 # MQTT (module mqtt): apps connect to Buggregator instead of their broker, and
 # every packet is passed on as it came and kept. Each app signs in at the broker

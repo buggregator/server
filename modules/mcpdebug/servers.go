@@ -204,6 +204,7 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.taps.forget(m.rec, id)
 	m.rec.mu.Lock()
 	if s := m.servers[row.Name]; s != nil && s.row.ID == id {
 		if s.row.Source == "config" {
@@ -266,9 +267,6 @@ func (m *Module) server(r *http.Request, id string) (any, error) {
 	card["counts"] = map[string]any{"resources": countOrNull(row.Resources), "prompts": countOrNull(row.Prompts)}
 	return card, nil
 }
-
-// starts are the last runs of a server that is a program, the newest first.
-func (m *Module) starts(context.Context, string) ([]any, error) { return []any{}, nil }
 
 func countOrNull(n sql.NullInt64) any {
 	if !n.Valid {
