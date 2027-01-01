@@ -30,7 +30,7 @@ func (x *cursor) settings() (*settings, error) {
 		return nil, err
 	}
 	for name, srv := range s.text.servers {
-		s.user[name] = cursorEntry(srv.entry)
+		s.user[name] = remoteEntry(srv.entry, "auth")
 	}
 	for _, dir := range inRepository(x.c.cwd) {
 		path := filepath.Join(dir, ".cursor", "mcp.json")
@@ -43,21 +43,21 @@ func (x *cursor) settings() (*settings, error) {
 		}
 		for name, srv := range t.servers {
 			if s.project[name] == nil {
-				s.project[name], s.over[name] = cursorEntry(srv.entry), path
+				s.project[name], s.over[name] = remoteEntry(srv.entry, "auth"), path
 			}
 		}
 	}
 	return s, nil
 }
 
-// cursorEntry is an entry with the fields that attach looks at, by the names
-// they have with Claude Code.
-func cursorEntry(e entry) entry {
+// remoteEntry is an entry with the fields that attach looks at, by the names
+// they have with Claude Code. signIn is the field of a sign-in.
+func remoteEntry(e entry, signIn string) entry {
 	add := map[string]any{}
 	if e["url"] != nil && e["type"] == nil {
 		add["type"] = "http"
 	}
-	if e["auth"] != nil {
+	if e[signIn] != nil {
 		add["oauth"] = "set"
 	}
 	return e.with(add)
