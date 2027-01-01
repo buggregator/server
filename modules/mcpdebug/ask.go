@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,13 @@ const (
 	whyNotConnected = "not_connected"
 	whyForwardOff   = "forward_off"
 	whyOldSSE       = "old_sse"
+	// Of a call.
+	whyRepeatOff  = "repeat_off"
+	whyService    = "service"
+	whyConfirm    = "confirm_required"
+	whyArguments  = "arguments_needed"
+	whyBusy       = "busy"
+	whyNotRunning = "not_running"
 )
 
 // askError is an error with one of these reasons.
@@ -62,15 +70,17 @@ func (e *askError) status() int {
 	switch e.reason {
 	case whyNotReached, whyBadAnswer:
 		return http.StatusBadGateway
-	case whyForwardOff:
+	case whyForwardOff, whyRepeatOff:
 		return http.StatusForbidden
+	case whyBusy:
+		return http.StatusTooManyRequests
 	}
 	return http.StatusConflict
 }
 
 // asker talks to an HTTP server for the person, in the modern protocol or with
-// a session. What it says is recorded like the talk of an agent, as service
-// messages of the source «buggregator».
+// a session. What it says is recorded like the talk of an agent: a call by the
+// person who makes it, all else as service messages of the source «buggregator».
 type asker struct {
 	m       *Module
 	srv     *server
@@ -81,13 +91,45 @@ type asker struct {
 	version string
 	session string
 	lastID  int
+	name    string // stands for the session where there is none
+	can     any    // capabilities, nil for none
+	// hear is told what the server says before it is recorded; record does that.
+	// It reports whether the exchange is over.
+	hear func(said []*message, answer *message, record func()) bool
 }
 
 func (a *asker) isModern() bool { return a.version >= modern }
 
-func (a *asker) link(h http.Header) *link {
+// newAsker asks srv with the key that was given, else with the remembered one.
+func (m *Module) newAsker(srv *server, given http.Header) *asker {
+	a := &asker{m: m, srv: srv, key: given, name: askAgent + " " + newID()}
+	m.rec.mu.Lock()
+	a.address, a.shown = srv.url, srv.row.Target
+	if len(given) == 0 {
+		a.key = srv.keyOf()
+	}
+	m.rec.mu.Unlock()
+	a.secrets = keysIn(a.address, a.key)
+	return a
+}
+
+// forgetKey drops the remembered key when the server did not take it.
+func (a *asker) forgetKey(err error) {
+	var e *askError
+	if !errors.As(err, &e) || e.reason != whyKey {
+		return
+	}
+	a.m.rec.mu.Lock()
+	defer a.m.rec.mu.Unlock()
+	// No agent brought another one meanwhile.
+	if k := a.srv.key; k != nil && maps.EqualFunc(k.headers, a.key, slices.Equal) {
+		a.srv.key = nil
+	}
+}
+
+func (a *asker) link(h http.Header, source string) *link {
 	l := a.m.rec.link(a.srv, h)
-	l.target, l.source = a.shown, "buggregator"
+	l.target, l.source, l.agent = a.shown, source, a.name
 	l.know(a.secrets)
 	return l
 }
@@ -171,25 +213,68 @@ func (a *asker) headers(method string) http.Header {
 	return h
 }
 
-func (a *asker) send(ctx context.Context, httpMethod string, h http.Header, body []byte) (*http.Response, error) {
-	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, "", body, traceContext{})
+func (a *asker) send(ctx context.Context, httpMethod string, h http.Header, body []byte, trace traceContext) (*http.Response, error) {
+	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, "", body, trace)
+}
+
+// exchange is one request and its answer.
+type exchange struct {
+	method, id string
+	link       *link
+	headers    http.Header
+	body       []byte
+	trace      traceContext
 }
 
 // ask sends a request and waits for its answer, which may have the key in it.
 func (a *asker) ask(ctx context.Context, method string, params map[string]any) (*result, http.Header, error) {
+	return a.exchange(ctx, a.begin(method, params, nil, byUs, nil))
+}
+
+// begin makes a request and records it. more are headers beside the usual ones,
+// resumes is the call it goes on with.
+func (a *asker) begin(method string, params map[string]any, more http.Header, source string, resumes *call) *exchange {
 	a.lastID++
-	id := fmt.Sprint(a.lastID)
-	if params == nil {
-		params = map[string]any{}
+	x := &exchange{method: method, id: fmt.Sprint(a.lastID)}
+	sent, meta := maps.Clone(params), map[string]any{}
+	if sent == nil {
+		sent = map[string]any{}
 	}
 	if a.isModern() {
-		params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": a.version,
-			"io.modelcontextprotocol/clientInfo": askInfo, "io.modelcontextprotocol/clientCapabilities": struct{}{}}
+		can := a.can
+		if can == nil {
+			can = struct{}{}
+		}
+		meta["io.modelcontextprotocol/protocolVersion"] = a.version
+		meta["io.modelcontextprotocol/clientInfo"], meta["io.modelcontextprotocol/clientCapabilities"] = askInfo, can
 	}
-	body := marshal(map[string]any{"jsonrpc": "2.0", "id": a.lastID, "method": method, "params": params})
-	h := a.headers(method)
-	l := a.link(h)
-	safely(func() { l.fromAgent(body, len(body)) })
+	if isCall(method) {
+		meta["progressToken"] = a.lastID
+	}
+	if len(meta) > 0 {
+		sent["_meta"] = meta
+	}
+	x.body = marshal(map[string]any{"jsonrpc": "2.0", "id": a.lastID, "method": method, "params": sent})
+	x.headers = a.headers(method)
+	maps.Copy(x.headers, more)
+	x.link = a.link(x.headers, source)
+	x.link.resumes = resumes
+	safely(func() {
+		if isCall(method) {
+			x.link.follow(x.body, !a.m.cfg.NoTrace)
+			x.trace = x.link.trace
+		}
+		x.link.fromAgent(x.body, len(x.body))
+		if x.trace.resumed {
+			x.trace = x.link.resumedTrace()
+		}
+	})
+	return x
+}
+
+// exchange sends a request, once, and reads until its answer is there.
+func (a *asker) exchange(ctx context.Context, x *exchange) (*result, http.Header, error) {
+	l, method := x.link, x.method
 	by, why := byServer, ""
 	defer func() { safely(func() { l.end(by, why) }) }()
 	wait := askTime
@@ -210,7 +295,7 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 		return &askError{reason: whyNotReached, text: fmt.Sprintf("Buggregator got no answer from %s: %s", a.shown, why)}
 	}
 
-	resp, err := a.send(ctx, http.MethodPost, h, body)
+	resp, err := a.send(ctx, http.MethodPost, x.headers, x.body, x.trace)
 	if err != nil {
 		return nil, nil, lost(err)
 	}
@@ -222,23 +307,30 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	}
 
 	var answer *message
+	over := false
 	take := func(k kept) {
-		safely(func() { l.fromServer(k) })
-		if k.cut() {
-			return
+		var said []*message
+		if !k.cut() {
+			said = readMessages(k.body)
 		}
-		for _, m := range readMessages(k.body) {
+		for _, m := range said {
 			// An error about a request it could not read has no id.
-			if key := idKey(m.ID); m.isAnswer() && (key == id || key == "" && m.Error != nil) {
+			if key := idKey(m.ID); m.isAnswer() && (key == x.id || key == "" && m.Error != nil) {
 				answer = m
 			}
+		}
+		record := func() { safely(func() { l.fromServer(k) }) }
+		if a.hear == nil {
+			record()
+		} else {
+			over = a.hear(said, answer, record)
 		}
 	}
 	events := &sseReader{event: take}
 	isStream := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	var whole kept
 	buf := make([]byte, 32<<10)
-	for answer == nil && !whole.cut() {
+	for answer == nil && !over && !whole.cut() {
 		n, err := resp.Body.Read(buf)
 		if isStream {
 			events.write(buf[:n])
@@ -265,6 +357,7 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 		}
 		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server at %s answered %s to %s", a.shown, status, method)}
 	case answer == nil:
+		why = "the server ended the connection without an answer"
 		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("what is at %s does not answer %s as an MCP server", a.shown, method)}
 	case answer.Error != nil:
 		text := start(l.text(answer.Error.Message), errorLen)
@@ -342,7 +435,11 @@ func (a *asker) discover(ctx context.Context) (*result, error) {
 
 func (a *asker) initialize(ctx context.Context) (*result, error) {
 	a.version, a.session = "", ""
-	res, h, err := a.ask(ctx, "initialize", map[string]any{"protocolVersion": legacy, "capabilities": struct{}{}, "clientInfo": askInfo})
+	can := a.can
+	if can == nil {
+		can = struct{}{}
+	}
+	res, h, err := a.ask(ctx, "initialize", map[string]any{"protocolVersion": legacy, "capabilities": can, "clientInfo": askInfo})
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +447,7 @@ func (a *asker) initialize(ctx context.Context) (*result, error) {
 		return nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server answered initialize with the protocol version «%s»", start(a.secrets.Text(res.Protocol), 40))}
 	}
 	a.version, a.session = res.Protocol, h.Get("Mcp-Session-Id")
-	resp, err := a.send(ctx, http.MethodPost, a.headers(""), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	resp, err := a.send(ctx, http.MethodPost, a.headers(""), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), traceContext{})
 	if err != nil {
 		return nil, &askError{reason: whyNotReached, text: fmt.Sprintf("Buggregator got no answer from %s: %s", a.shown, secrets.Text(a.secrets.Text(reason(err))))}
 	}
@@ -365,7 +462,7 @@ func (a *asker) close() {
 	}
 	ctx, cancel := context.WithTimeout(a.m.stopped, endTime)
 	defer cancel()
-	if resp, err := a.send(ctx, http.MethodDelete, a.headers(""), nil); err == nil {
+	if resp, err := a.send(ctx, http.MethodDelete, a.headers(""), nil, traceContext{}); err == nil {
 		resp.Body.Close()
 	}
 }
@@ -470,9 +567,9 @@ func (m *Module) askable(row *serverRow) (s *server, why *askError) {
 	s = m.servers[row.Name]
 	switch {
 	case row.Transport == "stdio":
-		return nil, &askError{reason: whyProgram, text: fmt.Sprintf("«%s» is a program: Buggregator never starts one, its lists are what an agent asked for", row.Name)}
+		return nil, &askError{reason: whyProgram, text: fmt.Sprintf("«%s» is a program: Buggregator never starts one, only an agent can ask it", row.Name)}
 	case row.Transport == "sse":
-		return nil, &askError{reason: whyOldSSE, text: fmt.Sprintf("«%s» speaks the old HTTP+SSE: Buggregator does not ask such a server itself, its lists are what an agent asked for", row.Name)}
+		return nil, &askError{reason: whyOldSSE, text: fmt.Sprintf("«%s» speaks the old HTTP+SSE: Buggregator does not ask such a server itself, only an agent can", row.Name)}
 	case s == nil || s.row.ID != row.ID:
 		return nil, &askError{reason: whyNotConnected, text: fmt.Sprintf("«%s» has no address any more: add it again", row.Name)}
 	case m.client == nil:
@@ -482,7 +579,7 @@ func (m *Module) askable(row *serverRow) (s *server, why *askError) {
 }
 
 // refreshJSON tells a page whether it may offer a refresh.
-func (m *Module) refreshJSON(row *serverRow) any {
+func (m *Module) refreshJSON(row *serverRow) map[string]any {
 	s, no := m.askable(row)
 	if no != nil {
 		return map[string]any{"can": false, "why_not": no.reason, "key": "none"}
@@ -518,15 +615,7 @@ func (m *Module) refresh(r *http.Request) (any, error) {
 	if no != nil {
 		return nil, no
 	}
-	a := &asker{m: m, srv: srv, key: key}
-	m.rec.mu.Lock()
-	a.address, a.shown = srv.url, srv.row.Target
-	remembered := srv.key
-	if len(key) == 0 {
-		a.key = srv.keyOf()
-	}
-	m.rec.mu.Unlock()
-	a.secrets = keysIn(a.address, a.key)
+	a := m.newAsker(srv, key)
 	row.Target = a.shown
 
 	before := map[*listKind]string{}
@@ -541,14 +630,7 @@ func (m *Module) refresh(r *http.Request) (any, error) {
 	failed, err := a.lists(ctx, row.Protocol)
 	m.rec.queue.Flush()
 	if err != nil {
-		var e *askError
-		if errors.As(err, &e) && e.reason == whyKey && len(key) == 0 {
-			m.rec.mu.Lock()
-			if srv.key == remembered { // no agent brought another one meanwhile
-				srv.key = nil
-			}
-			m.rec.mu.Unlock()
-		}
+		a.forgetKey(err)
 		return nil, err
 	}
 
@@ -592,7 +674,7 @@ func (a *asker) lists(ctx context.Context, known string) (failed map[*listKind]*
 	failed = map[*listKind]*askError{}
 	for _, kind := range listKinds {
 		if has[kind.name] == nil {
-			a.link(http.Header{}).hasNone(kind)
+			a.link(http.Header{}, byUs).hasNone(kind)
 			continue
 		}
 		err := a.list(ctx, kind)

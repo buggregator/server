@@ -257,6 +257,9 @@ func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, qu
 			return nil, err
 		}
 		req.Header = headers
+		if headers["Idempotency-Key"] != nil || headers["X-Idempotency-Key"] != nil {
+			req.GetBody = nil // else Go may send it again by itself
+		}
 		resp, err := m.client.Do(req)
 		if err != nil {
 			return nil, err

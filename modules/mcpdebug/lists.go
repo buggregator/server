@@ -327,6 +327,9 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		}
 		out := map[string]any{"hash": nil, "seen_at": nil, "first_seen_at": nil, "by": nil, "client": nil, "count": nil, "size": nil, "tokens_about": nil,
 			"versions": 0, "content": true, "truncated": false, "refresh": m.refreshJSON(srv), "data": []any{}}
+		if kind == tools {
+			out["call"] = m.callable(srv)
+		}
 		var l listRow
 		var first, last int64
 		var versions int
@@ -348,7 +351,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		data := make([]any, len(items))
+		data := make([]map[string]any, len(items))
 		for i, it := range items {
 			data[i] = kind.itemJSON(it, used)
 		}
@@ -356,6 +359,11 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		out["first_seen_at"], out["seen_at"] = stamp(time.UnixMilli(first)), stamp(time.UnixMilli(last))
 		if l.Size.Valid {
 			out["size"], out["tokens_about"] = l.Size.Int64, tokensAbout(int(l.Size.Int64))
+		}
+		if kind == tools {
+			for i, it := range items {
+				data[i]["confirm"] = destructive(it.Item) != false
+			}
 		}
 		out["content"], out["truncated"], out["data"] = l.Content, l.Cut, data
 		return out, nil
@@ -365,7 +373,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 // tokensAbout is a guess: no two models count alike.
 func tokensAbout(size int) int { return (size + 3) / 4 }
 
-func (k *listKind) itemJSON(it listItem, used map[string]*usage) any {
+func (k *listKind) itemJSON(it listItem, used map[string]*usage) map[string]any {
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(it.Item, &fields)
 	text := func(name string) string {

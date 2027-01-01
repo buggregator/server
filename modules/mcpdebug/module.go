@@ -35,6 +35,7 @@ type Config struct {
 	MaxCalls, MaxSizeMB int
 	SignIn              bool // people sign in: no key of one is used for another
 	NoTrace             bool // no trace id for a call whose agent sent none
+	NoRepeat            bool // persons cannot call a tool
 	Servers             []ServerConfig
 }
 
@@ -59,6 +60,7 @@ type Module struct {
 	live        *live
 	taps        taps
 	oldSSE      oldSessions
+	own         ownCalls
 	broadcaster module.Broadcaster
 	stopped     context.Context // done: open exchanges end
 }
@@ -142,6 +144,7 @@ func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
 
 // Close writes what is still to be written.
 func (m *Module) Close() {
+	m.own.close()
 	m.taps.close()
 	if m.rec.queue != nil {
 		m.rec.queue.Close()

@@ -118,7 +118,7 @@ type callRow struct {
 	ID, Project, RunID                 string
 	ServerID, ServerName, Transport    string
 	Service                            bool
-	Source, Method, Name, State        string
+	Source, Method, Name, State        string // Source: byAgents, byForm, byRepeat or byUs
 	ErrorCode                          *int
 	Error                              string
 	HTTPStatus                         *int
@@ -219,6 +219,7 @@ type call struct {
 	shown      time.Time // progress was
 	ended      time.Time
 	left       bool   // the agent closed the exchange
+	on         *link  // its last round came on
 	cursor     string // of the page of a list it asks for
 	// asked are the open questions of a legacy server, by the id of its request.
 	asked map[string]bool
@@ -231,6 +232,14 @@ func (c *call) done() bool { return !c.ended.IsZero() }
 func (c *call) parked() bool { return c.State == stateWaiting && len(c.asked) == 0 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
+
+// Who made a call.
+const (
+	byAgents = "agent"
+	byForm   = "form"        // a person, by the name of the tool
+	byRepeat = "repeat"      // a person, a call that is kept
+	byUs     = "buggregator" // the talk around a call of a person, and a refresh
+)
 
 // isCall: what an agent does with a server, as against the talk around it.
 func isCall(method string) bool {
@@ -260,8 +269,10 @@ type link struct {
 	stream *link
 	parent string // the process that started the program, "" when not known
 	traced bool   // the trace id is of the tap
-	source string // who asks: agent or buggregator
-	target string // the address of the server, secrets hidden; "" for a program
+	source string // who asks: see callRow.Source
+	// resumes is the call a person's answer goes on with, when that is known.
+	resumes *call
+	target  string // the address of the server, secrets hidden; "" for a program
 	// stripped: the tap left the contents out, their size is not known.
 	stripped bool
 	keys     atomic.Pointer[secrets.Keys] // the person's for the server, which may repeat them
@@ -285,7 +296,7 @@ func (l *link) longText(s string) string {
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
-	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: "agent"}
+	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: byAgents}
 }
 
 func (l *link) sessionKey() string {
@@ -319,11 +330,20 @@ func (l *link) fromAgent(raw []byte, size int) {
 
 // add takes a call in. r.mu is held.
 func (l *link) add(c *call) {
+	c.on = l
 	l.calls = append(l.calls, c)
 	if l.stream != nil {
 		l.stream.calls = append(l.stream.calls, c)
 	}
 	l.rec.open[c] = true
+}
+
+// drop lets go of a call that goes on elsewhere. r.mu is held.
+func (l *link) drop(c *call) {
+	l.calls = slices.DeleteFunc(l.calls, func(one *call) bool { return one == c })
+	if l.stream != nil {
+		l.stream.drop(c)
+	}
 }
 
 // request begins a call, or goes on with one that waited for a person.
@@ -403,12 +423,19 @@ func (l *link) request(m *message, p *params) {
 			}
 		}
 	}
-	if client != nil && l.source == "agent" {
+	if client != nil && l.source == byAgents {
 		c.Client, c.ClientTitle, c.ClientVersion = start(client.Name, 100), start(client.Title, 100), start(client.Version, 100)
 	}
 
 	if len(p.InputResponses) > 0 {
-		if old := r.takeWaiting(c, argsHash, stateHash(p.RequestState)); old != nil {
+		old := l.resumes
+		if old == nil {
+			old = r.takeWaiting(c, argsHash, stateHash(p.RequestState))
+		} else if !r.stopWaiting(old) {
+			return // deleted meanwhile
+		}
+		if old != nil {
+			old.on.drop(old) // that exchange may not be over yet
 			old.goOn(c)
 			if l.keep && old.Content {
 				body, _ := l.json(p.InputResponses)
@@ -506,12 +533,57 @@ func stateHash(state json.RawMessage) string {
 // the same server, name and arguments, and the same state of the server.
 func (r *recorder) takeWaiting(c *call, argsHash, state string) *call {
 	for i, old := range slices.Backward(r.waiting) {
-		if old.srv == c.srv && old.Method == c.Method && old.Name == c.Name && old.stateHash == argsHash+state {
+		if old.Source == c.Source && old.srv == c.srv && old.Method == c.Method && old.Name == c.Name && old.stateHash == argsHash+state {
 			r.waiting = slices.Delete(r.waiting, i, i+1)
 			return old
 		}
 	}
 	return nil
+}
+
+// stopWaiting takes a call off those that wait, if it is there.
+func (r *recorder) stopWaiting(c *call) bool {
+	n := len(r.waiting)
+	r.waiting = slices.DeleteFunc(r.waiting, func(one *call) bool { return one == c })
+	return len(r.waiting) < n
+}
+
+// giveUp ends a call from our side, also one that waits for a person.
+func (r *recorder) giveUp(c *call, state, why string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.done() {
+		return
+	}
+	if c.parked() {
+		if !r.stopWaiting(c) { // deleted
+			c.ended = c.now()
+			return
+		}
+		c.roundStart = c.now()
+		if c.run != nil {
+			c.run.open++
+		}
+	}
+	c.end(state)
+	if c.Content {
+		c.Error = start(why, errorLen)
+	}
+	c.save(nil, true)
+}
+
+func (r *recorder) isOver(c *call) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return c.done()
+}
+
+// shown is the call as it is now, for the API.
+func (r *recorder) shown(c *call) map[string]any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	row := c.callRow
+	return callJSON(&row)
 }
 
 // goOn is the next round of a call: c is the retry with the person's answer.
@@ -534,9 +606,13 @@ func (c *call) round(kind string, size int, body []byte) part {
 
 // assignRun puts a call into a run: that of the agent's trace, else the last
 // one of the same agent with no long silence since. Two agents of one name are
-// told apart by the process, as far as it is known: programs only.
+// told apart by the process, as far as it is known: programs only. What persons
+// call is never in the run of an agent.
 func (r *recorder) assignRun(c *call) {
-	now := c.Started
+	now, by := c.Started, "time"
+	if c.Source != byAgents {
+		by = "person"
+	}
 	var found *run
 	for _, old := range slices.Backward(r.runs) {
 		if old.Project != c.Project {
@@ -549,7 +625,7 @@ func (r *recorder) assignRun(c *call) {
 			}
 			continue
 		}
-		if old.By == "time" && old.Client == c.Client && old.ClientVersion == c.ClientVersion &&
+		if old.By == by && old.Client == c.Client && old.ClientVersion == c.ClientVersion &&
 			(old.parent == "" || c.parent == "" || old.parent == c.parent) &&
 			(old.open > 0 || now.Sub(old.lastEnd) < runGap || now.Before(old.askedTill)) {
 			found = old
@@ -557,7 +633,7 @@ func (r *recorder) assignRun(c *call) {
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.runTrace, Started: now,
+		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: by, TraceID: c.runTrace, Started: now,
 			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
 		if c.runTrace != "" {
 			found.By = "trace"
