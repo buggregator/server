@@ -93,8 +93,10 @@ func TestBytesStay(t *testing.T) {
 					return
 				}
 				defer c.Close()
-				go func() { _, _ = c.Write(down); _ = c.(*net.TCPConn).CloseWrite() }()
+				var said sync.WaitGroup // Close would cut what is still being said
+				said.Go(func() { _, _ = c.Write(down); _ = c.(*net.TCPConn).CloseWrite() })
 				raw, _ := io.ReadAll(c)
+				said.Wait()
 				gotUp <- raw
 			}()
 			c, err := net.Dial("tcp", s.addr)
