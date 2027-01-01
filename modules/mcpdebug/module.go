@@ -61,6 +61,7 @@ type Module struct {
 	taps        taps
 	oldSSE      oldSessions
 	own         ownCalls
+	ends        ends
 	broadcaster module.Broadcaster
 	stopped     context.Context // done: open exchanges end
 }

@@ -122,7 +122,8 @@ type callRow struct {
 	ErrorCode                          *int
 	Error                              string
 	HTTPStatus                         *int
-	Started                            time.Time
+	Started, Ended                     time.Time // Ended is zero while it goes on
+	EndSeq                             int64     // of a stored call that is over: see ends
 	DurationMs                         *int64
 	BytesIn, BytesOut, Rounds          int
 	Progress, ProgressTotal            *float64
@@ -1137,7 +1138,7 @@ func (c *call) end(state string) {
 	delete(r.open, c)
 	was := c.State
 	first := c.ended.IsZero()
-	c.State, c.ended = state, now
+	c.State, c.ended, c.Ended = state, now, now
 	if len(c.asked) > 0 { // the clock stood still
 		c.roundStart, c.asked = now, nil
 	}

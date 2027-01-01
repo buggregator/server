@@ -58,6 +58,7 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("POST /api/mcp/repeat", answer(m.stored(m.repeat)))
 	mux.Handle("POST /api/mcp/repeat/stop", answer(m.stored(m.stopCall)))
 	mux.Handle("POST /api/mcp/repeat/reply", answer(m.stored(m.replyTo)))
+	mux.Handle("GET /api/mcp/wait", protect(http.HandlerFunc(m.waitCall)))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
 }
 
@@ -203,16 +204,21 @@ func runJSON(r *runRow) map[string]any {
 
 const callSelect = `SELECT c.id, c.project, c.server_id, COALESCE(s.name, ''), COALESCE(s.transport, ''), c.run_id, c.service, c.source, c.method, c.name, c.state,
 	c.error_code, c.error, c.http_status, c.started_at, c.duration_ms, c.bytes_in, c.bytes_out, c.rounds, c.progress, c.progress_total, c.progress_text,
-	c.client, c.client_title, c.client_version, c.protocol, c.trace_id, c.span_id, c.trace_by, c.tool_use_id, c.args_hash, c.content, c.args_start, c.answer_start
+	c.client, c.client_title, c.client_version, c.protocol, c.trace_id, c.span_id, c.trace_by, c.tool_use_id, c.args_hash, c.content, c.args_start, c.answer_start, c.ended_us, c.end_seq
 	FROM mcp_calls c LEFT JOIN mcp_servers s ON s.id = c.server_id`
 
 func scanCall(row interface{ Scan(...any) error }) (*callRow, error) {
 	c := &callRow{}
 	var started int64
+	var ended, seq sql.NullInt64
 	err := row.Scan(&c.ID, &c.Project, &c.ServerID, &c.ServerName, &c.Transport, &c.RunID, &c.Service, &c.Source, &c.Method, &c.Name, &c.State,
 		&c.ErrorCode, &c.Error, &c.HTTPStatus, &started, &c.DurationMs, &c.BytesIn, &c.BytesOut, &c.Rounds, &c.Progress, &c.ProgressTotal, &c.ProgressText,
-		&c.Client, &c.ClientTitle, &c.ClientVersion, &c.Protocol, &c.TraceID, &c.SpanID, &c.TraceBy, &c.ToolUseID, &c.ArgsHash, &c.Content, &c.ArgsStart, &c.AnswerStart)
+		&c.Client, &c.ClientTitle, &c.ClientVersion, &c.Protocol, &c.TraceID, &c.SpanID, &c.TraceBy, &c.ToolUseID, &c.ArgsHash, &c.Content, &c.ArgsStart, &c.AnswerStart, &ended, &seq)
 	c.Started = time.UnixMilli(started)
+	if ended.Valid {
+		c.Ended = time.UnixMicro(ended.Int64)
+	}
+	c.EndSeq = seq.Int64
 	return c, err
 }
 

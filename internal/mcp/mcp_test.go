@@ -371,8 +371,8 @@ func TestInstructions(t *testing.T) {
 	if got == "" || len(got) > 1000 {
 		t.Fatalf("%d bytes of instructions, want some and at most 1000", len(got))
 	}
-	if strings.Contains(strings.ToLower(got), "mqtt") {
-		t.Error("MQTT is named with its module off")
+	if strings.Contains(strings.ToLower(got), "mqtt") || strings.Contains(got, "MCP") {
+		t.Error("MQTT or MCP is named with its module off")
 	}
 	for _, tool := range []string{"events_list", "event_get", "logs_list", "traces_list"} {
 		if !strings.Contains(got, tool) || !slices.Contains(mcpserver.ReadTools, tool) {
