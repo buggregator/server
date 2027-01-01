@@ -21,14 +21,14 @@ import (
 )
 
 const (
-	agentWhole    = 30_000 // bytes of the arguments, and of the answer, of one call
-	agentStderr   = 3000   // the end of it
-	agentStarts   = 3      // of a program asked for by its name
-	agentInside   = 50     // things inside a call
-	agentLog      = 20     // the last lines
-	agentLine     = 500    // bytes of one
-	agentFailures = 1000   // the newest, that are put into groups
-	agentOpen     = 20     // calls that go on
+	agentWhole  = 30_000 // bytes of the arguments, and of the answer, of one call
+	agentStderr = 3000   // the end of it
+	agentStarts = 3      // of a program asked for by its name
+	agentInside = 50     // things inside a call
+	agentLog    = 20     // the last lines
+	agentLine   = 500    // bytes of one
+	agentProof  = 5      // calls of one problem
+	agentOpen   = 20     // calls that go on
 )
 
 type problemsInput struct {
@@ -81,9 +81,11 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "mcp_problems",
 		Description: "What went wrong between agents and the other MCP servers that are connected through Buggregator. Start here when an MCP tool failed or is missing. " +
-			"servers: those that did not start (with the exit code and the end of stderr), broke down, cannot be reached or want a key. " +
+			"servers: those that did not start (with the exit code and the end of stderr), broke down, write to stdout what is no message, cannot be reached or want a key. " +
 			"failures: failed calls, equal ones counted together, each with its error, the id of the last one for mcp_call, and worked: the next call of that tool that went well, with its arguments. " +
 			"open: calls that still have no answer. slow: tools with slow answers. " +
+			"others: answers too big for an agent or sent twice, calls the agent cancelled. guesses: what may be wrong, each with the calls it is drawn from: check them before you act. " +
+			"muted: the person has hidden this on the page, it is still there. " +
 			"Empty: nothing failed in what Buggregator saw. A server that an agent reaches directly is not seen.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in problemsInput) (*sdkmcp.CallToolResult, any, error) {
 		return forAgent(m.agentProblems(ctx, in))
@@ -177,154 +179,151 @@ func (m *Module) agentProblems(ctx context.Context, in problemsInput) (map[strin
 	if _, err := m.known(ctx, in.Server, in.Project); err != nil {
 		return nil, err
 	}
-	servers, never, count, err := m.badServers(ctx, in)
+	where := about{server: in.Server, project: in.Project}
+	if in.Since != "" {
+		at, err := sinceOf(in.Since)
+		if err != nil {
+			return nil, err
+		}
+		where.from = at / 1000
+	}
+	found, err := m.problems(ctx, where)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"servers": servers}
-	if count == 0 {
+	limit := mcptool.Limit(in.Limit, 20, 100)
+	out := map[string]any{"servers": badServers(found)}
+	if len(found.servers) == 0 {
 		out["hint"] = noServers
+	}
+	never := []any{}
+	for _, s := range found.servers {
+		if s.State == serverNeverCalled && s.Transport != "stdio" {
+			never = append(never, map[string]any{"name": s.Name, "project": s.Project})
+		}
 	}
 	if len(never) > 0 {
 		out["never_called"] = never
 	}
-	f := &conditions{}
-	f.add(`c.state IN ` + failedStates)
-	// A new agent tries server/discover on an old server, and asks for lists a
-	// server does not have: no failure.
-	f.add(`(c.service = 0 OR c.method != 'server/discover' AND COALESCE(c.error_code, 0) != -32601)`)
-	f.whose(in.Server, "", in.Project)
-	if err := f.began(in.Since); err != nil {
+	if found.more {
+		out["more_calls"] = fmt.Sprintf("slow, others and guesses are about the newest %d calls only", found.calls)
+	}
+
+	var failures, slow []*problem
+	for _, p := range found.list { // the last seen first
+		if p.ofFailure() {
+			failures = append(failures, p)
+		}
+	}
+	found.order()
+	others, guesses := []any{}, []any{}
+	for _, p := range found.list {
+		switch {
+		case p.ofFailure():
+		case p.Kind == slowTool:
+			slow = append(slow, p)
+		case p.ofServer():
+		case p.Sure && len(others) < limit:
+			others = append(others, problemForAgent(p))
+		case !p.Sure && len(guesses) < limit:
+			guesses = append(guesses, problemForAgent(p))
+		}
+	}
+	out["others"], out["guesses"] = others, guesses
+	if found.failed {
+		out["more_failures"] = fmt.Sprintf("only the newest %d failed calls are looked at", lookedFailures)
+	} else if len(failures) > limit {
+		out["more_failures"] = fmt.Sprintf("%d kinds of failures are left out, raise limit", len(failures)-limit)
+	}
+	if out["failures"], err = m.failuresForAgent(ctx, failures[:min(len(failures), limit)]); err != nil {
 		return nil, err
 	}
-	list, err := m.calls(ctx, callSelect+` WHERE `+f.and()+` ORDER BY c.started_at DESC, c.id DESC LIMIT ?`, append(f.args, agentFailures)...)
-	if err != nil {
-		return nil, err
+	slowest := func(p *problem) int64 { return p.Facts["slowest_ms"].(int64) }
+	slices.SortStableFunc(slow, func(a, b *problem) int { return cmp.Compare(slowest(b), slowest(a)) })
+	tools := []any{}
+	for _, p := range slow[:min(len(slow), 10)] {
+		tools = append(tools, withMute(p, map[string]any{"server": p.Server.Name, "project": p.Server.Project, "name": p.Tool, "count": p.Count,
+			"slowest_ms": slowest(p), "slowest_call_id": p.Facts["slowest_call_id"]}))
 	}
-	if out["failures"], err = m.groups(ctx, list, mcptool.Limit(in.Limit, 20, 100), out); err != nil {
-		return nil, err
-	}
-	if out["open"], err = m.openCalls(ctx, in.Server, "", in.Project); err != nil {
-		return nil, err
-	}
-	if out["slow"], err = m.slowTools(ctx, in); err != nil {
-		return nil, err
-	}
-	return out, nil
+	out["slow"] = tools
+	out["open"], err = m.openCalls(ctx, in.Server, "", in.Project)
+	return out, err
 }
 
-// groups puts equal failures together, the last seen first.
-func (m *Module) groups(ctx context.Context, list []*callRow, limit int, out map[string]any) ([]any, error) {
-	type key struct {
-		server, method, name, state, source, text string
-		code                                      int
+// withMute says that the person has hidden the problem: it is there all the same.
+func withMute(p *problem, v map[string]any) map[string]any {
+	if p.Muted {
+		v["muted"] = true
 	}
-	type group struct {
-		last  *callRow
-		first time.Time
-		count int
-	}
-	found, order := map[key]*group{}, []*group{}
-	for _, c := range list {
-		k := key{server: c.ServerID, method: c.Method, name: c.Name, state: c.State, source: c.Source, text: c.Error}
-		if c.ErrorCode != nil {
-			k.code = *c.ErrorCode
-		}
-		g := found[k]
-		if g == nil {
-			g = &group{last: c}
-			found[k], order = g, append(order, g)
-		}
-		g.first, g.count = c.Started, g.count+1
-	}
-	if len(list) == agentFailures {
-		out["more_failures"] = fmt.Sprintf("only the newest %d failed calls are looked at", agentFailures)
-	} else if len(order) > limit {
-		out["more_failures"] = fmt.Sprintf("%d kinds of failures are left out, raise limit", len(order)-limit)
-	}
-	groups := []any{}
-	for _, g := range order[:min(len(order), limit)] {
-		v := agentCallJSON(g.last)
-		for _, k := range []string{"started_at", "run_id", "rounds", "answer_start", "bytes_in", "bytes_out"} {
+	return v
+}
+
+func problemForAgent(p *problem) map[string]any {
+	return withMute(p, map[string]any{"kind": p.Kind, "server": p.Server.Name, "project": p.Server.Project, "name": p.Tool, "count": p.Count,
+		"last_at": stamp(p.Last), "call_ids": p.Calls[:min(len(p.Calls), agentProof)], "facts": p.Facts})
+}
+
+// failuresForAgent are equal failures, each with the call that went well after it.
+func (m *Module) failuresForAgent(ctx context.Context, list []*problem) ([]any, error) {
+	out := []any{}
+	for _, p := range list {
+		v := agentCallJSON(p.call)
+		for _, k := range []string{"id", "started_at", "run_id", "rounds", "answer_start", "bytes_in", "bytes_out"} {
 			delete(v, k)
 		}
-		v["last_call_id"], v["count"], v["last_at"] = g.last.ID, g.count, stamp(g.last.Started)
-		delete(v, "id")
-		if g.count > 1 {
-			v["first_at"] = stamp(g.first)
+		v["last_call_id"], v["count"], v["last_at"] = p.call.ID, p.Count, stamp(p.call.Started)
+		if p.Count > 1 {
+			v["first_at"] = stamp(p.First)
 		}
-		if g.last.State == stateProtocol && g.last.ErrorCode != nil {
-			v["explain"] = explainKey(g.last)
-		}
-		worked, err := m.nextOK(ctx, g.last)
+		v["explain"] = p.Facts["explain"]
+		worked, err := m.nextOK(ctx, p.call)
 		if err != nil {
 			return nil, err
 		}
 		v["worked"] = bounded(worked)
-		groups = append(groups, v)
+		out = append(out, withMute(p, v))
 	}
-	return groups, nil
+	return out, nil
 }
 
-// badServers are those an agent cannot use as it is now, and those
-// nobody has called.
-func (m *Module) badServers(ctx context.Context, in problemsInput) (bad []any, never []any, count int, err error) {
-	rows, err := m.serverRows(ctx, `? IN ('', id, name) AND ? IN ('', project)`, in.Server, in.Project)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	bad = []any{}
-	for _, s := range rows {
+// badServers are those an agent cannot use as it is now, each with all that is
+// wrong with it.
+func badServers(found *findings) []any {
+	bad := []any{}
+	for i := range found.servers {
+		s := &found.servers[i]
 		v := map[string]any{"name": s.Name, "project": s.Project, "transport": s.Transport, "target": s.Target, "state": s.State}
+		var kinds, muted []string
+		for _, p := range found.list {
+			if p.Server != s || !p.ofServer() {
+				continue
+			}
+			kinds = append(kinds, p.Kind)
+			if p.Muted {
+				muted = append(muted, p.Kind)
+			}
+			if p.Start != nil {
+				v["last_start"] = startForAgent(p.Start)
+			}
+			if p.call != nil {
+				v["error"], v["http_status"], v["last_call_id"] = p.call.Error, p.call.HTTPStatus, p.call.ID
+			}
+			if p.Facts["end_seen"] == false {
+				v["end_not_seen"] = true
+			}
+		}
+		if len(kinds) == 0 {
+			continue
+		}
+		if v["kinds"] = kinds; len(muted) > 0 {
+			v["muted_kinds"] = muted
+		}
 		if !s.Seen.IsZero() {
 			v["last_seen"] = stamp(s.Seen)
 		}
-		if s.Transport == "stdio" {
-			starts, err := m.agentStarts(ctx, s.ID, 1)
-			if err != nil {
-				return nil, nil, 0, err
-			}
-			if len(starts) == 0 || !brokenStart(starts[0]) {
-				continue
-			}
-			v["last_start"] = startForAgent(starts[0])
-			bad = append(bad, v)
-			continue
-		}
-		switch s.State {
-		case serverNeverCalled:
-			never = append(never, map[string]any{"name": s.Name, "project": s.Project})
-			continue
-		case serverUnreachable, serverNeedsKey:
-		default:
-			continue
-		}
-		// What it failed with, a message around a call included.
-		list, err := m.calls(ctx, callSelect+` WHERE c.server_id = ? AND c.state IN `+failedStates+` ORDER BY c.started_at DESC, c.id DESC LIMIT 1`, s.ID)
-		if err != nil {
-			return nil, nil, 0, err
-		}
-		if len(list) > 0 {
-			v["error"], v["http_status"], v["last_call_id"] = list[0].Error, list[0].HTTPStatus, list[0].ID
-		}
 		bad = append(bad, v)
 	}
-	return bad, never, len(rows), nil
-}
-
-// brokenStart: the program did not come up, broke down, has said nothing yet or
-// writes to stdout what is no message. An agent that is done stops it with a
-// signal: that is no failure.
-func brokenStart(s *startRow) bool {
-	switch {
-	case s.Error != "" || s.StrayCount > 0 || s.state() == startDidNotStart:
-		return true
-	case s.state() == startRunning:
-		return time.Since(s.Started) > 5*time.Second
-	case s.Signal != "":
-		return !slices.Contains([]string{"SIGTERM", "SIGINT", "SIGHUP", "SIGKILL"}, s.Signal)
-	}
-	return s.ExitCode != nil && !slices.Contains([]int{0, 128 + 2, 128 + 15}, *s.ExitCode)
+	return bad
 }
 
 func (m *Module) agentStarts(ctx context.Context, serverID string, limit int) ([]*startRow, error) {
@@ -386,31 +385,6 @@ func (m *Module) openCalls(ctx context.Context, server, tool, project string) ([
 		out = append(out, v)
 	}
 	return out, nil
-}
-
-func (m *Module) slowTools(ctx context.Context, in problemsInput) ([]any, error) {
-	f := &conditions{}
-	f.add(`c.service = 0 AND c.duration_ms >= ?`, m.cfg.SlowMs)
-	f.whose(in.Server, "", in.Project)
-	if err := f.began(in.Since); err != nil {
-		return nil, err
-	}
-	rows, err := m.db.QueryContext(ctx, `SELECT COALESCE(s.name, ''), c.project, c.name, COUNT(*), MAX(c.duration_ms), c.id FROM mcp_calls c LEFT JOIN mcp_servers s ON s.id = c.server_id
-		WHERE `+f.and()+` GROUP BY c.server_id, c.name ORDER BY 5 DESC LIMIT 10`, f.args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []any{}
-	for rows.Next() {
-		var server, project, name, id string
-		var count, most int64
-		if err := rows.Scan(&server, &project, &name, &count, &most, &id); err != nil {
-			return nil, err
-		}
-		out = append(out, map[string]any{"server": server, "project": project, "name": name, "count": count, "slowest_ms": most, "slowest_call_id": id})
-	}
-	return out, rows.Err()
 }
 
 // agentCallJSON is a call as the API has it, without what says nothing.

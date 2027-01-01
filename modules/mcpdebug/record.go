@@ -134,6 +134,8 @@ type callRow struct {
 	ToolUseID, ArgsHash                string
 	Content                            bool
 	ArgsStart, AnswerStart             string
+	AnswerChars                        *int  // what a model reads of it, nil: not known
+	AnswerTwice                        *bool // see twice
 }
 
 // write is one step for the writer: rows as they are now, and new parts.
@@ -1039,12 +1041,20 @@ func (l *link) answer(c *call, m *message) {
 		}
 	}
 
+	var chars *int
+	var doubled *bool
+	if c.Method == "tools/call" && !l.stripped && (state == stateOK || state == stateTool) {
+		n, both := res.chars(), twice(&res)
+		chars, doubled = &n, &both
+	}
+
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c.done() && c.State != stateLost || c.srv.gone {
 		return // cancelled or deleted meanwhile
 	}
+	c.AnswerChars, c.AnswerTwice = chars, doubled
 	c.BytesOut += m.size
 	if m.Error != nil {
 		code := int(m.Error.Code)
@@ -1324,14 +1334,14 @@ func (l *link) end(by ending, why string) {
 		switch {
 		case c.State == stateListening && l.status < 400 && by != byStop:
 			state = stateOK
-		case by == byAgent && c.Protocol >= modern:
-			state = stateCancelled
-		case by == byServer && l.status >= 400:
+		case l.status >= 400: // refused, also when the agent did not read why
 			state = stateProtocol
 			if c.Content && why != "" {
 				parts = []part{c.round("answer", len(why), nil)}
 				parts[0].body = why
 			}
+		case by == byAgent && c.Protocol >= modern:
+			state = stateCancelled
 		}
 		c.end(state)
 		if c.Content && isFailed(state) {
