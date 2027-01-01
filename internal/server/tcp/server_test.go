@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/metrics"
+	"github.com/buggregator/server/v2/internal/testport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -28,17 +29,6 @@ type fakeStarter struct {
 
 func (s *fakeStarter) Start(context.Context) error { s.started = true; return s.err }
 func (s *fakeStarter) Stop() error                 { s.stopped = true; return nil }
-
-// freeAddr returns a local address nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -67,7 +57,7 @@ func TestManager_ServesCountsAndStops(t *testing.T) {
 	defer cancel()
 	// Not NewCollector: it registers globally, so only once per process.
 	c := &metrics.Collector{TCPConnectionsActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "active"}, []string{"module"})}
-	addr := freeAddr(t)
+	addr := testport.Hold(t)
 	m := NewManager([]ServerConfig{{Name: "echo", Address: addr, Handler: echoHandler{}}}, c)
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)

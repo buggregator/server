@@ -3,12 +3,13 @@ package httpdumps
 import (
 	"bufio"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // A specific rule answers; the catch-all forwards the rest to the API, with
@@ -90,9 +91,7 @@ func TestMockProxy_ForwardsUnmatched(t *testing.T) {
 }
 
 func TestMockProxy_Failures(t *testing.T) {
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	closed := "http://" + ln.Addr().String()
-	ln.Close()
+	const closed = "http://" + testport.Nobody
 
 	for _, tc := range []struct {
 		name, mode, proxyTo string

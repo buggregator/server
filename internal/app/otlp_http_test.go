@@ -6,22 +6,24 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // The OTLP/HTTP port serves the three standard paths only, never the UI or
 // the API behind the same handler; a taken port gives nil, not an exit.
 func TestServeOTLPHTTP(t *testing.T) {
-	free, err := net.Listen("tcp", "127.0.0.1:0")
+	addr := testport.Hold(t)
+	busy, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := free.Addr().String()
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "next") })
 
 	if srv := serveOTLPHTTP(addr, next); srv != nil {
 		t.Fatal("a taken port must give nil")
 	}
-	free.Close()
+	busy.Close()
 
 	srv := serveOTLPHTTP(addr, next)
 	if srv == nil {

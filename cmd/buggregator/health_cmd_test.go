@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 func TestHealthCommand(t *testing.T) {
@@ -19,20 +21,19 @@ func TestHealthCommand(t *testing.T) {
 		_, _ = w.Write([]byte("answer"))
 	}))
 	defer srv.Close()
-	run := func() (int, string) {
+	run := func(url string) (int, string) {
 		var out, errOut bytes.Buffer
-		code := healthCommand([]string{"--url", srv.URL + "/"}, &out, &errOut)
+		code := healthCommand([]string{"--url", url + "/"}, &out, &errOut)
 		return code, out.String() + errOut.String()
 	}
-	if code, out := run(); code != 0 || !strings.Contains(out, "answer") {
+	if code, out := run(srv.URL); code != 0 || !strings.Contains(out, "answer") {
 		t.Errorf("healthy: exit %d, %s", code, out)
 	}
 	status = http.StatusServiceUnavailable
-	if code, out := run(); code != 1 || !strings.Contains(out, "answer") {
+	if code, out := run(srv.URL); code != 1 || !strings.Contains(out, "answer") {
 		t.Errorf("unhealthy: exit %d, %s", code, out)
 	}
-	srv.Close()
-	if code, _ := run(); code != 1 {
+	if code, _ := run("http://" + testport.Nobody); code != 1 {
 		t.Errorf("no server: exit %d", code)
 	}
 }

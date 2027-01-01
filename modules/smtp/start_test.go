@@ -8,6 +8,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/server/tcp"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 type nopStorer struct{}
@@ -40,12 +41,7 @@ func TestSMTPStart_BusyPortFailsStartup(t *testing.T) {
 
 // A free port is bound when Start returns: a client connects at once.
 func TestSMTPStart_BindsBeforeReturn(t *testing.T) {
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := free.Addr().String()
-	free.Close()
+	addr := testport.Hold(t)
 
 	srv := newSMTPServer(addr, nil, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())

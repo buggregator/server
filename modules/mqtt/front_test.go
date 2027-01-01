@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/mqttwire"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 const talk = `SELECT c.name, p.dir, p.type, COALESCE(t.name, '-'), COALESCE(p.code, '-'), p.ack_us IS NOT NULL, p.bad
@@ -141,11 +142,8 @@ func TestRecordFails(t *testing.T) {
 }
 
 func TestBrokerNotReached(t *testing.T) {
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	addr := ln.Addr().String()
-	ln.Close()
 	for v, code := range map[int]byte{4: 3, 5: 0x88} {
-		s := startStand(t, openDB(t), nil, addr)
+		s := startStand(t, openDB(t), nil, testport.Nobody)
 		c, err := net.Dial("tcp", s.addr)
 		if err != nil {
 			t.Fatal(err)

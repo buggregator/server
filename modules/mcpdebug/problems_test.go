@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // problems are those of the API, by server and tool.
@@ -106,10 +108,17 @@ func TestProblems_Servers(t *testing.T) {
 // What shows that a server is not reached is the call that met it, not one the
 // agent left before. A notification leaves none.
 func TestProblems_UnreachableProof(t *testing.T) {
-	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	ln, err := net.Listen("tcp", testport.Hold(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
 	}))
+	up.Listener.Close()
+	up.Listener = ln
+	up.Start()
 	defer up.Close()
 	s := newStand(t, Config{Servers: []ServerConfig{{Name: "shop", URL: up.URL + "/mcp"}}})
 	old := []string{"Mcp-Protocol-Version", "2025-06-18"}

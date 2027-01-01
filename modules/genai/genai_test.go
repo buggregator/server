@@ -23,6 +23,7 @@ import (
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
+	"github.com/buggregator/server/v2/internal/testport"
 	"github.com/buggregator/server/v2/modules/proxy"
 )
 
@@ -72,12 +73,7 @@ func (d *dumps) next(t *testing.T) *event.Incoming {
 // startProxy runs the real proxy with m watching; the client goes through it.
 func startProxy(t *testing.T, m *Module, setup ...func(*proxy.Module)) (*http.Client, *dumps) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
+	addr := testport.Hold(t)
 	d := &dumps{got: make(chan struct{}, 100)}
 	p := proxy.New(addr)
 	m.WatchProxy(p)
