@@ -24,11 +24,23 @@ type message struct {
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
-		Code    int             `json:"code"`
+		Code    errorCode       `json:"code"`
 		Message string          `json:"message"`
 		Data    json.RawMessage `json:"data"`
 	} `json:"error"`
 	size int
+}
+
+// errorCode is 0 when the server gives something else than a whole number: its
+// answer ends the call all the same.
+type errorCode int
+
+func (c *errorCode) UnmarshalJSON(raw []byte) error {
+	var n int
+	if json.Unmarshal(raw, &n) == nil {
+		*c = errorCode(n)
+	}
+	return nil
 }
 
 func (m *message) hasID() bool     { return len(m.ID) > 0 && string(m.ID) != "null" }

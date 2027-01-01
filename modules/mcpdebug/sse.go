@@ -8,8 +8,9 @@ const maxKept = 32 << 20
 
 // kept is a message on its way: its beginning and its true size.
 type kept struct {
-	body []byte
-	size int
+	body  []byte
+	size  int
+	whole bool // shorter only because its secrets are hidden already
 }
 
 func (k *kept) add(b []byte) {
@@ -19,7 +20,7 @@ func (k *kept) add(b []byte) {
 	}
 }
 
-func (k *kept) cut() bool { return k.size > len(k.body) }
+func (k *kept) cut() bool { return !k.whole && k.size > len(k.body) }
 
 // sseReader reads the data of server-sent events from the chunks of a stream.
 type sseReader struct {

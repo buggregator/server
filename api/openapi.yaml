@@ -63,7 +63,7 @@ tags:
 - name: Traces
   description: Traces from Sentry and OpenTelemetry under a neutral address
 - name: MCP debugger
-  description: Calls of agents to MCP servers behind `/mcp/{name}` (module mcp-debug)
+  description: Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug)
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs
@@ -2088,7 +2088,7 @@ paths:
       operationId: listMCPCalls
       summary: List the calls of MCP servers, the newest first.
       description: >-
-        A call is one `tools/call`, `resources/read` or `prompts/get` that went through `/mcp/{name}`, with its end. When the server
+        A call is one `tools/call`, `resources/read` or `prompts/get` that went through `/mcp/{name}` or `mcp-tap`, with its end. When the server
         asks a person first, the question and the retry with the answer are one call.
       security:
       - authToken: []
@@ -2458,6 +2458,48 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/starts:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPStarts
+      summary: List the last 20 runs of an MCP server that is a program, the newest first.
+      description: >-
+        Runs seen by `buggregator mcp-tap`: how the program ended, its stderr, and why it did not start. Empty for an HTTP server.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Id or name of the server.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key, when servers of several projects have that name.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPStart'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -10116,7 +10158,7 @@ components:
           - config
           - api
           - tap
-          description: "`config`: the configuration file. `api`: added over the API."
+          description: "`config`: the configuration file. `api`: added over the API. `tap`: a program behind `buggregator mcp-tap`."
         target:
           type: string
           description: Its address or command, secrets hidden.
@@ -10130,7 +10172,7 @@ components:
           - running
           - did_not_start
           - ended
-          description: "What was last seen of it, not a check. `unreachable`: the last request got no answer. `needs_key`: it answered 401."
+          description: "What was last seen of it, not a check. `unreachable`: the last request got no answer. `needs_key`: it answered 401. A program has the state of its newest run: `running` before its first answer, `answers`, `did_not_start`, `ended`."
         last_seen:
           type:
           - string
@@ -10198,9 +10240,9 @@ components:
                 - 'null'
           starts:
             type: array
-            description: The last runs of a server that is a program. Not yet.
+            description: The last 20 runs of a server that is a program, the newest first. Empty for an HTTP server.
             items:
-              type: object
+              $ref: '#/components/schemas/MCPStart'
     MCPCallList:
       type: object
       required:
@@ -10406,6 +10448,88 @@ components:
         content:
           type: boolean
           description: "`false`: only names, sizes and times were kept."
+    MCPStart:
+      type: object
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum:
+          - running
+          - answers
+          - did_not_start
+          - ended
+          description: "`running`: it has not answered yet. `did_not_start`: it ended before its first answer."
+        client:
+          type:
+          - string
+          - 'null'
+          description: The agent, as it names itself (`claude-code`).
+        command:
+          type: string
+          description: Without secrets; the program alone when `content` is `false`.
+        content:
+          type: boolean
+          description: "`false`: only names, sizes and times were kept; `stderr` and `stray` are null."
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        lived_ms:
+          type:
+          - integer
+          - 'null'
+        first_answer_ms:
+          type:
+          - integer
+          - 'null'
+          description: From the start to the first answer, null when none came.
+        last_method:
+          type:
+          - string
+          - 'null'
+          description: What the agent sent last (`initialize`).
+        exit_code:
+          type:
+          - integer
+          - 'null'
+          description: >-
+            127 when the program could not be started, see `error`. Null while it runs, after a signal, and when nobody saw the end.
+        signal:
+          type:
+          - string
+          - 'null'
+          description: The signal that ended it (`SIGKILL`).
+        error:
+          type:
+          - string
+          - 'null'
+          description: Why the program could not be started.
+        dropped:
+          type: integer
+          description: Messages that could not be sent to Buggregator.
+        stderr:
+          type:
+          - string
+          - 'null'
+          description: The last 64 KB of it.
+        stderr_size:
+          type: integer
+          description: All of it, in bytes.
+        stray:
+          type:
+          - array
+          - 'null'
+          description: The first 20 lines on stdout that are no messages of the protocol. They break many agents.
+          items:
+            type: string
+        stray_count:
+          type: integer
     MCPCallDetail:
       type: object
       properties:
