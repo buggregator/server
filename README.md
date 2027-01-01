@@ -1,4 +1,4 @@
-# Buggregator — one local server for everything your app sends while you develop
+# Buggregator
 
 [![Release](https://img.shields.io/github/v/release/buggregator/server)](https://github.com/buggregator/server/releases/latest)
 [![CI](https://github.com/buggregator/server/actions/workflows/ci.yml/badge.svg)](https://github.com/buggregator/server/actions/workflows/ci.yml)
@@ -6,7 +6,31 @@
 <a href="https://discord.gg/vDsCD3EKUB"><img src="https://img.shields.io/badge/discord-chat-magenta.svg" alt="Discord"></a>
 [![Follow on X](https://img.shields.io/badge/follow-%40buggregator-black?logo=x)](https://x.com/buggregator)
 
-**One ~40 MB binary catches the errors, dumps, emails, logs, profiles and HTTP requests your app sends in development — through the SDKs and protocols you already use. No account, no cloud, no Buggregator package in your app.**
+**One binary. One command. Start debugging.**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/buggregator/server/master/scripts/install.sh | sh
+```
+
+Run `buggregator`, open http://127.0.0.1:8000, and see the errors, mail, HTTP calls, logs, dumps and LLM calls your app sends. No npm, no Node.js, no Docker, no account, nothing to configure. [Windows and Docker](#run-it-in-30-seconds)
+
+**Your AI agent can install it.** Paste this to Claude Code, Cursor or Codex:
+
+```
+Use Buggregator to debug this: https://docs.buggregator.dev/agent-setup.md
+```
+
+It installs the binary, without `sudo`, and reads your app's mail or request in about a minute. No Docker, no PHP, no Node.js needed.
+
+| | Buggregator | MCP Inspector with the Node.js it needs |
+|---|---:|---:|
+| What you install | one file | nvm, Node.js with npm, 121 npm packages |
+| On disk | 60 MB | 563 MB |
+| Memory at rest | 96 MB | 186 MB |
+
+<sub>Buggregator 2.24.0, MCP Inspector 2.21.0, Node.js 26.15.1, Debian 13, x86-64, median of five runs, 1 January 2027. [How we measured](bench/npx/README.md)</sub>
+
+## What you see
 
 - **Errors and traces** from your Sentry SDK — exceptions, transactions, logs, metrics
 - **Dumps** from Symfony VarDumper and Spatie Ray
@@ -129,7 +153,7 @@ More setups (Spiral, WordPress, Magento, Docker Compose, Kubernetes): [Getting s
 | `9912` | VarDumper (not on Windows) |
 | `9913` | Monolog |
 | `8080` | HTTP proxy |
-| `1883` | MQTT, with `MQTT_UPSTREAM` set to your broker |
+| `1883` | MQTT, with `MQTT_UPSTREAM` set to your broker (from the next release, not in 2.24.0) |
 | `4317` | OpenTelemetry (OTLP/gRPC) |
 | `4318` | OpenTelemetry (OTLP/HTTP; port `8000` takes it too) |
 
@@ -153,7 +177,7 @@ And around it:
 
 - **Mock server.** Requests to `/mock/...` get the response of the first matching rule: method + path → status, headers, body, delay. Rules from the UI, the API, `buggregator.yaml`, Go templates for dynamic bodies, or one rule per operation from an OpenAPI 3.x spec: the whole of it or the operations you pick. Stripe, OpenAI, PayPal, Twilio and other popular APIs are imported by name, from the spec the service publishes. [Docs](https://docs.buggregator.dev/config/mock-server.html)
 - **LLM inspector.** Point your app at the HTTP proxy, or send `gen_ai` spans from a Sentry or OpenTelemetry SDK. Calls that continue each other are one chat: read the whole conversation once, with every call in its place. Each model call is kept with its messages, tool calls, tokens, time to first token and an estimated price. Nothing leaves your machine, and the API keys are masked in the stored requests of these calls.
-- **MCP debugger.** Add your MCP server with `PUT /api/mcp/servers/<name>` `{"url": "…"}` or under `mcp_debug.servers` in `buggregator.yaml`, and give the agent `http://127.0.0.1:8000/mcp/<name>` instead of its address. Every call is kept with its arguments, answer, time, progress and error, and the talk itself is passed on byte for byte. A server of the old transport HTTP+SSE works the same: give its `/sse` address; only the address for messages it names is changed, so that they come through Buggregator too, and one at another origin is refused. For a server that is a program, put `buggregator mcp-tap --` before its command in the agent's settings, on the agent's machine: the talk goes on unchanged even with Buggregator off, and a program that did not start is shown with its stderr (`/api/mcp/servers/<name>/starts`). Read the calls over `/api/mcp/calls`. What the server sent to Buggregator during a call (errors, requests, logs) is at `/api/mcp/calls/{id}/inside`: over HTTP each call carries a trace id for that in the headers `traceparent` and `sentry-trace` (`mcp_debug.trace: false` switches ours off). The newest 20,000 calls are kept, up to 256 MB (`max_calls`, `max_size_mb`). An MCP server without a key of its own can be reached by whoever reaches Buggregator.
+- **MCP debugger (from the next release, not in 2.24.0).** Add your MCP server with `PUT /api/mcp/servers/<name>` `{"url": "…"}` or under `mcp_debug.servers` in `buggregator.yaml`, and give the agent `http://127.0.0.1:8000/mcp/<name>` instead of its address. Every call is kept with its arguments, answer, time, progress and error, and the talk itself is passed on byte for byte. A server of the old transport HTTP+SSE works the same: give its `/sse` address; only the address for messages it names is changed, so that they come through Buggregator too, and one at another origin is refused. For a server that is a program, put `buggregator mcp-tap --` before its command in the agent's settings, on the agent's machine: the talk goes on unchanged even with Buggregator off, and a program that did not start is shown with its stderr (`/api/mcp/servers/<name>/starts`). Read the calls over `/api/mcp/calls`. What the server sent to Buggregator during a call (errors, requests, logs) is at `/api/mcp/calls/{id}/inside`: over HTTP each call carries a trace id for that in the headers `traceparent` and `sentry-trace` (`mcp_debug.trace: false` switches ours off). The newest 20,000 calls are kept, up to 256 MB (`max_calls`, `max_size_mb`). An MCP server without a key of its own can be reached by whoever reaches Buggregator.
 - **Email testing API.** `GET /api/smtp/messages/wait` holds the request until the email your test expects arrives; `/links` and `/codes` pull the confirmation link or the one-time code out of it. [Docs](https://docs.buggregator.dev/config/smtp.html)
 - **Testing API for every event.** `GET /api/events/wait` holds the request until the SMS, webhook or log line your test expects arrives; `GET /api/assert/no-errors` tells whether the app reported errors meanwhile. Clients: [TypeScript](sdk/js) for Playwright (`npm i -D @buggregator/testing`), [PHP](sdk/php) for PHPUnit and Pest, [Go](testing/bgtest).
 - **Xdebug without an IDE (off by default).** Buggregator sits between Xdebug and your IDE. With no IDE attached, a script pauses at `xdebug_break()` or a saved breakpoint, and you continue or step from the browser. [Docs](https://docs.buggregator.dev/config/xdebug.html)
@@ -170,11 +194,13 @@ It is on from the start, at the address of the web UI:
 claude mcp add --transport http buggregator http://localhost:8000/mcp
 ```
 
-64 tools by default; 76 with the Xdebug proxy, 77 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). Want an agent to install and set it up for you? Give it [this page](https://docs.buggregator.dev/agent-setup.html).
+Claude Code loads the tools with its next session.
+
+64 tools by default; 76 with the Xdebug proxy, 77 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). To have an agent install it, paste: `Use Buggregator to debug this: https://docs.buggregator.dev/agent-setup.md`. No Docker, no PHP, no Node.js needed.
 
 ## Configuration
 
-Zero config to start. Every setting is a flag, an environment variable or a line in `buggregator.yaml` (flags win over variables, variables over the file). Annotated example: [`buggregator.yaml.example`](buggregator.yaml.example). All options: [Server configuration](https://docs.buggregator.dev/config/server.html).
+Nothing to configure to start. Every setting is a flag, an environment variable or a line in `buggregator.yaml` (flags win over variables, variables over the file). Annotated example: [`buggregator.yaml.example`](buggregator.yaml.example). All options: [Server configuration](https://docs.buggregator.dev/config/server.html).
 
 Configure the UI's Code editor and Custom file path mapping with:
 

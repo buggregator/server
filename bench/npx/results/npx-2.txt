@@ -1,0 +1,25 @@
+load=66.91 52.14 42.68
+at=14:00:42
+install_s=10.38
+install_rx=36183622
+version=v26.15.1 11.21.3 
+node_du=238176 227992675 4744
+npm_du=18576 12287153 1927
+nvm_total_du=272732 263281146 4763
+first_start_s=25.70
+first_start_rx=47090457
+npm_cache_du=153232 151690925 555
+npx_packages_du=123700 95640802 9365
+npm_dir_du=277064 247454161 9922
+inspector="version":"2.21.0"
+packages=121
+warm_start_s=1.94
+warm_rx=6012
+mem_rest=3|183576|239504|120696832|npm exec @modelcontextprotocol/inspector                                              =83827KB; sh -c 'inspector' =440KB; node /home/dev/.npm/_npx/5a9d879542beca3a/node_modules/.bin/inspector =99309KB; 
+mem_page=3|188446|244636|125628416|npm exec @modelcontextprotocol/inspector                                              =83717KB; sh -c 'inspector' =398KB; node /home/dev/.npm/_npx/5a9d879542beca3a/node_modules/.bin/inspector =104331KB; 
+browser=connected
+mem_work=3|204059|261192|139431936|npm exec @modelcontextprotocol/inspector                                              =83317KB; sh -c 'inspector' =374KB; node /home/dev/.npm/_npx/5a9d879542beca3a/node_modules/.bin/inspector =120368KB; 
+tmp_du=2624 1417696 536
+home_du=549840 510743534 14691
+container_written=566MB (virtual 673MB)
+load_end=52.40 50.43 42.70

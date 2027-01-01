@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Migration represents a single SQL migration file.
@@ -80,40 +82,78 @@ func (m *Migrator) Run() error {
 		return m.migrations[i].Name < m.migrations[j].Name
 	})
 
-	// Run each migration.
+	pending, isNew, err := m.pending()
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	slog.Info("preparing the database", "new", isNew, "migrations", len(pending))
+	start := time.Now()
+
+	// Every commit waits for the disk, which is nearly all the time a migration
+	// of an empty table takes. A new database gets them all in one
+	// transaction; one with data gets one for each, so those done stay done
+	// when a later one fails.
+	size := 1
+	if isNew {
+		size = len(pending)
+	}
+	for batch := range slices.Chunk(pending, size) {
+		if err := m.apply(batch); err != nil {
+			return err
+		}
+	}
+	slog.Info("the database is ready", "took", time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+// pending returns the migrations not applied yet, and whether none ever was.
+func (m *Migrator) pending() (pending []Migration, isNew bool, err error) {
+	rows, err := m.db.Query(`SELECT name FROM migrations`)
+	if err != nil {
+		return nil, false, fmt.Errorf("read applied migrations: %w", err)
+	}
+	names, err := scanStrings(rows)
+	if err != nil {
+		return nil, false, fmt.Errorf("read applied migrations: %w", err)
+	}
+	applied := make(map[string]bool, len(names))
+	for _, n := range names {
+		applied[n] = true
+	}
 	for _, mig := range m.migrations {
-		// Check if already applied.
-		var count int
-		if err := m.db.QueryRow(`SELECT COUNT(*) FROM migrations WHERE name = ?`, mig.Module+"/"+mig.Name).Scan(&count); err != nil {
-			return fmt.Errorf("check migration %s/%s: %w", mig.Module, mig.Name, err)
+		if name := mig.Module + "/" + mig.Name; !applied[name] {
+			applied[name] = true // registered twice, run once
+			pending = append(pending, mig)
 		}
-		if count > 0 {
-			continue
-		}
+	}
+	return pending, len(names) == 0, nil
+}
 
+// apply runs the migrations and marks them as applied in one transaction: when
+// a statement fails or the process dies, nothing of them stays.
+func (m *Migrator) apply(migrations []Migration) error {
+	tx, err := m.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin migration: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	for _, mig := range migrations {
 		slog.Info("running migration", "module", mig.Module, "name", mig.Name)
-
-		// Execute all statements in the migration file.
-		stmts := splitStatements(mig.Content)
-		for _, stmt := range stmts {
-			stmt = strings.TrimSpace(stmt)
-			if stmt == "" {
-				continue
-			}
-			if _, err := m.db.Exec(stmt); err != nil {
+		for _, stmt := range splitStatements(mig.Content) {
+			if _, err := tx.Exec(stmt); err != nil {
 				return fmt.Errorf("migration %s/%s failed: %w\nSQL: %s", mig.Module, mig.Name, err, stmt)
 			}
 		}
-
-		// Mark as applied.
-		if _, err := m.db.Exec(
+		if _, err := tx.Exec(
 			`INSERT INTO migrations (name, module) VALUES (?, ?)`,
 			mig.Module+"/"+mig.Name, mig.Module,
 		); err != nil {
 			return fmt.Errorf("record migration %s/%s: %w", mig.Module, mig.Name, err)
 		}
 	}
-
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migrations: %w", err)
+	}
 	return nil
 }
 

@@ -1,0 +1,19 @@
+load=51.90 45.78 39.76
+at=13:58:39
+install_s=13.86
+install_rx=48455278
+version=2.24.0
+binary_du=45608 46698658 1
+first_start_s=0.47
+first_start_rx=4597
+warm_start_s=0.26
+warm_rx=318
+mem_rest=2|93348|93360|50225152|/home/dev/.local/bin/buggregator =59780KB; /tmp/vardumper-parser-360484440 =33568KB; 
+mem_page=2|95432|95444|50270208|/home/dev/.local/bin/buggregator =61864KB; /tmp/vardumper-parser-360484440 =33568KB; 
+events=20 
+browser=ok
+mem_work=2|95684|95696|50343936|/home/dev/.local/bin/buggregator =62116KB; /tmp/vardumper-parser-360484440 =33568KB; 
+tmp_du=12608 12894254 3
+home_du=45664 46718917 7
+container_written=59.7MB (virtual 167MB)
+load_end=38.46 43.25 39.14

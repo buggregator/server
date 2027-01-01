@@ -1,0 +1,15 @@
+Downloading buggregator-linux-amd64 (latest)...
+Signature OK.
+Checksum OK.
+
+Installed /home/dev/.local/bin/buggregator
+Note: /home/dev/.local/bin is not in your PATH. Add it, or run /home/dev/.local/bin/buggregator.
+
+Start it (web UI at http://127.0.0.1:8000):
+  /home/dev/.local/bin/buggregator
+
+Only on this machine (no other hosts on the network):
+  HTTP_ADDR=127.0.0.1:8000 SMTP_ADDR=127.0.0.1:1025 MONOLOG_ADDR=127.0.0.1:9913 VAR_DUMPER_ADDR=127.0.0.1:9912 PROXY_ADDR=127.0.0.1:8080 OTLP_GRPC_ADDR=127.0.0.1:4317 OTLP_HTTP_ADDR=127.0.0.1:4318 /home/dev/.local/bin/buggregator
+
+Connect an AI agent (Claude Code) while it runs:
+  claude mcp add --transport http buggregator http://localhost:8000/mcp
