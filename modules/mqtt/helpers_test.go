@@ -82,6 +82,7 @@ type broker struct {
 	got      map[string]*bytes.Buffer // all bytes, by the name of the client
 	sent     map[string]*bytes.Buffer
 	refuse   byte // code for CONNACK
+	session  byte // 1: it goes on with that of before
 }
 
 func newBroker(t *testing.T) *broker {
@@ -146,7 +147,7 @@ func (b *broker) serve(c net.Conn) {
 			b.version[c], v5 = p.Connect.Version, p.Connect.Version == 5
 			b.got[name], b.sent[name] = &got, &bytes.Buffer{}
 			b.subs[c] = map[string]bool{}
-			answer := []byte{0, b.refuse}
+			answer := []byte{b.session, b.refuse}
 			if v5 && name == "" {
 				answer = slices.Concat(answer, []byte{byte(3 + len("given-7"))}, []byte{0x12}, str("given-7"))
 			} else if v5 {

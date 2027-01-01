@@ -129,6 +129,7 @@ type link struct {
 	willSent       time.Time
 
 	taken, goodbye bool
+	session        bool // the broker went on with that of the link before
 	willAnyway     bool // a goodbye that asks for the will
 	refusal        *uint8
 	reason         string // in the words of the broker
@@ -456,7 +457,7 @@ func (r *recorder) connack(l *link, f frame) {
 	if l.taken {
 		return
 	}
-	l.taken = true
+	l.taken, l.session = true, p.SessionPresent
 	l.client.live++
 	l.client.since = f.at
 }
