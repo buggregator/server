@@ -81,7 +81,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name: "mcp_problems",
 		Description: "What went wrong between agents and the other MCP servers that are connected through Buggregator. Start here when an MCP tool failed or is missing. " +
-			"servers: those that did not start (with the exit code and the end of stderr), ended, cannot be reached or want a key. " +
+			"servers: those that did not start (with the exit code and the end of stderr), broke down, cannot be reached or want a key. " +
 			"failures: failed calls, equal ones counted together, each with its error, the id of the last one for mcp_call, and worked: the next call of that tool that went well, with its arguments. " +
 			"open: calls that still have no answer. slow: tools with slow answers. " +
 			"Empty: nothing failed in what Buggregator saw. A server that an agent reaches directly is not seen.",
@@ -266,9 +266,9 @@ func (m *Module) groups(ctx context.Context, list []*callRow, limit int, out map
 	return groups, nil
 }
 
-// badServers are those an agent cannot use as it is now, and the names of those
+// badServers are those an agent cannot use as it is now, and those
 // nobody has called.
-func (m *Module) badServers(ctx context.Context, in problemsInput) (bad []any, never []string, count int, err error) {
+func (m *Module) badServers(ctx context.Context, in problemsInput) (bad []any, never []any, count int, err error) {
 	rows, err := m.serverRows(ctx, `? IN ('', id, name) AND ? IN ('', project)`, in.Server, in.Project)
 	if err != nil {
 		return nil, nil, 0, err
@@ -293,7 +293,7 @@ func (m *Module) badServers(ctx context.Context, in problemsInput) (bad []any, n
 		}
 		switch s.State {
 		case serverNeverCalled:
-			never = append(never, s.Name)
+			never = append(never, map[string]any{"name": s.Name, "project": s.Project})
 			continue
 		case serverUnreachable, serverNeedsKey:
 		default:
@@ -395,20 +395,20 @@ func (m *Module) slowTools(ctx context.Context, in problemsInput) ([]any, error)
 	if err := f.began(in.Since); err != nil {
 		return nil, err
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT COALESCE(s.name, ''), c.name, COUNT(*), MAX(c.duration_ms), c.id FROM mcp_calls c LEFT JOIN mcp_servers s ON s.id = c.server_id
-		WHERE `+f.and()+` GROUP BY c.server_id, c.name ORDER BY 4 DESC LIMIT 10`, f.args...)
+	rows, err := m.db.QueryContext(ctx, `SELECT COALESCE(s.name, ''), c.project, c.name, COUNT(*), MAX(c.duration_ms), c.id FROM mcp_calls c LEFT JOIN mcp_servers s ON s.id = c.server_id
+		WHERE `+f.and()+` GROUP BY c.server_id, c.name ORDER BY 5 DESC LIMIT 10`, f.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []any{}
 	for rows.Next() {
-		var server, name, id string
+		var server, project, name, id string
 		var count, most int64
-		if err := rows.Scan(&server, &name, &count, &most, &id); err != nil {
+		if err := rows.Scan(&server, &project, &name, &count, &most, &id); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{"server": server, "name": name, "count": count, "slowest_ms": most, "slowest_call_id": id})
+		out = append(out, map[string]any{"server": server, "project": project, "name": name, "count": count, "slowest_ms": most, "slowest_call_id": id})
 	}
 	return out, rows.Err()
 }
@@ -433,7 +433,7 @@ func agentCallJSON(c *callRow) map[string]any {
 }
 
 func (m *Module) agentCalls(ctx context.Context, in callsInput) (map[string]any, error) {
-	now := mcptool.Now()
+	last := m.ends.last()
 	if _, err := m.known(ctx, in.Server, in.Project); err != nil {
 		return nil, err
 	}
@@ -469,7 +469,7 @@ func (m *Module) agentCalls(ctx context.Context, in callsInput) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	out, calls := map[string]any{"cursor": now}, []any{}
+	out, calls := map[string]any{"cursor": moment(last)}, []any{}
 	if len(list) > limit {
 		list = list[:limit]
 		out["next"] = cursor{list[limit-1].Started.UnixMilli(), list[limit-1].ID}.String()
@@ -690,6 +690,19 @@ func (m *Module) agentServers(ctx context.Context, in serversInput) (map[string]
 		}
 		card["last_starts"] = last
 	}
+	if in.Project == "" {
+		rows, err := m.serverRows(ctx, `name = ? AND id != ?`, in.Server, id)
+		if err != nil {
+			return nil, err
+		}
+		others := []string{}
+		for _, s := range rows {
+			others = append(others, s.Project)
+		}
+		if len(others) > 0 {
+			card["same_name_in_projects"] = others
+		}
+	}
 	return map[string]any{"server": card}, nil
 }
 
@@ -703,11 +716,13 @@ func serverForAgent(s map[string]any) {
 }
 
 func (m *Module) agentWait(ctx context.Context, in waitInput) (map[string]any, error) {
-	since, err := time.Now().UnixMicro(), error(nil)
-	if in.Since != "" {
-		if since, err = sinceOf(in.Since); err != nil {
-			return nil, err
-		}
+	var since int64
+	var err error
+	if in.Since == "" {
+		m.rec.queue.Flush() // what is over by now does not count
+		since = m.ends.last()
+	} else if since, err = sinceOf(in.Since); err != nil {
+		return nil, err
 	}
 	if _, err := m.known(ctx, in.Server, in.Project); err != nil {
 		return nil, err
@@ -734,7 +749,7 @@ func (m *Module) agentWait(ctx context.Context, in waitInput) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	out["timed_out"], out["cursor"] = false, moment(list[0].Ended.UnixMicro())
+	out["timed_out"], out["cursor"] = false, moment(list[0].EndSeq)
 	return out, nil
 }
 

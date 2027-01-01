@@ -123,6 +123,7 @@ type callRow struct {
 	Error                              string
 	HTTPStatus                         *int
 	Started, Ended                     time.Time // Ended is zero while it goes on
+	EndSeq                             int64     // of a stored call that is over: see ends
 	DurationMs                         *int64
 	BytesIn, BytesOut, Rounds          int
 	Progress, ProgressTotal            *float64

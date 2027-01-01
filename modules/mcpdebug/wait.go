@@ -14,10 +14,21 @@ import (
 	"github.com/buggregator/server/v2/internal/waitapi"
 )
 
-// ends tells those who wait that calls that are over were stored.
+// ends tells those who wait that calls that are over were stored. Their order is
+// that of storing, callRow.EndSeq: several calls can end at one moment, and the
+// end of a call in a program is heard of late, with the time of another clock.
 type ends struct {
 	mu   sync.Mutex
 	next chan struct{}
+	seq  int64
+}
+
+// last is the number of the last end that is stored. Take it before you look:
+// what is not seen then comes after it.
+func (e *ends) last() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.seq
 }
 
 // wait is closed with the next end that is stored. Take it before you look.
@@ -30,12 +41,13 @@ func (e *ends) wait() <-chan struct{} {
 	return e.next
 }
 
-func (e *ends) tell(items []write) {
+func (e *ends) tell(seq int64, items []write) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq = seq
 	if !slices.ContainsFunc(items, func(w write) bool { return w.call != nil && !w.call.Service && !w.call.Ended.IsZero() }) {
 		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.next != nil {
 		close(e.next)
 		e.next = nil
@@ -52,13 +64,13 @@ func (m *Module) untilStop(ctx context.Context) (context.Context, context.Cancel
 
 var endStates = []string{stateOK, stateTool, stateProtocol, stateCancelled, stateLost}
 
-// endFilter are the calls a wait is for: those that are over. since is in unix
-// microseconds, nil for any time.
+// endFilter are the calls a wait is for: those that are over. since is a number
+// as in ends, or a time in unix microseconds, nil for any time.
 func (m *Module) endFilter(server, tool, state, project string, since *int64) (*conditions, error) {
 	f := &conditions{}
-	f.add(`c.service = 0 AND c.ended_us IS NOT NULL`)
+	f.add(`c.service = 0 AND c.end_seq IS NOT NULL`)
 	if since != nil {
-		f.add(`c.ended_us > ?`, *since)
+		f.add(`c.end_seq > ?`, *since)
 	}
 	if state == "failed" {
 		f.add(`c.state IN ` + failedStates)
@@ -85,14 +97,14 @@ func (f *conditions) whose(server, tool, project string) {
 
 // waitEnds looks for count calls that are over, now and after each end that is
 // stored, until ctx ends: then it returns its error. It gives the newest ones,
-// with first the first ones, in the order of their ends. Between two looks it
+// with first the first ones, in the order of ends. Between two looks it
 // holds nothing of the database.
 func (m *Module) waitEnds(ctx context.Context, f *conditions, count int, first bool) ([]*callRow, error) {
 	order := ` DESC`
 	if first {
 		order = ``
 	}
-	query := callSelect + ` WHERE ` + f.and() + ` ORDER BY c.ended_us` + order + `, c.id` + order + ` LIMIT ?`
+	query := callSelect + ` WHERE ` + f.and() + ` ORDER BY c.end_seq` + order + ` LIMIT ?`
 	for {
 		more, began := m.ends.wait(), time.Now()
 		list, err := m.calls(ctx, query, append(slices.Clone(f.args), count)...)

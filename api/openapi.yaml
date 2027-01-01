@@ -3017,7 +3017,7 @@ paths:
           type: string
       - name: since
         in: query
-        description: 'Only calls that ended after this: RFC 3339, unix seconds or milliseconds, or a cursor of `/api/events/cursor`, whose time counts.'
+        description: 'Only calls whose end Buggregator stored after this: RFC 3339, unix seconds or milliseconds, or a cursor of `/api/events/cursor`, whose time counts. It hears of the end of a call in a program a moment later.'
         schema:
           type: string
       - name: timeout
@@ -3035,7 +3035,7 @@ paths:
           maximum: 100
       responses:
         '200':
-          description: The call, or with count the newest calls in the order of their ends.
+          description: The call, or with count the newest calls in the order in which their ends were stored.
           content:
             application/json:
               schema:

@@ -95,7 +95,7 @@ func TestMCP_Problems(t *testing.T) {
 	if why, _ := at(servers, "off", "error").(string); !strings.Contains(why, "refused") {
 		t.Errorf("why off is not reached: %q", why)
 	}
-	check(t, v, []any{"idle"}, "never_called")
+	check(t, v, "idle", "never_called", 0, "name")
 
 	v = s.agent("mcp_problems", map[string]any{"server": "shop"})
 	check(t, v, 2, "failures", 1, "count")

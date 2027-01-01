@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -61,12 +62,13 @@ func (m *Module) storeRows(items []write) {
 	if len(items) == 0 {
 		return
 	}
-	if err := m.insert(context.Background(), items); err != nil {
+	seq, err := m.insert(context.Background(), items)
+	if err != nil {
 		m.rec.queue.Lost(len(items))
 		slog.Warn("mcp-debug: calls are not stored", "err", err)
 		return
 	}
-	m.ends.tell(items)
+	m.ends.tell(seq, items)
 	// A page gets a call once per batch, as it is now.
 	last := map[string]int{}
 	servers := map[string]*serverRow{}
@@ -90,11 +92,12 @@ func (m *Module) storeRows(items []write) {
 	m.live.calls(notices)
 }
 
-// insert writes the last state of each row and all parts.
-func (m *Module) insert(ctx context.Context, items []write) error {
+// insert writes the last state of each row and all parts. seq is the number of
+// the last end.
+func (m *Module) insert(ctx context.Context, items []write) (seq int64, err error) {
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	servers, runs, calls, starts := map[string]*serverRow{}, map[string]*runRow{}, map[string]*callRow{}, map[string]*startRow{}
@@ -114,19 +117,19 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 	}
 	for _, s := range servers {
 		if err := saveServer(ctx, tx, s); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	for _, w := range items {
 		if w.list != nil {
 			if err := saveList(ctx, tx, w.list); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}
 	for _, s := range starts {
 		if err := saveStart(ctx, tx, s); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	for _, r := range runs {
@@ -137,21 +140,29 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 				started_at = excluded.started_at, last_at = excluded.last_at, calls = excluded.calls, failed = excluded.failed`,
 			r.ID, r.Project, r.By, r.Title, r.Client, r.ClientTitle, r.ClientVersion, r.TraceID, r.ChatID, string(names),
 			millis(r.Started), millis(r.Last), r.Calls, r.Failed); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	for _, c := range calls {
+	seq = m.ends.last()
+	for _, c := range slices.SortedFunc(maps.Values(calls), func(a, b *callRow) int { return a.Ended.Compare(b.Ended) }) {
+		var end any
+		if !c.Ended.IsZero() {
+			seq = max(time.Now().UnixMicro(), seq+1)
+			end = seq
+		}
+		// An end that is stored again keeps its number, another end gets a new one.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_calls (`+callColumns+`) VALUES (?`+strings.Repeat(", ?", strings.Count(callColumns, ","))+`)
 			ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, state = excluded.state, error_code = excluded.error_code, error = excluded.error,
 				http_status = excluded.http_status, duration_ms = excluded.duration_ms, bytes_in = excluded.bytes_in, bytes_out = excluded.bytes_out,
 				rounds = excluded.rounds, progress = excluded.progress, progress_total = excluded.progress_total, progress_text = excluded.progress_text,
 				protocol = excluded.protocol, answer_start = excluded.answer_start, started_at = excluded.started_at,
-				ended_us = excluded.ended_us`,
+				ended_us = excluded.ended_us,
+				end_seq = CASE WHEN end_seq IS NOT NULL AND ended_us = excluded.ended_us AND state = excluded.state THEN end_seq ELSE excluded.end_seq END`,
 			c.ID, c.Project, c.ServerID, c.RunID, c.Service, c.Source, c.Method, c.Name, c.State, c.ErrorCode, c.Error, c.HTTPStatus,
 			millis(c.Started), c.DurationMs, c.BytesIn, c.BytesOut, c.Rounds, c.Progress, c.ProgressTotal, c.ProgressText,
 			c.Client, c.ClientTitle, c.ClientVersion, c.Protocol, c.TraceID, c.SpanID, c.TraceBy, c.ToolUseID, c.ArgsHash,
-			c.Content, c.ArgsStart, c.AnswerStart, micros(c.Ended)); err != nil {
-			return err
+			c.Content, c.ArgsStart, c.AnswerStart, micros(c.Ended), end); err != nil {
+			return 0, err
 		}
 	}
 	sizes := map[string]int64{} // of the parts, by call
@@ -164,7 +175,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO mcp_parts (call_id, seq, at, kind, size, truncated, body)
 				SELECT ?1, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mcp_calls WHERE id = ?1)`,
 				p.call, p.seq, millis(p.at), p.kind, p.size, p.cut, p.body); err != nil {
-				return err
+				return 0, err
 			}
 			sizes[p.call] += int64(len(p.body))
 		}
@@ -173,7 +184,7 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		if t := w.trace; t != nil { // the call may be deleted by now
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO mcp_traces (call_id, trace_id, span_id, trace_by)
 				SELECT ?1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mcp_calls WHERE id = ?1)`, t.call, t.id, t.span, t.by); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}
@@ -182,15 +193,15 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 		// Counted anew: a part may have replaced another one.
 		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET stored = ? + (SELECT COALESCE(SUM(octet_length(body)), 0) FROM mcp_parts WHERE call_id = ?) WHERE id = ?`,
 			rowSize, id, id); err != nil {
-			return err
+			return 0, err
 		}
 		grown += rowSize + more
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, err
 	}
 	m.cap.Grew(len(sizes), grown)
-	return nil
+	return seq, nil
 }
 
 // rowSize is about what a call takes without its parts, indexes included.
@@ -199,7 +210,7 @@ const rowSize = 1500
 const callColumns = `id, project, server_id, run_id, service, source, method, name, state, error_code, error, http_status,
 	started_at, duration_ms, bytes_in, bytes_out, rounds, progress, progress_total, progress_text,
 	client, client_title, client_version, protocol, trace_id, span_id, trace_by, tool_use_id, args_hash,
-	content, args_start, answer_start, ended_us`
+	content, args_start, answer_start, ended_us, end_seq`
 
 func saveServer(ctx context.Context, tx interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -401,20 +412,33 @@ func (m *Module) inTx(ctx context.Context, f func(*sql.Tx) error) error {
 // restore reads what the last run of Buggregator left: the servers, the runs
 // that may go on. Calls that were open then have no answer to wait for.
 func (m *Module) restore(ctx context.Context) error {
+	var seq int64
 	err := m.inTx(ctx, func(tx *sql.Tx) error {
 		if err := closeStarts(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET state = 'lost', ended_us = ? WHERE state IN ('running', 'waiting', 'listening')`, time.Now().UnixMicro()); err != nil {
+		now := time.Now().UnixMicro()
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(?, COALESCE(MAX(end_seq), 0)) FROM mcp_calls WHERE service = 0 AND end_seq IS NOT NULL`, now).Scan(&seq); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE mcp_runs SET failed = (SELECT COUNT(*) FROM mcp_calls WHERE run_id = mcp_runs.id AND run_id != '' AND state IN `+failedStates+`)
+		res, err := tx.ExecContext(ctx, `UPDATE mcp_calls SET state = 'lost', ended_us = ?, end_seq = ? + n.i
+			FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY started_at, id) AS i FROM mcp_calls WHERE state IN ('running', 'waiting', 'listening')) n WHERE n.id = mcp_calls.id`, now, seq)
+		if err != nil {
+			return err
+		}
+		lost, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		seq += lost
+		_, err = tx.ExecContext(ctx, `UPDATE mcp_runs SET failed = (SELECT COUNT(*) FROM mcp_calls WHERE run_id = mcp_runs.id AND run_id != '' AND state IN `+failedStates+`)
 			WHERE id IN (SELECT run_id FROM mcp_calls WHERE state = 'lost' AND service = 0)`)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	m.ends.tell(seq, nil)
 	for _, s := range m.servers {
 		s.row.ID = newID()
 		if _, err := m.loadServer(ctx, &s.row); err != nil {
