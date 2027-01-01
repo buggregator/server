@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/batch"
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/retention"
 	"github.com/buggregator/server/v2/internal/secrets"
@@ -55,6 +56,7 @@ type Module struct {
 	db          *sql.DB
 	rec         *recorder
 	live        *live
+	taps        taps
 	broadcaster module.Broadcaster
 	stopped     context.Context // done: open exchanges end
 }
@@ -72,6 +74,7 @@ var serverName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 // warning: the rest works.
 func New(cfg Config) *Module {
 	m := &Module{cfg: cfg, servers: map[string]*server{}, client: newClient(cfg.Forward), instance: newID(), stopped: context.Background()}
+	m.taps = taps{starts: map[string]*tap{}, servers: map[string]*server{}}
 	m.rec = &recorder{now: time.Now, sessions: map[string]session{}, open: map[*call]bool{}}
 	m.live = &live{to: func() module.Broadcaster { return m.broadcaster }}
 	for _, c := range cfg.Servers {
@@ -137,6 +140,7 @@ func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
 
 // Close writes what is still to be written.
 func (m *Module) Close() {
+	m.taps.close()
 	if m.rec.queue != nil {
 		m.rec.queue.Close()
 	}
@@ -144,6 +148,7 @@ func (m *Module) Close() {
 
 func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 	// Not «/mcp/»: the router would send /mcp there when our own MCP is off.
+	mux.HandleFunc("POST "+mcpwire.Path, m.takeFrames)
 	mux.HandleFunc("/mcp/{name}", m.forward)
 	mux.HandleFunc("/mcp/{name}/{rest...}", m.forward)
 	m.registerAPI(mux, protect)
