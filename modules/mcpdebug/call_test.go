@@ -788,3 +788,80 @@ func TestCall_StoredAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// A hint of a wrong type says nothing: the person is asked.
+func TestCall_OddHint(t *testing.T) {
+	for _, hints := range []string{`{"destructiveHint":"true"}`, `{"destructiveHint":1}`, `{"readOnlyHint":"true","destructiveHint":"yes"}`} {
+		f := newToolServer(false, fineAnswer)
+		f.tools = [][]string{{`{"name":"wipe","annotations":` + hints + `,"inputSchema":{"type":"object"}}`}}
+		s := shop(t, f.ServeHTTP)
+		s.refresh(`{}`, 200)
+		check(t, s.list("servers/" + s.id() + "/tools")[0], true, "confirm")
+		check(t, s.send("call", fmt.Sprintf(`{"server":%q,"tool":"wipe"}`, s.id()), 409), "confirm_required", "reason")
+		if n := len(f.calls("tools/call")); n != 0 {
+			t.Errorf("%s: called %d times", hints, n)
+		}
+	}
+}
+
+// The key as the method of a question is not stored either.
+func TestCall_KeyInRefusedQuestion(t *testing.T) {
+	f := newToolServer(false, func(w http.ResponseWriter, _ *http.Request, h heard) {
+		h.answer(w, `{"resultType":"input_required","inputRequests":{"a":{"method":"zebra-4417/quartz","params":{}}}}`)
+	})
+	s := shop(t, f.ServeHTTP)
+	s.send("call", fmt.Sprintf(`{"server":%q,"tool":"pay_order","confirm":true,"headers":{"X-Api-Key":"zebra-4417/quartz"}}`, s.id()), 202)
+	s.until("lost")
+	s.noneOpen()
+	s.nowhere("zebra-4417/quartz")
+}
+
+// A question is readable whatever key the server gave it.
+func TestCall_QuestionNamedPassword(t *testing.T) {
+	f := newToolServer(false, nil)
+	f.on = func(w http.ResponseWriter, _ *http.Request, h heard) {
+		if h.Params["inputResponses"] != nil {
+			h.answer(w, fine)
+			return
+		}
+		h.answer(w, `{"resultType":"input_required","inputRequests":{"password":{"method":"elicitation/create","params":{"message":"Really?"}}}}`)
+	}
+	s := shop(t, f.ServeHTTP)
+	id := at(s.pay(202), "call", "id")
+	s.until("waiting")
+	check(t, s.call(), "Really?", "questions", 0, "text")
+	s.send("repeat/reply", fmt.Sprintf(`{"call_id":%q,"replies":{"password":{"action":"accept","content":{"password":"hunter2"}}}}`, id), 202)
+	s.until("ok")
+	check(t, s.call(), "accept", "questions", 0, "action")
+	s.nowhere("hunter2")
+}
+
+// Contents are not stored: the person still sees the question they answer, from
+// memory.
+func TestCall_QuestionWithNames(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		f := newToolServer(legacy, nil)
+		f.on = func(w http.ResponseWriter, _ *http.Request, h heard) {
+			switch {
+			case legacy:
+				say(w, `{"jsonrpc":"2.0","id":"a","method":"elicitation/create","params":{"message":"Really?"}}`)
+				eventually(t, "the reply", func() bool { return len(f.calls("")) == 1 })
+				say(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, h.ID, fine)
+			case h.Params["inputResponses"] == nil:
+				h.answer(w, asksFirst)
+			default:
+				h.answer(w, fine)
+			}
+		}
+		s := newStand(t, Config{Names: true, Servers: []ServerConfig{{Name: "shop", URL: upstream(t, f.ServeHTTP)}}})
+		id := at(s.pay(202), "call", "id")
+		s.until("waiting")
+		check(t, s.call(), "Really?", "questions", 0, "text")
+		check(t, s.call(), nil, "questions", 0, "action")
+		s.nowhere("Really")
+		s.send("repeat/reply", fmt.Sprintf(`{"call_id":%q,"replies":{%q:{"action":"decline"}}}`, id, at(s.call(), "questions", 0, "key")), 202)
+		s.until("ok")
+		check(t, s.call(), []any{}, "questions")
+		s.noneOpen()
+	}
+}

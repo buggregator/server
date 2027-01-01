@@ -11774,6 +11774,7 @@ components:
               type: boolean
         questions:
           type: array
+          description: With `content` `false` only the open ones of a call of a person, from memory.
           items:
             type: object
             properties:

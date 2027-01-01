@@ -287,6 +287,20 @@ func (l *link) json(raw []byte) (out []byte, hidden []string) {
 	return secrets.JSON(l.keys.Load().JSON(raw))
 }
 
+// byKey are questions or replies as they may be stored. Each is hidden on its
+// own: a question with the key «password» is no password.
+func (l *link) byKey(raw []byte) []byte {
+	var all map[string]json.RawMessage
+	if json.Unmarshal(raw, &all) != nil {
+		clean, _ := l.json(raw)
+		return clean
+	}
+	for key, one := range all {
+		all[key], _ = l.json(one)
+	}
+	return l.keys.Load().JSON(marshal(all))
+}
+
 // know adds keys to those the link hides.
 func (l *link) know(more *secrets.Keys) { l.keys.Store(l.keys.Load().With(more)) }
 
@@ -439,7 +453,7 @@ func (l *link) request(m *message, p *params) {
 			old.on.drop(old) // that exchange may not be over yet
 			old.goOn(c)
 			if l.keep && old.Content {
-				body, _ := l.json(p.InputResponses)
+				body := l.byKey(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
 			} else { // when it was, for what happened inside
 				old.save([]part{old.round("reply", 0, nil)}, true)
@@ -807,7 +821,7 @@ func (l *link) fromServer(k kept) {
 // with several open on the connection, the newest is taken.
 func (l *link) asks(m *message) {
 	id, key := idKey(m.ID), l.sessionKey()
-	body, _ := l.json(marshal(map[string]any{id: map[string]any{"method": m.Method, "params": m.Params}}))
+	body := l.byKey(marshal(map[string]any{id: map[string]any{"method": m.Method, "params": m.Params}}))
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -849,7 +863,7 @@ func (l *link) replied(id string, m *message) {
 		if reply == nil { // the agent cannot ask
 			reply = json.RawMessage("{}")
 		}
-		body, _ = l.json(marshal(map[string]any{id: reply}))
+		body = l.byKey(marshal(map[string]any{id: reply}))
 	}
 	key := l.sessionKey()
 	r := l.rec
@@ -969,9 +983,12 @@ func (l *link) answer(c *call, m *message) {
 	kind := "answer"
 	if c.Content {
 		// In a list of tools «password» is the name of a field.
-		if c.Method != "tools/list" || state != stateOK {
+		switch {
+		case state == stateWaiting:
+			body = l.byKey(body)
+		case c.Method != "tools/list" || state != stateOK:
 			body, _ = l.json(body)
-		} else {
+		default:
 			body = l.keys.Load().JSON(body)
 		}
 		switch state {

@@ -57,10 +57,16 @@ type ownCall struct {
 	id int // of the last request
 	// asked are the open questions, by the key a person answers with. A legacy
 	// server has asked in requests of its own: those are their ids.
-	asked   map[string]json.RawMessage
+	asked   map[string]asked
 	waiting bool // the server wants the call again, with the answers
 	state   json.RawMessage
 	over    bool
+}
+
+// asked is an open question.
+type asked struct {
+	id   json.RawMessage // of the request of a legacy server
+	what json.RawMessage
 }
 
 // take reserves a place for a call.
@@ -280,20 +286,20 @@ func (o *ownCall) hear(said []*message, answer *message, record func()) (over bo
 			if json.Unmarshal(m.Result, &res) != nil || res.Type != "input_required" {
 				continue
 			}
-			o.waiting, o.state, o.asked = true, res.RequestState, map[string]json.RawMessage{}
+			o.waiting, o.state, o.asked = true, res.RequestState, map[string]asked{}
 			for key, raw := range res.InputRequests {
 				var q message
 				_ = json.Unmarshal(raw, &q)
 				if !hasForm(&q) {
 					cannot = cmp.Or(q.Method, "something unknown")
 				}
-				o.asked[key] = nil
+				o.asked[key] = asked{what: raw}
 			}
 		case m.isRequest() && hasForm(m):
 			if o.asked == nil {
-				o.asked = map[string]json.RawMessage{}
+				o.asked = map[string]asked{}
 			}
-			o.asked[idKey(m.ID)] = m.ID
+			o.asked[idKey(m.ID)] = asked{m.ID, marshal(map[string]any{"params": m.Params})}
 		case m.isRequest():
 			refused = append(refused, refusal{string(m.ID), m.Method})
 		case m.Method == "notifications/cancelled":
@@ -312,10 +318,27 @@ func (o *ownCall) hear(said []*message, answer *message, record func()) (over bo
 		o.m.own.background(func() { _ = o.say(o.ctx, body) })
 	}
 	if cannot != "" {
-		o.m.rec.giveUp(o.c, stateLost, fmt.Sprintf("the server asks for %s, which Buggregator cannot answer", cannot))
+		o.m.rec.giveUp(o.c, stateLost, fmt.Sprintf("the server asks for %s, which Buggregator cannot answer", start(secrets.Text(o.a.secrets.Text(cannot)), 100)))
 		o.close(false)
 	}
 	return o.over || o.m.rec.isOver(o.c) // also by an answer too long to be read
+}
+
+// questions are those of a call that wait for an answer, from memory: where
+// contents are not stored, a person still has to see what they answer.
+func (o *ownCalls) questions(c *callRow) []*question {
+	one := o.find(c.ID)
+	if one == nil {
+		return []*question{}
+	}
+	one.mu.Lock()
+	defer one.mu.Unlock()
+	all := map[string]json.RawMessage{}
+	for key, q := range one.asked {
+		all[key] = q.what
+	}
+	l := one.a.link(http.Header{}, one.source)
+	return append([]*question{}, readQuestions(string(l.byKey(marshal(all))), 0)...)
 }
 
 // hasForm reports whether a person can answer a question here.
@@ -484,7 +507,7 @@ func (o *ownCall) reply(replies map[string]reply) (shown map[string]any, late []
 	c := o.c
 	if !o.waiting {
 		for _, key := range sortedKeys(o.asked) {
-			late = append(late, o.answer(o.asked[key], map[string]any{"result": answers[key]}))
+			late = append(late, o.answer(o.asked[key].id, map[string]any{"result": answers[key]}))
 		}
 		o.asked = nil
 		return o.m.rec.shown(c), late, nil
@@ -719,20 +742,20 @@ func (m *Module) tool(ctx context.Context, row *serverRow, name string) (json.Ra
 }
 
 // destructive is what a server says of a tool: true, false, or nil when it says
-// nothing. Nothing is not «safe»: by the protocol such a tool may destroy.
+// nothing, or nothing readable. Nothing is not «safe»: by the protocol such a tool may destroy.
 func destructive(tool json.RawMessage) any {
 	var of struct {
 		Annotations struct {
-			ReadOnly    *bool `json:"readOnlyHint"`
-			Destructive *bool `json:"destructiveHint"`
+			ReadOnly    json.RawMessage `json:"readOnlyHint"`
+			Destructive json.RawMessage `json:"destructiveHint"`
 		}
 	}
 	_ = json.Unmarshal(tool, &of)
 	switch {
-	case of.Annotations.ReadOnly != nil && *of.Annotations.ReadOnly:
+	case string(of.Annotations.ReadOnly) == "true", string(of.Annotations.Destructive) == "false":
 		return false
-	case of.Annotations.Destructive != nil:
-		return *of.Annotations.Destructive
+	case string(of.Annotations.Destructive) == "true":
+		return true
 	}
 	return nil
 }

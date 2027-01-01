@@ -100,6 +100,9 @@ func (m *Module) getCall(r *http.Request) (any, error) {
 			}
 		}
 	}
+	if !c.Content && c.State == stateWaiting {
+		questions = m.own.questions(c)
+	}
 	if head.Hidden == nil {
 		head.Hidden = []string{}
 	}
