@@ -21,7 +21,12 @@ func parseTOML(raw []byte) (*text, error) {
 	t := &text{format: tomlFormat, raw: raw, servers: map[string]*textServer{}}
 	var doc map[string]any
 	if err := toml.Unmarshal(raw, &doc); err != nil {
-		return nil, err
+		var wrong *toml.DecodeError
+		if errors.As(err, &wrong) { // its words may have a value in them
+			line, _ := wrong.Position()
+			return nil, fmt.Errorf("line %d is no valid TOML", line)
+		}
+		return nil, errors.New("it is no valid TOML")
 	}
 	servers, ok := doc[tomlServers].(map[string]any)
 	if !ok && doc[tomlServers] != nil {

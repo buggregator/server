@@ -315,3 +315,53 @@ func TestDetach_All(t *testing.T) {
 		t.Errorf("claude = %s", b.local())
 	}
 }
+
+// The file of the whole machine lies under the person's one, key by key.
+func TestCodex_MachineFile(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	machine := b.put(filepath.Join(b.cli().etc, "config.toml"), "[mcp_servers.f]\nargs = [\"--root\", \"/data\"]\n")
+	const text = "[mcp_servers.f]\ncommand = \"/opt/f\"\n"
+	path := b.codexFile(text)
+	b.has(b.must("", "attach", "codex", "-yes"), "f: left as it is, it stands in "+machine+" too")
+	if b.read(path) != text {
+		t.Error(b.read(path))
+	}
+}
+
+// The person took the file away, or Codex as a whole.
+func TestCodex_FileGone(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []string{"config.toml", ""} {
+		b := newBox(t)
+		path := b.codexFile("[mcp_servers.files]\ncommand = \"files\"\n")
+		b.must("", "attach", "codex", "-yes")
+		if err := os.RemoveAll(filepath.Join(filepath.Dir(path), gone)); err != nil {
+			t.Fatal(err)
+		}
+		b.has(b.must("", "detach"), "files: left as it is, you removed it")
+		b.has(b.must("", "detach"), "Nothing to put back")
+	}
+}
+
+// Comments and a new name given by hand after attach.
+func TestCodex_HandInOurWords(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ text, old, new, want, said string }{
+		"comment, no args before": {"[mcp_servers.f]\ncommand = \"f\"\n", `"f"]`, "\"f\", # by hand\n]", "[mcp_servers.f]\ncommand = \"f\"\nargs = [ # by hand\n]\n", "Put back: 1"},
+		"comment after our words": {"[mcp_servers.f]\ncommand = \"f\"\nargs = [\"a\"]\n", `"f", "a"`, "\"f\", # by hand\n\"a\"", "[mcp_servers.f]\ncommand = \"f\"\nargs = [# by hand\n\"a\"]\n", "Put back: 1"},
+		"comment among our words": {"[mcp_servers.f]\ncommand = \"f\"\nargs = [\"a\"]\n", `"--",`, "\"--\", # by hand\n", "", "f: left as it is, there is a comment"},
+		"a comma at the end":      {"[mcp_servers.f]\ncommand = \"f\"\nargs = []\n", `"f"]`, `"f",]`, "[mcp_servers.f]\ncommand = \"f\"\nargs = []\n", "Put back: 1"},
+		"another name":            {"[mcp_servers.f]\ncommand = \"f\"\n", "servers.f]", "servers.g]", "[mcp_servers.g]\ncommand = \"f\"\n", "Put back: 1"},
+	} {
+		b := newBox(t)
+		path := b.codexFile(c.text)
+		b.must("", "attach", "codex", "-yes")
+		hand := strings.Replace(b.read(path), c.old, c.new, 1)
+		b.write(path, hand)
+		b.has(b.must("", "detach"), c.said)
+		if got, want := b.read(path), firstOf(c.want, hand); got != want {
+			t.Errorf("%s:\n%q, not\n%q", name, got, want)
+		}
+	}
+}
