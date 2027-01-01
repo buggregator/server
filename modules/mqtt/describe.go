@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -28,15 +27,14 @@ func describe(body []byte, size int64) (kind, start string) {
 	}
 	start = strings.Clone(firstRunes(text, maxStart)) // not all of the content with it
 	trimmed := strings.TrimSpace(text)
+	_, number := parseNumber(trimmed)
 	switch {
 	case trimmed == "":
 		return "text", start
 	case strings.ContainsRune(`{["`, rune(trimmed[0])) && (!whole || json.Valid(body)):
 		return "json", start
-	case len(trimmed) <= 64 && strings.ContainsRune("0123456789+-.", rune(trimmed[0])):
-		if _, err := strconv.ParseFloat(trimmed, 64); err == nil && !strings.ContainsAny(trimmed, "xXpP_iI") {
-			return "number", start
-		}
+	case number:
+		return "number", start
 	case word.MatchString(trimmed):
 		return "word", start
 	}
