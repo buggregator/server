@@ -423,3 +423,105 @@ func TestLists_NamesAndHuge(t *testing.T) {
 	check(t, list, len(big), "data", 1, "size")
 	check(t, list, true, "data", 2, "annotations", "destructiveHint")
 }
+
+// The same entries seen again bring what is known of them now.
+func TestLists_SeenAgain(t *testing.T) {
+	const page = `{"resources":[{"uri":"shop://rules","name":"rules"}]}`
+	up := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		var m struct {
+			ID     json.RawMessage
+			Method string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		result := page
+		if m.Method == "server/discover" {
+			result = `{"supportedVersions":["2026-07-28"],"capabilities":{"resources":{}}}`
+		}
+		answerJSONBody(w, 200, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, m.ID, result))
+	})
+	db := openDB(t)
+	for _, names := range []bool{true, false} {
+		s := standOn(t, db, Config{Names: names, Servers: []ServerConfig{{Name: "shop", URL: up}}})
+		s.refresh(`{}`, 200)
+		for _, kind := range []string{"resources", "prompts"} {
+			check(t, s.api("GET", "servers/"+s.id()+"/"+kind, 200), !names, "content")
+		}
+	}
+
+	s := newStand(t, Config{})
+	const ask = `{"id":8,"method":"resources/list"}`
+	for i, content := range []string{"names", ""} {
+		f := s.tap("files")
+		if content != "" {
+			f.head.Content = content
+		}
+		n := 10 * i
+		f.send(f.msg(n+1, "in", hello), f.msg(n+2, "out", helloA), f.msg(n+3, "in", ask), f.msg(n+4, "out", `{"id":8,"result":`+page+`}`))
+	}
+	list := s.api("GET", "servers/"+s.id()+"/resources", 200)
+	check(t, list, true, "content")
+	check(t, list, 1, "versions")
+	check(t, list, 37, "size")
+	check(t, list, 37, "data", 0, "size")
+}
+
+// What is beyond the limits is counted, and another number is another list.
+func TestLists_Counted(t *testing.T) {
+	many := func(n int) (page []string) {
+		for i := range n {
+			page = append(page, fmt.Sprintf(`{"name":"t%d"}`, i))
+		}
+		return page
+	}
+	f := &fakeMCP{tools: [][]string{many(maxListItems + 1)}}
+	s := shop(t, f.ServeHTTP)
+	s.refresh(`{}`, 200)
+	f.mu.Lock()
+	f.tools = [][]string{many(maxListItems + 500)}
+	f.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	got := s.refresh(`{}`, 200)
+	check(t, got, maxListItems+500, "lists", "tools", "count")
+	check(t, got, true, "lists", "tools", "changed")
+	check(t, got, maxListItems+500, "server", "tools")
+}
+
+// A list nobody reads to its end does not stay in memory, nor do names of any
+// length.
+func TestLists_Unfinished(t *testing.T) {
+	old := pagesFor
+	pagesFor = 300 * time.Millisecond
+	defer func() { pagesFor = old }()
+	r := &recorder{now: time.Now}
+	l := r.link(&server{}, http.Header{})
+	page := make([]json.RawMessage, 30)
+	for i := range page {
+		page[i] = json.RawMessage(fmt.Sprintf(`{"name":"%d%s"}`, i, strings.Repeat("n", 300<<10)))
+	}
+	r.mu.Lock()
+	for i := range 2 * maxOpenPages {
+		l.listed(&call{callRow: callRow{Method: "tools/list"}}, tools, tools.readItems(page, true, true), fmt.Sprint(i))
+	}
+	total := 0
+	for _, p := range r.pages {
+		total += p.bytes
+		if p.count != len(page) || !p.cut || p.bytes > maxListBytes+maxNameBytes {
+			t.Errorf("a list of %d, %d bytes, cut: %v", p.count, p.bytes, p.cut)
+		}
+	}
+	if len(r.pages) == 0 || total > maxOpenBytes {
+		t.Errorf("%d lists of %d bytes are open", len(r.pages), total)
+	}
+	r.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r.mu.Lock()
+		n := len(r.pages)
+		r.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d lists are still open", n)
+		}
+	}
+}

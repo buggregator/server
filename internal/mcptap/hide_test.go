@@ -114,6 +114,7 @@ func TestHide_NamesOnly(t *testing.T) {
 		{mcpwire.Out, `{"id":2,"error":{"code":-32602,"message":"CONTENTS","data":"CONTENTS"}}`},
 		{mcpwire.In, `{"id":3,"method":"tools/list","params":{"cursor":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":3,"result":{"tools":["CONTENTS",{"name":"pay","description":"CONTENTS","inputSchema":{"CONTENTS":1}}],"nextCursor":"CONTENTS"}}`},
+		{mcpwire.Out, `{"id":3,"result":{"tools":[{"name":{"x":"CONTENTS"}}],"resources":[{"name":["CONTENTS"],"uri":{"CONTENTS":1}}]}}`},
 		{mcpwire.Out, `{"id":4,"error":{"code":"CONTENTS","message":"CONTENTS"}}`},
 		{mcpwire.Out, `{"id":5,"error":"CONTENTS"}`},
 		{mcpwire.Out, `{"id":6,"result":["CONTENTS"]}`},

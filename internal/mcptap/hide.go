@@ -2,16 +2,12 @@ package mcptap
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
@@ -20,8 +16,8 @@ import (
 // hider makes frames of what passed, without the secrets: nothing else leaves
 // this process. It is used by one goroutine.
 type hider struct {
-	values []string // of variables that hold a secret, the longest first
-	names  bool     // leave out all contents
+	values secrets.Values // of variables that hold a secret
+	names  bool           // leave out all contents
 	lists  map[string]bool
 	inKey  bool // stderr stands inside a private key
 }
@@ -31,44 +27,15 @@ const maxLists = 100
 
 func newHider(environ []string, names bool) *hider {
 	h := &hider{names: names, lists: map[string]bool{}}
+	var values []string
 	for _, e := range environ {
 		name, value, _ := strings.Cut(e, "=")
 		if value = strings.TrimSpace(value); len(value) >= 8 && secretVariable(name) {
-			h.values = append(h.values, value)
-			h.values = append(h.values, escaped(value)...)
+			values = append(values, value)
 		}
 	}
-	slices.SortFunc(h.values, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
-	h.values = slices.Compact(h.values)
+	h.values = secrets.NewValues(values)
 	return h
-}
-
-// escaped are the ways a value stands in JSON that is itself a text: as most
-// write it, with <, > and & escaped (Go), without characters beyond ASCII
-// (Python), and with \/ besides (PHP).
-func escaped(value string) []string {
-	var b strings.Builder
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(value)
-	plain := strings.TrimSpace(b.String())
-	plain = plain[1 : len(plain)-1]
-	html := strings.NewReplacer("<", `\u003c`, ">", `\u003e`, "&", `\u0026`).Replace(plain)
-	b.Reset()
-	for _, r := range plain {
-		switch {
-		case r < utf8.RuneSelf:
-			b.WriteRune(r)
-		case r > 0xFFFF:
-			hi, lo := utf16.EncodeRune(r)
-			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
-		default:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		}
-	}
-	ascii := b.String()
-	slashes := func(s string) string { return strings.ReplaceAll(s, "/", `\/`) }
-	return []string{plain, html, ascii, slashes(plain), slashes(ascii)}
 }
 
 // secretVariable: PWD is the folder one is in. STRIPE_KEY and DB_PASS say less
@@ -82,15 +49,7 @@ func secretVariable(name string) bool {
 }
 
 // text hides the secrets of a plain text.
-func (h *hider) text(s string) string { return secrets.Text(h.known(s)) }
-
-// known hides the values of the environment.
-func (h *hider) known(s string) string {
-	for _, v := range h.values {
-		s = strings.ReplaceAll(s, v, secrets.Mark)
-	}
-	return s
-}
+func (h *hider) text(s string) string { return secrets.Text(h.values.Text(s)) }
 
 // command is the command as it may be shown, the program alone without contents.
 func (h *hider) command(command []string) []string {
@@ -223,7 +182,7 @@ func (h *hider) one(raw json.RawMessage, dir string) json.RawMessage {
 			raw = inside(raw, field, func(v json.RawMessage) json.RawMessage { return inside(v, "requestState", hashed) })
 		}
 	}
-	raw = h.knownIn(raw)
+	raw = h.values.JSON(raw)
 	if isList {
 		return raw
 	}
@@ -249,57 +208,6 @@ func hashed(v json.RawMessage) json.RawMessage {
 	}
 	sum := sha256.Sum256(marshal(state)) // each side writes the same JSON its own way
 	return marshal("sha256:" + hex.EncodeToString(sum[:]))
-}
-
-// knownIn hides the values of the environment in a JSON document: in its
-// strings, however they are escaped, and as a number.
-func (h *hider) knownIn(raw []byte) []byte {
-	if len(h.values) == 0 {
-		return raw
-	}
-	var out []byte
-	copied := 0
-	put := func(from, to int, value []byte) {
-		out = append(append(out, raw[copied:from]...), value...)
-		copied = to
-	}
-	for i := 0; i < len(raw); {
-		if raw[i] != '"' {
-			if strings.IndexByte("-0123456789", raw[i]) < 0 {
-				i++
-				continue
-			}
-			end := i + 1
-			for end < len(raw) && strings.IndexByte("0123456789.eE+-", raw[end]) >= 0 {
-				end++
-			}
-			if slices.Contains(h.values, string(raw[i:end])) {
-				put(i, end, marshal(secrets.Mark))
-			}
-			i = end
-			continue
-		}
-		end := i + 1
-		for end < len(raw) && raw[end] != '"' {
-			if raw[end] == '\\' {
-				end++
-			}
-			end++
-		}
-		end = min(end+1, len(raw))
-		text := string(raw[i+1 : max(end-1, i+1)])
-		if strings.IndexByte(text, '\\') >= 0 {
-			_ = json.Unmarshal(raw[i:end], &text)
-		}
-		if clean := h.known(text); clean != text {
-			put(i, end, marshal(clean))
-		}
-		i = end
-	}
-	if copied == 0 {
-		return raw
-	}
-	return append(out, raw[copied:]...)
 }
 
 // skeleton is a message without its contents: what was called, by whom, and how
@@ -357,6 +265,7 @@ func namesOf(raw json.RawMessage) json.RawMessage {
 	}
 	for i := range list {
 		list[i] = only(list[i], "name", "uri")
+		maps.DeleteFunc(list[i], func(_ string, v json.RawMessage) bool { return v[0] != '"' }) // no name, but contents
 	}
 	return marshal(list)
 }

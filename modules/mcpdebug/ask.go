@@ -1,7 +1,9 @@
 package mcpdebug
 
 import (
+	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,10 +26,17 @@ const (
 	maxPages = 500
 	// endTime is how long a server may take to end a session.
 	endTime = 2 * time.Second
+	// minSecret is the length from which a key is looked for in what a server
+	// says: a shorter one is a part of too many words.
+	minSecret = 8
 )
 
 // askTime is how long a refresh may take.
 var askTime = 30 * time.Second
+
+// tryTime is how long a server may take to answer in a protocol it may not
+// know: some say nothing then.
+var tryTime = 10 * time.Second
 
 // Reasons why a server could not be asked: what a page branches on.
 const (
@@ -42,7 +51,8 @@ const (
 // askError is an error with one of these reasons.
 type askError struct {
 	reason, text string
-	code         int // of JSON-RPC, 0: none
+	code         int  // of JSON-RPC, 0: none
+	versions     bool // the server named the versions it speaks, ours is not among them
 }
 
 func (e *askError) Error() string { return e.text }
@@ -66,6 +76,7 @@ type asker struct {
 	address *url.URL
 	shown   string      // the address, secrets hidden
 	key     http.Header // of the person, never stored
+	secrets secrets.Values
 	version string
 	session string
 	lastID  int
@@ -77,6 +88,53 @@ func (a *asker) link(h http.Header) *link {
 	l := a.m.rec.link(a.srv, h)
 	l.target, l.source = a.shown, "buggregator"
 	return l
+}
+
+// secretsIn are the keys in headers as a server may repeat them.
+func secretsIn(h http.Header) secrets.Values {
+	var all []string
+	add := func(v string) {
+		if v = strings.TrimSpace(v); len(v) >= minSecret {
+			all = append(all, v, url.QueryEscape(v), url.PathEscape(v))
+		}
+	}
+	for name, values := range h {
+		for _, v := range values {
+			add(v)
+			if name == "Cookie" {
+				for pair := range strings.SplitSeq(v, ";") {
+					_, one, _ := strings.Cut(pair, "=")
+					add(one)
+				}
+				continue
+			}
+			scheme, token, _ := strings.Cut(v, " ") // Bearer, Basic
+			add(token)
+			if strings.EqualFold(scheme, "Basic") {
+				pair, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
+				_, password, _ := strings.Cut(string(pair), ":")
+				add(string(pair))
+				add(password)
+			}
+		}
+	}
+	return secrets.NewValues(all)
+}
+
+// hide takes the key out of a message: a server may repeat it. What is stored
+// or shown goes through here or a.secrets.Text.
+func (a *asker) hide(k kept) kept {
+	if len(a.secrets) == 0 {
+		return k
+	}
+	whole := !k.cut()
+	if json.Valid(k.body) {
+		k.body = a.secrets.JSON(k.body)
+	} else {
+		k.body = []byte(a.secrets.Text(string(k.body)))
+	}
+	k.whole = whole
+	return k
 }
 
 func (a *asker) headers(method string) http.Header {
@@ -101,7 +159,8 @@ func (a *asker) send(ctx context.Context, httpMethod string, h http.Header, body
 	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, body, traceContext{})
 }
 
-// ask sends a request and waits for its answer.
+// ask sends a request and waits for its answer. The key is hidden in all of
+// the answer but the cursor, which the server wants back.
 func (a *asker) ask(ctx context.Context, method string, params map[string]any) (*result, http.Header, error) {
 	a.lastID++
 	id := fmt.Sprint(a.lastID)
@@ -115,19 +174,23 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	body := marshal(map[string]any{"jsonrpc": "2.0", "id": a.lastID, "method": method, "params": params})
 	h := a.headers(method)
 	l := a.link(h)
-	safely(func() { l.fromAgent(body, len(body)) })
+	safely(func() { l.fromAgent(a.hide(kept{body: body, size: len(body)}).body, len(body)) })
 	by, why := byServer, ""
-	defer func() { safely(func() { l.end(by, why) }) }()
+	defer func() { safely(func() { l.end(by, a.secrets.Text(why)) }) }()
+	wait := askTime
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = time.Until(deadline).Round(100 * time.Millisecond)
+	}
 	lost := func(err error) error { // the connection, or our patience
 		switch {
 		case a.m.stopped.Err() != nil:
 			by, why = byStop, "Buggregator stops"
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			why = fmt.Sprintf("no answer within %s", askTime)
+			why = fmt.Sprintf("no answer within %s", wait)
 		case ctx.Err() != nil:
 			by, why = byAgent, "the page was closed"
 		default:
-			why = secrets.Text(reason(err))
+			why = secrets.Text(a.secrets.Text(reason(err)))
 		}
 		return &askError{reason: whyNotReached, text: fmt.Sprintf("Buggregator got no answer from %s: %s", a.shown, why)}
 	}
@@ -143,16 +206,18 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 		return nil, nil, &askError{reason: whyKey, text: "the server wants a key: it answered 401"}
 	}
 
-	var answer *message
+	var answer, asSent *message
 	take := func(k kept) {
-		safely(func() { l.fromServer(k) })
+		hidden := a.hide(k)
+		safely(func() { l.fromServer(hidden) })
 		if k.cut() {
 			return
 		}
-		for _, m := range readMessages(k.body) {
+		sent, clean := readMessages(k.body), readMessages(hidden.body)
+		for i, m := range sent {
 			// An error about a request it could not read has no id.
-			if key := idKey(m.ID); m.isAnswer() && (key == id || key == "" && m.Error != nil) {
-				answer = m
+			if key := idKey(m.ID); i < len(clean) && m.isAnswer() && (key == id || key == "" && m.Error != nil) {
+				answer, asSent = clean[i], m
 			}
 		}
 	}
@@ -175,15 +240,18 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 		}
 	}
 	if !isStream && whole.size > 0 {
+		whole = unpacked(whole, resp.Header.Get("Content-Encoding"))
 		take(whole)
+		whole = a.hide(whole)
 	}
+	status := a.secrets.Text(resp.Status)
 	switch {
 	case answer == nil && resp.StatusCode >= 400:
 		why = strings.TrimSpace(string(whole.body[:min(len(whole.body), maxBody)]))
 		if why == "" {
-			why = resp.Status
+			why = status
 		}
-		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server at %s answered %s to %s", a.shown, resp.Status, method)}
+		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server at %s answered %s to %s", a.shown, status, method)}
 	case answer == nil:
 		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("what is at %s does not answer %s as an MCP server", a.shown, method)}
 	case answer.Error != nil:
@@ -197,6 +265,9 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	if err := json.Unmarshal(answer.Result, res); err != nil {
 		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the answer to %s cannot be read", method)}
 	}
+	var sent result
+	_ = json.Unmarshal(asSent.Result, &sent)
+	res.NextCursor = sent.NextCursor
 	return res, resp.Header, nil
 }
 
@@ -209,22 +280,39 @@ func (a *asker) connect(ctx context.Context, known string) (map[string]json.RawM
 	if known != "" && known < modern {
 		ways[0], ways[1] = ways[1], ways[0]
 	}
-	var err error
-	for _, way := range ways {
-		var res *result
-		if res, err = way(ctx); err == nil {
+	var first error
+	for i, way := range ways {
+		try, cancel := ctx, context.CancelFunc(func() {})
+		if i == 0 && known == "" {
+			try, cancel = context.WithTimeout(ctx, tryTime)
+		}
+		res, err := way(try)
+		silent := try.Err() != nil && ctx.Err() == nil
+		cancel()
+		if err == nil {
 			var has map[string]json.RawMessage
 			_ = json.Unmarshal(res.Capabilities, &has)
 			return has, nil
 		}
 		var e *askError
-		// The server was there and spoke: the other protocol may do. Not after
-		// a modern error about a header or a capability.
-		if !errors.As(err, &e) || e.reason != whyBadAnswer || e.code == -32020 || e.code == -32021 {
-			break
+		isAsk := errors.As(err, &e)
+		if i > 0 {
+			// The more telling one of the two errors.
+			if isAsk && (e.reason == whyKey || e.versions) {
+				return nil, err
+			}
+			return nil, cmp.Or(first, err)
+		}
+		// The server was there: the other protocol may do. Not after a modern
+		// error about a header or a capability.
+		if !isAsk || e.reason != whyBadAnswer && !silent || e.code == -32020 || e.code == -32021 {
+			return nil, err
+		}
+		if known != "" || e.versions || silent {
+			first = err
 		}
 	}
-	return nil, err
+	return nil, first
 }
 
 func (a *asker) discover(ctx context.Context) (*result, error) {
@@ -238,7 +326,7 @@ func (a *asker) discover(ctx context.Context) (*result, error) {
 			return res, nil
 		}
 	}
-	return nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server speaks MCP %s, Buggregator %s and older", start(strings.Join(res.Versions, ", "), 200), modern)}
+	return nil, &askError{reason: whyBadAnswer, versions: true, text: fmt.Sprintf("the server speaks MCP %s, Buggregator %s and older", start(strings.Join(res.Versions, ", "), 200), modern)}
 }
 
 func (a *asker) initialize(ctx context.Context) (*result, error) {
@@ -253,7 +341,7 @@ func (a *asker) initialize(ctx context.Context) (*result, error) {
 	a.version, a.session = res.Protocol, h.Get("Mcp-Session-Id")
 	resp, err := a.send(ctx, http.MethodPost, a.headers(""), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
 	if err != nil {
-		return nil, &askError{reason: whyNotReached, text: fmt.Sprintf("Buggregator got no answer from %s: %s", a.shown, secrets.Text(reason(err)))}
+		return nil, &askError{reason: whyNotReached, text: fmt.Sprintf("Buggregator got no answer from %s: %s", a.shown, secrets.Text(a.secrets.Text(reason(err))))}
 	}
 	resp.Body.Close()
 	return res, nil
@@ -425,6 +513,7 @@ func (m *Module) refresh(r *http.Request) (any, error) {
 		a.key = srv.keyOf()
 	}
 	m.rec.mu.Unlock()
+	a.secrets = secretsIn(a.key)
 	row.Target = a.shown
 
 	before := map[*listKind]string{}

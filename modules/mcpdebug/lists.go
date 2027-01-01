@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -18,9 +19,14 @@ const (
 	maxVersions     = 20      // kept of one list
 	maxVersionBytes = 8 << 20 // and of their contents, the newest is always kept
 	maxListBytes    = 2 << 20 // of one list; the entries after that keep their names
-	maxListItems    = 10_000  // the others are only counted
+	maxNameBytes    = 1 << 20 // and of those names; the entries after that are only counted
+	maxListItems    = 10_000  // as are those after so many
 	maxOpenPages    = 20      // lists that are being read page by page
+	maxOpenBytes    = 16 << 20
 )
+
+// pagesFor is how long a list waits for its next page.
+var pagesFor = 5 * time.Minute
 
 // listKind is a list a server has.
 type listKind struct {
@@ -133,25 +139,28 @@ type pages struct {
 	bytes int // of what is kept
 	cut   bool
 	at    time.Time
+	over  *time.Timer // nobody asked for the next page
 }
 
 func (p *pages) add(items []listItem) {
 	for _, it := range items {
 		p.count++
 		p.size += it.Size
-		if p.count > maxListItems {
+		if p.bytes+len(it.Item) > maxListBytes && len(it.Item) > len(it.name) {
+			it.Item, p.cut = it.name, true
+		}
+		if p.count > maxListItems || p.bytes+len(it.Item) > maxListBytes+maxNameBytes {
 			p.cut = true
 			continue
 		}
-		if p.bytes += len(it.Item); p.bytes > maxListBytes && len(it.Item) > len(it.name) {
-			p.bytes -= len(it.Item) - len(it.name)
-			it.Item, p.cut = it.name, true
-		}
+		p.bytes += len(it.Item)
+		it.name = nil
 		p.items = append(p.items, it)
 	}
 }
 
-// hash is that of the entries in any order: some servers shuffle them.
+// hash is that of the entries in any order: some servers shuffle them. Of
+// those only counted it knows their number.
 func (p *pages) hash() string {
 	all := make([][sha256.Size]byte, len(p.items))
 	for i, it := range p.items {
@@ -161,6 +170,9 @@ func (p *pages) hash() string {
 	h := sha256.New()
 	for _, one := range all {
 		h.Write(one[:])
+	}
+	if p.count > len(p.items) {
+		fmt.Fprint(h, p.count)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
@@ -185,6 +197,7 @@ func (l *link) listed(c *call, kind *listKind, items []listItem, next string) {
 		if p = r.pages[key+c.cursor]; p == nil {
 			return // the beginning was not seen
 		}
+		p.over.Stop()
 		delete(r.pages, key+c.cursor)
 	}
 	p.add(items)
@@ -196,14 +209,29 @@ func (l *link) listed(c *call, kind *listKind, items []listItem, next string) {
 	if r.pages == nil {
 		r.pages = map[string]*pages{}
 	}
+	if old := r.pages[key+next]; old != nil {
+		old.over.Stop()
+	}
 	r.pages[key+next] = p
-	if len(r.pages) > maxOpenPages {
-		oldest := key + next
+	p.over = time.AfterFunc(pagesFor, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.pages[key+next] == p {
+			delete(r.pages, key+next)
+		}
+	})
+	for {
+		oldest, total := key+next, 0
 		for k, one := range r.pages {
+			total += one.bytes
 			if one.at.Before(r.pages[oldest].at) {
 				oldest = k
 			}
 		}
+		if len(r.pages) <= maxOpenPages && total <= maxOpenBytes {
+			return
+		}
+		r.pages[oldest].over.Stop()
 		delete(r.pages, oldest)
 	}
 }
@@ -234,11 +262,12 @@ func (l *link) hasNone(kind *listKind) {
 }
 
 // saveList stores a list, or that it was seen again, and lets go of the oldest
-// ones.
+// ones. The same entries may come with other sizes, or now with their contents.
 func saveList(ctx context.Context, tx *sql.Tx, l *listRow) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_lists (server_id, kind, target, hash, by, client, first_seen, last_seen, count, size, content, truncated, items)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (server_id, kind, target, hash) DO UPDATE SET by = excluded.by, client = excluded.client, last_seen = excluded.last_seen`,
+		ON CONFLICT (server_id, kind, target, hash) DO UPDATE SET by = excluded.by, client = excluded.client, last_seen = excluded.last_seen,
+			count = excluded.count, size = excluded.size, content = excluded.content, truncated = excluded.truncated, items = excluded.items`,
 		l.ServerID, l.Kind, l.Target, l.Hash, l.By, l.Client, millis(l.Seen), millis(l.Seen), l.Count, l.Size, l.Content, l.Cut, l.Items); err != nil {
 		return err
 	}
