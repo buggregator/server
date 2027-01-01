@@ -24,12 +24,13 @@ const usage = `Usage: buggregator mcp                      bridge an MCP client 
        buggregator mcp attach               say which programs with MCP servers are here
        buggregator mcp attach claude        show the MCP servers of Claude Code in Buggregator
        buggregator mcp attach codex         the same for Codex
+       buggregator mcp attach cursor        the same for Cursor
        buggregator mcp detach               put their settings back
        buggregator mcp repeat <call id>
        buggregator mcp repeat <server> <tool>   make a caught call again
 `
 
-const attachUsage = `Usage: buggregator mcp attach [claude|codex] [options]
+const attachUsage = `Usage: buggregator mcp attach [claude|codex|cursor] [options]
 
 Puts Buggregator between the program and its MCP servers. Shows what it will
 change and asks first. Without a name it says which programs are here.
@@ -37,6 +38,8 @@ change and asks first. Without a name it says which programs are here.
   claude    Claude Code, for this folder only. .mcp.json is not touched
   codex     Codex, for all folders, as it has no settings of your own for one.
             .codex/config.toml of a project is not touched
+  cursor    Cursor, for all folders too. .cursor/mcp.json of a project is not
+            touched
 
   -only     names of servers, with commas between them (default: all but those
             with what looks like a key in their address, which Buggregator stores)
@@ -45,7 +48,7 @@ change and asks first. Without a name it says which programs are here.
   -project  project key in Buggregator (default: default)
 `
 
-const detachUsage = `Usage: buggregator mcp detach [claude|codex] [options]
+const detachUsage = `Usage: buggregator mcp detach [claude|codex|cursor] [options]
 
 Puts back what «buggregator mcp attach» changed: of this program, or of all. Of
 Claude Code it is what was changed for this folder. What you changed since then
@@ -134,7 +137,7 @@ func (c *cli) run(args []string) error {
 		}
 		a := c.agent(rest[0])
 		if len(rest) != 1 || a == nil {
-			return usageError("The program to attach to is one of: claude, codex.\n\n" + attachUsage)
+			return usageError("The program to attach to is one of: claude, codex, cursor.\n\n" + attachUsage)
 		}
 		return c.attach(a)
 	case "detach":

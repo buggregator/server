@@ -259,7 +259,7 @@ func TestTextAgent_ChangedMeanwhile(t *testing.T) {
 	t.Parallel()
 	b := newBox(t)
 	path := b.codexFile("[mcp_servers.files]\ncommand = \"files\"\n")
-	was, err := readText(path)
+	was, err := tomlFormat.read(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestAttach_SaysWhatIsHere(t *testing.T) {
 	if err == nil {
 		t.Error("nothing was attached")
 	}
-	b.has(said, "No program", "claude (Claude Code), codex (Codex)")
+	b.has(said, "No program", "claude (Claude Code), codex (Codex), cursor (Cursor)")
 	b.codexFile("[mcp_servers.a]\ncommand = \"a\"\n")
 	said, _ = b.run("", "attach")
 	b.has(said, "codex    Codex, MCP servers: 1", "buggregator mcp attach codex")
@@ -348,11 +348,12 @@ func TestCodex_FileGone(t *testing.T) {
 func TestCodex_HandInOurWords(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ text, old, new, want, said string }{
-		"comment, no args before": {"[mcp_servers.f]\ncommand = \"f\"\n", `"f"]`, "\"f\", # by hand\n]", "[mcp_servers.f]\ncommand = \"f\"\nargs = [ # by hand\n]\n", "Put back: 1"},
-		"comment after our words": {"[mcp_servers.f]\ncommand = \"f\"\nargs = [\"a\"]\n", `"f", "a"`, "\"f\", # by hand\n\"a\"", "[mcp_servers.f]\ncommand = \"f\"\nargs = [# by hand\n\"a\"]\n", "Put back: 1"},
-		"comment among our words": {"[mcp_servers.f]\ncommand = \"f\"\nargs = [\"a\"]\n", `"--",`, "\"--\", # by hand\n", "", "f: left as it is, there is a comment"},
-		"a comma at the end":      {"[mcp_servers.f]\ncommand = \"f\"\nargs = []\n", `"f"]`, `"f",]`, "[mcp_servers.f]\ncommand = \"f\"\nargs = []\n", "Put back: 1"},
-		"another name":            {"[mcp_servers.f]\ncommand = \"f\"\n", "servers.f]", "servers.g]", "[mcp_servers.g]\ncommand = \"f\"\n", "Put back: 1"},
+		"comment, no args before":            {"[mcp_servers.f]\ncommand = \"f\"\n", `"f"]`, "\"f\", # by hand\n]", "[mcp_servers.f]\ncommand = \"f\"\nargs = [ # by hand\n]\n", "Put back: 1"},
+		"comment after our words":            {"[mcp_servers.f]\ncommand = \"f\"\nargs = [\"a\"]\n", `"f", "a"`, "\"f\", # by hand\n\"a\"", "[mcp_servers.f]\ncommand = \"f\"\nargs = [# by hand\n\"a\"]\n", "Put back: 1"},
+		"comment among our words":            {"[mcp_servers.f]\ncommand = \"f\"\nargs = [\"a\"]\n", `"--",`, "\"--\", # by hand\n", "", "f: left as it is, there is a comment"},
+		"a comma at the end":                 {"[mcp_servers.f]\ncommand = \"f\"\nargs = []\n", `"f"]`, `"f",]`, "[mcp_servers.f]\ncommand = \"f\"\nargs = []\n", "Put back: 1"},
+		"another name":                       {"[mcp_servers.f]\ncommand = \"f\"\n", "servers.f]", "servers.g]", "[mcp_servers.g]\ncommand = \"f\"\n", "Put back: 1"},
+		"another name, a new one of the old": {"[mcp_servers.f]\ncommand = \"f\"\n", "[mcp_servers.f]", "[mcp_servers.f]\ncommand = \"new\"\n[mcp_servers.g]", "[mcp_servers.f]\ncommand = \"new\"\n[mcp_servers.g]\ncommand = \"f\"\n", "Put back: 1"},
 	} {
 		b := newBox(t)
 		path := b.codexFile(c.text)
