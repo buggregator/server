@@ -30,6 +30,7 @@ import (
 	"github.com/buggregator/server/v2/modules/luaplugins"
 	"github.com/buggregator/server/v2/modules/mcpdebug"
 	"github.com/buggregator/server/v2/modules/monolog"
+	"github.com/buggregator/server/v2/modules/mqtt"
 	"github.com/buggregator/server/v2/modules/profiler"
 	"github.com/buggregator/server/v2/modules/proxy"
 	"github.com/buggregator/server/v2/modules/ray"
@@ -288,6 +289,12 @@ func run() bool {
 		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug, cfg.Auth.Enabled))
 		defer mcpDebugMod.Close()
 		registry.Register(mcpDebugMod)
+	}
+	// MQTT: apps reach their broker through us.
+	if enabled.IsEnabled("mqtt") {
+		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages})
+		defer mqttMod.Close()
+		registry.Register(mqttMod)
 	}
 	// Explain this error: a Sentry error to a harnsy project's agents over
 	// h2a, their answers on the event's channel. Off without url + token.

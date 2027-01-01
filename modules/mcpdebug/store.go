@@ -160,6 +160,14 @@ func (m *Module) insert(ctx context.Context, items []write) error {
 			sizes[p.call] += int64(len(p.body))
 		}
 	}
+	for _, w := range items {
+		if t := w.trace; t != nil { // the call may be deleted by now
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO mcp_traces (call_id, trace_id, span_id, trace_by)
+				SELECT ?1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mcp_calls WHERE id = ?1)`, t.call, t.id, t.span, t.by); err != nil {
+				return err
+			}
+		}
+	}
 	var grown int64
 	for id, more := range sizes {
 		// Counted anew: a part may have replaced another one.
@@ -262,6 +270,7 @@ func (m *Module) deleteCalls(ctx context.Context, ids []string) ([]string, error
 	return projects, m.inTx(ctx, func(tx *sql.Tx) error {
 		for _, q := range []struct{ query, list string }{
 			{`DELETE FROM mcp_parts WHERE call_id IN (SELECT value FROM json_each(?))`, list},
+			{`DELETE FROM mcp_traces WHERE call_id IN (SELECT value FROM json_each(?))`, list},
 			{`DELETE FROM mcp_calls WHERE id IN (SELECT value FROM json_each(?))`, list},
 			{`DELETE FROM mcp_runs WHERE id IN (SELECT value FROM json_each(?))
 				AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE run_id = mcp_runs.id AND run_id != '')`, string(marshal(runs))},

@@ -352,6 +352,9 @@ func (a *App) Run() bool {
 	if tcpManager.Off("otlp-grpc") {
 		delete(ports, "otlp_grpc")
 	}
+	if tcpManager.Off("mqtt") {
+		delete(ports, "mqtt")
+	}
 	if otlpSrv == nil {
 		delete(ports, "otlp_http")
 	}

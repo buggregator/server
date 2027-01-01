@@ -129,6 +129,7 @@ More setups (Spiral, WordPress, Magento, Docker Compose, Kubernetes): [Getting s
 | `9912` | VarDumper (not on Windows) |
 | `9913` | Monolog |
 | `8080` | HTTP proxy |
+| `1883` | MQTT, with `MQTT_UPSTREAM` set to your broker |
 | `4317` | OpenTelemetry (OTLP/gRPC) |
 | `4318` | OpenTelemetry (OTLP/HTTP; port `8000` takes it too) |
 
