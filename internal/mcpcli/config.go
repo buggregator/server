@@ -90,17 +90,20 @@ func (e entry) missing(other entry) []string {
 	return names
 }
 
-// settings are the MCP servers Claude Code has in a folder.
+// settings are the MCP servers an agent has in a folder.
 type settings struct {
-	path     string // of .claude.json
-	dir      string // the folder, as Claude Code names it there
+	path     string // of the file we change
+	dir      string // the folder, as Claude Code names it there, "" for others
 	local    map[string]entry
 	project  map[string]entry
 	user     map[string]entry
 	rejected []string // names of .mcp.json the person said no to
+
+	text *text             // the file, where we change its text
+	over map[string]string // servers that other files lay over those of the user, and the file
 }
 
-// find is the entry Claude Code takes for a name.
+// find is the entry the agent takes for a name.
 func (s *settings) find(name string) (e entry, from string) {
 	if e = s.local[name]; e != nil {
 		return e, fromLocal

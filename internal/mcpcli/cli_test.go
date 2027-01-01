@@ -184,7 +184,7 @@ func (b *box) cli() *cli {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	c := &cli{getenv: func(n string) string { return b.env[n] }, goos: runtime.GOOS, claude: exe, exe: exe, home: b.home, cwd: b.dir, version: "test"}
+	c := &cli{getenv: func(n string) string { return b.env[n] }, goos: runtime.GOOS, claude: exe, exe: exe, home: b.home, cwd: b.dir, etc: filepath.Join(filepath.Dir(b.home), "etc"), version: "test"}
 	for _, name := range []string{"PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR"} {
 		if v := os.Getenv(name); v != "" {
 			c.environ = append(c.environ, name+"="+v)

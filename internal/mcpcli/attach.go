@@ -29,18 +29,20 @@ type change struct {
 	was    entry
 	now    entry
 	rec    *record
-	shown  string // for the person
-	url    string // of an HTTP server, "" for a program
-	server string // its name in Buggregator
-	known  bool   // Buggregator has it already
-	there  bool   // it answered us
+	shown  string   // for the person
+	url    string   // of an HTTP server, "" for a program
+	server string   // its name in Buggregator
+	known  bool     // Buggregator has it already
+	there  bool     // it answered us
+	tap    []string // what stands before the command of a program, its own name left out
+	forget func()   // takes an HTTP server out of Buggregator again
 }
 
 // left is an entry that stays, and why.
 type left struct{ name, why string }
 
-func (c *cli) attach() error {
-	s, err := c.settings()
+func (c *cli) attach(a agent) error {
+	s, err := a.settings()
 	if err != nil {
 		return err
 	}
@@ -51,7 +53,7 @@ func (c *cli) attach() error {
 	if err := c.api.check(); err != nil {
 		return err
 	}
-	changes, stay, err := c.plan(s, st)
+	changes, stay, err := c.plan(a, s, st)
 	if err != nil {
 		return err
 	}
@@ -59,37 +61,27 @@ func (c *cli) attach() error {
 		c.say("  %s: left as it is, %s", l.name, l.why)
 	}
 	if len(changes) == 0 {
-		c.say("Nothing to change in %s.", s.dir)
+		c.say("Nothing to change in %s.", s.where())
 		return nil
 	}
-	c.say("Claude Code in %s will reach these servers through Buggregator:", s.dir)
+	c.say("%s%s will reach these servers through Buggregator:", a.title(), s.inDir(" in "+s.dir))
 	places := map[string]string{fromLocal: "your settings for this folder", fromProject: ".mcp.json", fromUser: "your settings for all folders"}
-	copied := false
 	for _, ch := range changes {
 		c.say("  %s (%s)\n    %s", ch.name, places[ch.from], ch.shown)
-		copied = copied || ch.from == fromProject && (ch.was["env"] != nil || ch.was["headers"] != nil)
 	}
-	c.say("Only your own settings for this folder in %s change, .mcp.json stays as it is.", s.path)
-	c.say("Servers of plugins and connectors of claude.ai are not touched.")
-	if slices.ContainsFunc(changes, func(ch *change) bool { return ch.from == fromProject }) {
-		c.say("Claude Code will not ask you again whether to trust the servers of .mcp.json listed here.")
-	}
-	if copied {
-		c.say("Keys written out in .mcp.json are copied into that file and nowhere else; ${VARIABLES} stay as they are.")
-	}
-	if c.inSession() {
-		return errInSession
+	if err := a.tell(s, changes); err != nil {
+		return err
 	}
 	if !c.agrees(context.Background(), "Change the settings?") {
 		c.say("Nothing is changed.")
 		return errSaid
 	}
-	if err := c.mayWrite(); err != nil {
+	if err := a.mayWrite(); err != nil {
 		return err
 	}
 	done := 0
 	for _, ch := range changes {
-		switch why, err := c.apply(st, ch); {
+		switch why, err := c.apply(a, st, ch); {
 		case err != nil:
 			c.say("%d of %d changed.", done, len(changes))
 			return fmt.Errorf("%s: %w", ch.name, err)
@@ -99,18 +91,15 @@ func (c *cli) attach() error {
 			done++
 		}
 	}
-	c.say("%d of %d changed. Start Claude Code again in this folder to use them.", done, len(changes))
-	c.say("To put everything back: buggregator mcp detach")
+	c.say("%d of %d changed. Start %s again%s to use them.", done, len(changes), a.title(), s.inDir(" in this folder"))
+	c.say("To put everything back: buggregator mcp detach %s", a.word())
 	if done == 0 {
 		return errSaid
 	}
 	return nil
 }
 
-// A name Claude Code takes, and no option of its command line.
-var goodName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
-
-func (c *cli) plan(s *settings, st *state) (changes []*change, stay []left, err error) {
+func (c *cli) plan(a agent, s *settings, st *state) (changes []*change, stay []left, err error) {
 	known, err := c.api.servers()
 	if err != nil {
 		return nil, nil, err
@@ -120,8 +109,9 @@ func (c *cli) plan(s *settings, st *state) (changes []*change, stay []left, err 
 		return nil, nil, err
 	}
 	for _, name := range c.only {
-		if e, _ := s.find(name); e == nil {
-			return nil, nil, fmt.Errorf("there is no server «%s» in the settings of Claude Code for %s", name, s.dir)
+		e, _ := s.find(name)
+		if r := st.find(c.goos, s, name); e == nil && (r == nil || r.Before == nil) { // else it is told below
+			return nil, nil, fmt.Errorf("there is no server «%s» in the settings of %s: %s", name, a.title(), s.where())
 		}
 	}
 	for _, name := range s.names() {
@@ -129,20 +119,21 @@ func (c *cli) plan(s *settings, st *state) (changes []*change, stay []left, err 
 			continue
 		}
 		e, from := s.find(name)
-		ch := &change{name: name, from: from, was: e, rec: &record{Config: s.path, Dir: s.dir, Name: name, From: from}}
+		ch := &change{name: name, from: from, was: e, rec: &record{Agent: a.word(), Config: s.path, Dir: s.dir, Name: name, From: from}, forget: func() {}}
 		r := st.find(c.goos, s, name)
 		why := ""
 		switch {
 		case r != nil && r.Before != nil:
 			why = "the last change of it was not finished: run «buggregator mcp detach» first"
-		case r != nil && r.Wrote == e.hash():
+		case r != nil && a.ours(r, e):
 			why = "it goes through Buggregator already"
-		case !goodName.MatchString(name):
-			why = "Claude Code takes no such name for a server of your own"
-		case from == fromProject && slices.Contains(s.rejected, name):
-			why = "you told Claude Code not to use it"
 		default:
-			why = c.planOne(ch, self, &known)
+			if why = a.refuses(s, name, e, from); why == "" {
+				why = c.planOne(ch, self, &known)
+			}
+			if why == "" {
+				why = a.fits(s, ch)
+			}
 		}
 		if why != "" {
 			stay = append(stay, left{name, why})
@@ -203,11 +194,12 @@ func (c *cli) planProgram(ch *change, self string) (why string) {
 	if ch.server = mcpwire.Name(ch.name); ch.server == "" {
 		ch.server = mcptap.NameOf(command, environ)
 	}
-	args := []string{"mcp-tap", "-name", ch.server, "-to", c.api.base}
+	ch.tap = []string{"mcp-tap", "-name", ch.server, "-to", c.api.base}
 	if c.project != "default" {
-		args = append(args, "-project", c.project)
+		ch.tap = append(ch.tap, "-project", c.project)
 	}
-	ch.now = ch.was.with(map[string]any{"command": self, "args": append(append(args, "--"), command...)})
+	ch.tap = append(ch.tap, "--")
+	ch.now = ch.was.with(map[string]any{"command": self, "args": slices.Concat(ch.tap, command)})
 	ch.rec.NoArgs = ch.was["args"] == nil
 	ch.shown = "buggregator mcp-tap will stand before the command: " + strings.Join(mcptap.Shown(command, environ), " ")
 	return ""
@@ -356,139 +348,84 @@ func look(address, kind string) int {
 
 // apply makes one change. why tells that it was not made, for a reason of the
 // server; an error ends the command.
-func (c *cli) apply(st *state, ch *change) (why string, err error) {
+func (c *cli) apply(a agent, st *state, ch *change) (why string, err error) {
 	if ch.url != "" && ch.from == fromProject {
 		if why := ch.look(); why != "" {
 			return why, nil
 		}
 	}
-	forget := func() {}
 	if ch.url != "" && !ch.known {
-		if why, forget, err = c.introduce(ch); why != "" || err != nil {
+		if why, err = c.introduce(ch); why != "" || err != nil {
 			return why, err
 		}
 	}
-	s, err := c.settings() // after all that takes time
+	s, err := a.settings() // after all that takes time
 	if err != nil {
-		forget()
+		ch.forget()
 		return "", err
 	}
 	if e, from := s.find(ch.name); from != ch.from || e.hash() != ch.was.hash() {
-		forget()
+		ch.forget()
 		return "it was changed meanwhile", nil
 	}
 	if old := st.find(c.goos, s, ch.name); old != nil { // of an entry that is no more
 		st.drop(old)
 	}
-	ch.rec.Wrote = ch.now.hash()
-	var out entry // what is taken out for the new one
-	if ch.from == fromLocal {
-		out = ch.was
-		ch.rec.Before = out
-	}
-	st.Entries = append(st.Entries, ch.rec)
-	if err := st.save(); err != nil {
-		forget()
-		return "", err
-	}
-	now, err := c.write(ch.name, out, ch.now, st)
-	if err != nil {
-		if !errors.Is(err, errUnsure) { // all is as it was
-			forget()
-			st.drop(ch.rec)
-			err = errors.Join(err, st.save())
-		}
-		return "", err
-	}
-	c.tellMissing(ch.name, ch.now, now)
-	ch.rec.Wrote, ch.rec.Before = now.hash(), nil
-	return "", st.save()
-}
-
-func (c *cli) tellMissing(name string, wanted, now entry) {
-	if lost := wanted.missing(now); len(lost) > 0 {
-		c.say("  %s: Claude Code did not keep as it was: %s", name, strings.Join(lost, ", "))
-	}
-}
-
-// errUnsure: the settings are not as they were, or cannot be read. What we know
-// stays in our file, for detach.
-var errUnsure = errors.New("the settings of Claude Code may be half changed")
-
-// write puts an entry in, in place of out when that is not nil, and gives it as
-// it stands there then. Claude Code may fail after it has written, so what
-// stands in the settings decides, not its exit code. After an error that is not
-// errUnsure they are as they were.
-func (c *cli) write(name string, out, in entry, st *state) (now entry, err error) {
-	unsure := func(err error) error {
-		return fmt.Errorf("%w (%w). What was there is kept in %s: run «buggregator mcp detach»", errUnsure, err, st.path)
-	}
-	if out != nil {
-		failed := c.removeLocal(name)
-		if now, err = c.localNow(name); err != nil {
-			return nil, unsure(err)
-		}
-		if now != nil {
-			if failed == nil {
-				failed = errors.New("claude mcp remove left it there")
-			}
-			if now.hash() != out.hash() {
-				return nil, unsure(failed)
-			}
-			return nil, failed
-		}
-	}
-	failed := c.addLocal(name, in)
-	if now, err = c.localNow(name); err != nil {
-		return nil, unsure(err)
-	}
-	if now != nil {
-		return now, nil
-	}
-	if failed == nil {
-		failed = errors.New("claude mcp add-json did not write it")
-	}
-	if out == nil {
-		return nil, failed
-	}
-	_ = c.addLocal(name, out)
-	if now, err = c.localNow(name); err != nil || now.hash() != out.hash() {
-		return nil, unsure(failed)
-	}
-	return nil, failed
+	return a.put(s, st, ch)
 }
 
 // introduce adds an HTTP server to Buggregator and looks whether it reaches it:
 // Buggregator in Docker has another 127.0.0.1.
-func (c *cli) introduce(ch *change) (why string, forget func(), err error) {
+func (c *cli) introduce(ch *change) (why string, err error) {
 	ctx := context.Background()
 	var s apiServer
 	err = c.api.do(ctx, "PUT", "/api/mcp/servers/"+ch.server, map[string]string{"url": ch.url, "project": c.project}, &s)
-	forget = func() { _ = c.api.do(ctx, "DELETE", "/api/mcp/servers/"+s.ID, nil, nil) }
+	forget := func() { _ = c.api.do(ctx, "DELETE", "/api/mcp/servers/"+s.ID, nil, nil) }
 	if status := statusOf(err); status == http.StatusBadRequest || status == http.StatusConflict {
-		return "Buggregator does not take it: " + err.Error(), nil, nil
+		return "Buggregator does not take it: " + err.Error(), nil
+	}
+	if err == nil {
+		ch.forget = forget
 	}
 	if err != nil || !ch.there {
-		return "", forget, err
+		return "", err
 	}
 	err = c.api.do(ctx, "POST", "/api/mcp/refresh", map[string]string{"server": s.ID}, nil)
 	if err != nil && strings.Contains(err.Error(), "leads back to Buggregator") {
 		forget()
-		return "it goes through Buggregator already", nil, nil
+		return "it goes through Buggregator already", nil
 	}
 	if reasonOf(err) == "not_reached" {
 		forget()
-		return "Buggregator does not reach " + ch.url + " while this terminal does (for a Buggregator in Docker write host.docker.internal): " + err.Error(), nil, nil
+		return "Buggregator does not reach " + ch.url + " while this terminal does (for a Buggregator in Docker write host.docker.internal): " + err.Error(), nil
 	}
-	return "", forget, nil // what else is wrong, the agent would see too
+	return "", nil // what else is wrong, the agent would see too
 }
 
-func (c *cli) detach() error {
+// detach puts back what attach changed: of the agent of this word, or of all.
+func (c *cli) detach(word string) error {
 	st, err := c.readState()
 	if err != nil {
 		return err
 	}
-	s, err := c.settings()
+	var agents []agent
+	for _, a := range c.agents() {
+		if word == a.word() || word == "" && slices.ContainsFunc(st.Entries, func(r *record) bool { return r.Agent == a.word() }) {
+			agents = append(agents, a)
+		}
+	}
+	if len(agents) == 0 {
+		agents = []agent{&claude{c}}
+	}
+	var failed []error
+	for _, a := range agents { // one that fails does not keep the others
+		failed = append(failed, c.detachFrom(a, st))
+	}
+	return errors.Join(failed...)
+}
+
+func (c *cli) detachFrom(a agent, st *state) error {
+	s, err := a.settings()
 	if err != nil {
 		return err
 	}
@@ -496,109 +433,40 @@ func (c *cli) detach() error {
 	others := map[string]bool{}
 	for _, r := range st.Entries {
 		switch {
+		case r.Agent != a.word():
 		case !r.in(c.goos, s):
-			others[r.Dir] = true
+			others[firstOf(r.Dir, r.Config)] = true
 		case c.wants(r.Name):
 			mine = append(mine, r)
 		}
 	}
 	if len(mine) == 0 {
-		c.say("Nothing to put back in %s.", s.dir)
+		c.say("Nothing to put back in %s.", s.where())
 	}
-	for _, r := range mine {
-		if old, _ := r.undo(s.local[r.Name]); old != nil {
-			if err := c.mayWrite(); err != nil {
-				return err
-			}
-			break
-		}
+	if err := a.beforeBack(s, mine); err != nil {
+		return err
 	}
 	done := 0
 	for _, r := range mine {
-		now, err := c.localNow(r.Name) // the person may have changed it meanwhile
-		if err != nil {
-			return err
-		}
-		old, why := r.undo(now)
-		if why != "" {
-			c.say("  %s: left as it is, %s", r.Name, why)
-			r.Before = nil // the person has an entry of their own, or wants none
-			if now == nil {
-				st.drop(r)
-			}
-			if err := st.save(); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := c.putBack(st, r, now, old); err != nil {
+		switch why, err := a.takeBack(st, r); {
+		case err != nil:
 			return fmt.Errorf("%s: %w", r.Name, err)
+		case why != "":
+			c.say("  %s: left as it is, %s", r.Name, why)
+		default:
+			done++
 		}
-		done++
 	}
 	if done > 0 {
-		c.say("Put back: %d. Start Claude Code again in this folder.", done)
+		c.say("Put back: %d. Start %s again%s.", done, a.title(), s.inDir(" in this folder"))
 		c.say("The servers and their calls stay in Buggregator.")
 	}
-	for dir := range others {
-		c.say("There are changed entries in %s too: run «buggregator mcp detach» there.", filepath.FromSlash(dir))
+	for place := range others {
+		if s.dir == "" {
+			c.say("There are changed entries in %s too: run «buggregator mcp detach» with the environment of that %s.", place, a.title())
+			continue
+		}
+		c.say("There are changed entries in %s too: run «buggregator mcp detach» there.", filepath.FromSlash(place))
 	}
 	return nil
-}
-
-// undo is the entry to put back in place of now, nil for none; why tells that
-// now is to stay.
-func (r *record) undo(now entry) (old entry, why string) {
-	switch {
-	case now == nil && r.Before != nil:
-		return r.Before, ""
-	case now == nil:
-		return nil, "you removed it from the settings of this folder"
-	case r.Before != nil && len(now.missing(r.Before)) == 0:
-		return nil, "" // the change was never made, or is undone already
-	}
-	old, ours := r.old(now)
-	switch {
-	case ours && now.hash() == r.Wrote:
-	case ours && r.Before != nil && len(old.missing(r.Before)) == 0:
-		// We did not come to note how Claude Code wrote it.
-		old = r.Before
-	default:
-		return nil, "you changed it since «attach». To be rid of it: claude mcp remove -s local " + r.Name
-	}
-	if r.From != fromLocal {
-		return nil, ""
-	}
-	return old, ""
-}
-
-// putBack undoes one change. now is what stands there.
-func (c *cli) putBack(st *state, r *record, now, old entry) error {
-	switch {
-	case old != nil:
-		r.Before = old
-		if err := st.save(); err != nil {
-			return err
-		}
-		got, err := c.write(r.Name, now, old, st)
-		if err != nil {
-			if !errors.Is(err, errUnsure) && now != nil { // ours stands there still
-				r.Before = nil
-				err = errors.Join(err, st.save())
-			}
-			return err
-		}
-		c.tellMissing(r.Name, old, got)
-	case r.Before == nil:
-		failed := c.removeLocal(r.Name)
-		left, err := c.localNow(r.Name)
-		if err != nil {
-			return err
-		}
-		if left != nil {
-			return errors.Join(errors.New("it is still in the settings"), failed)
-		}
-	}
-	st.drop(r)
-	return st.save()
 }

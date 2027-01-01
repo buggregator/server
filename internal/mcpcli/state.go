@@ -3,6 +3,7 @@ package mcpcli
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,15 +13,19 @@ import (
 // record is one entry attach wrote. There are no keys in it, but for Before
 // and an address the person chose to have stored.
 type record struct {
-	Config string `json:"config"` // the .claude.json it stands in
-	Dir    string `json:"dir"`    // and the folder there
+	Agent  string `json:"agent"`         // the word of the agent
+	Config string `json:"config"`        // the file it stands in
+	Dir    string `json:"dir,omitempty"` // and the folder there, for Claude Code
 	Name   string `json:"name"`
 	From   string `json:"from"`   // where the entry it hides or replaces stood
 	Server string `json:"server"` // the name in Buggregator
 	Wrote  string `json:"wrote"`  // the hash of what we wrote
-	// URL and NoArgs are what the new entry does not tell of the old one.
+	// URL and NoArgs are what the new entry does not tell of the old one. In a
+	// file whose text we change, URL is as it was written there, quotes included.
 	URL    string `json:"url,omitempty"`
 	NoArgs bool   `json:"no_args,omitempty"`
+	// Tap is how many words of args stand before the old command in such a file.
+	Tap int `json:"tap,omitempty"`
 	// Before is the whole old entry, only while it is taken out and not written
 	// anew: a crash there would lose it.
 	Before entry `json:"before,omitempty"`
@@ -44,35 +49,45 @@ func (c *cli) readState() (*state, error) {
 		return nil, fmt.Errorf("%s was written by a newer Buggregator: use that one", s.path)
 	}
 	s.Version = 1
+	for _, r := range s.Entries {
+		r.Agent = firstOf(r.Agent, "claude") // the first to be attached had no name there
+	}
 	return s, nil
 }
 
-// save writes the file beside the old one first, so that there is always one.
 func (s *state) save() error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, "mcp-attach-*") // 0600
+	return writeFile(s.path, append(raw, '\n'), 0o600)
+}
+
+// writeFile writes the file beside the old one first, so that there is always
+// one.
+func writeFile(path string, raw []byte, mode fs.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*") // 0600
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(append(raw, '\n'))
+	_, err = f.Write(raw)
 	if err == nil {
 		err = f.Sync()
 	}
 	if closed := f.Close(); err == nil {
 		err = closed
 	}
+	if err == nil && mode != 0o600 {
+		err = os.Chmod(f.Name(), mode)
+	}
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), s.path)
+	return os.Rename(f.Name(), path)
 }
 
 func (s *state) find(goos string, of *settings, name string) *record {

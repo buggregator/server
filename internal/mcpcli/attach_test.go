@@ -267,6 +267,7 @@ func TestAttach_WriteFails(t *testing.T) {
 	b.has(said, "disk full", "buggregator mcp detach")
 	delete(b.env, "FAKE_FAIL")
 	b.has(b.must("", "attach", "claude", "-yes"), "files: ", "buggregator mcp detach")
+	b.has(b.must("", "attach", "claude", "-yes", "-only", "files"), "files: ", "buggregator mcp detach")
 	b.must("", "detach")
 	if got := b.local()["files"]; got.hash() != was {
 		t.Errorf("files = %s", got)
@@ -347,7 +348,7 @@ func TestAttach_WindowsCommand(t *testing.T) {
 
 func TestCommand_Words(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"atach"}, {"attach"}, {"attach", "cursor"}, {"-x"}, {"detach", "all", "of"}, {"repeat"}, {"repeat", "a", "b", "c"}, {"attach", "claude", "-nope"}} {
+	for _, args := range [][]string{{"atach"}, {"attach", "nobody"}, {"attach", "claude", "codex"}, {"detach", "nobody"}, {"-x"}, {"detach", "all", "of"}, {"repeat"}, {"repeat", "a", "b", "c"}, {"attach", "claude", "-nope"}} {
 		b := newBox(t)
 		_, err := b.run("", args...)
 		if _, ok := err.(usageError); !ok {
