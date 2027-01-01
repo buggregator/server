@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -359,5 +360,20 @@ func TestMCP_EventDelete(t *testing.T) {
 				t.Errorf("IsError = %v, text = %q; want an error %q", result.IsError, text, want)
 			}
 		})
+	}
+}
+
+// An agent connected to us learns at initialize what is here; the tools named
+// there must exist, also on a read-only server.
+func TestInstructions(t *testing.T) {
+	db, store, _ := setupDB(t)
+	got := connectMCP(t, db, store).InitializeResult().Instructions
+	if got == "" || len(got) > 1000 {
+		t.Fatalf("%d bytes of instructions, want some and at most 1000", len(got))
+	}
+	for _, tool := range []string{"events_list", "event_get"} {
+		if !strings.Contains(got, tool) || !slices.Contains(mcpserver.ReadTools, tool) {
+			t.Errorf("%s: not named, or not a tool of a read-only server", tool)
+		}
 	}
 }
