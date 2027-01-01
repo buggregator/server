@@ -371,7 +371,7 @@ func TestInstructions(t *testing.T) {
 	if got == "" || len(got) > 1000 {
 		t.Fatalf("%d bytes of instructions, want some and at most 1000", len(got))
 	}
-	for _, tool := range []string{"events_list", "event_get"} {
+	for _, tool := range []string{"events_list", "event_get", "logs_list", "traces_list"} {
 		if !strings.Contains(got, tool) || !slices.Contains(mcpserver.ReadTools, tool) {
 			t.Errorf("%s: not named, or not a tool of a read-only server", tool)
 		}

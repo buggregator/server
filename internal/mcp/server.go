@@ -26,9 +26,9 @@ const instructions = "Buggregator is the local debugging server of this project.
 	"It holds what the running app really did: errors with stack traces, logs, dumps, mails and SMS it sent, " +
 	"HTTP requests and their answers, traces with SQL queries, profiles. " +
 	"When something fails, is not delivered or behaves unlike the code says, look here first, before you read code or add prints: " +
-	"call events_list, then event_get for one event. " +
-	"After a fix, run the app again and check the new event here. " +
-	"Nothing here about the problem means the app does not report to Buggregator yet, not that nothing happened."
+	"events_list, then event_get, for errors, dumps, mails and HTTP; logs_list for logs; traces_list for requests and SQL. " +
+	"After a fix, run the app again and check the new data here. " +
+	"Nothing in any of them may mean that the app does not report here yet or that the data was cleared, not that nothing happened."
 
 // NewServer creates an MCP server with all Buggregator tools and
 // resources registered, plus the tools of the given providers.
