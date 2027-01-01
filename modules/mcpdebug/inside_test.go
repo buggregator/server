@@ -314,7 +314,15 @@ func TestInside_ByTime(t *testing.T) {
 
 // TestInside_NotWhileAsked: the time a person thought is not of the call.
 func TestInside_NotWhileAsked(t *testing.T) {
+	for _, names := range []bool{false, true} {
+		t.Run(fmt.Sprint("names only ", names), func(t *testing.T) { notWhileAsked(t, names) })
+	}
+}
+
+func notWhileAsked(t *testing.T, names bool) {
 	s := newInsideStand(t)
+	srv, _, _ := s.m.find("shop")
+	srv.keep = !names
 	from := s.now
 	s.answer = `{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"a":{}},"requestState":"s"}}`
 	s.post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay"}}`)
@@ -373,4 +381,48 @@ func TestInside_WithoutSentry(t *testing.T) {
 	s.post(callOrders)
 	v := s.api("GET", "calls/"+at(s.call(), "call", "id").(string)+"/inside", 200)
 	check(t, v, nil, "tie")
+}
+
+// TestInside_BigAgentTrace: one agent trace covers many calls. Each call still
+// shows its own items, however many the others have.
+func TestInside_BigAgentTrace(t *testing.T) {
+	s := newInsideStand(t)
+	var ids []string
+	for i := range 6 {
+		span := fmt.Sprintf("c7ad6b71692033%02x", i+1)
+		id, from := s.tool(fmt.Sprintf("tool%d", i), "00-"+agentTrace+"-"+span+"-01")
+		ids = append(ids, id)
+		for j := range 80 {
+			s.log(fmt.Sprintf("log-%d-%d", i, j), agentTrace, span, from.Add(time.Duration(j)*time.Millisecond))
+		}
+	}
+	for i, id := range ids {
+		v := s.api("GET", "calls/"+id+"/inside", 200)
+		if n := len(at(v, "items").([]any)); n != 80 {
+			t.Errorf("call %d: %d items of 80, tie %v, truncated %v", i, n, at(v, "tie"), at(v, "truncated"))
+		}
+	}
+}
+
+// TestInside_TooManySpans: over what is read of a trace, its requests still tell
+// the way up, and the answer says that something is missing, also when nothing
+// is left for a call.
+func TestInside_TooManySpans(t *testing.T) {
+	s := newInsideStand(t)
+	id, from := s.tool("find", agentParent)
+	other, _ := s.tool("pay", "00-"+agentTrace+"-c7ad6b7169203332-01")
+	s.exec(`INSERT INTO sentry_spans (id, span_id, trace_id, parent_span_id, start_ts) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20001)
+		SELECT 's' || i, 's' || i, ?, 'aaaaaaaaaaaaaaaa', ? FROM n`, agentTrace, iso(from))
+	s.transaction("request", agentTrace, "aaaaaaaaaaaaaaaa", agentSpan, from.Add(5*time.Millisecond))
+	s.log("late", agentTrace, "aaaaaaaaaaaaaaaa", from.Add(3*time.Second))
+	v, got := s.inside(id)
+	if got != "request 1, late 2" {
+		t.Errorf("inside %q", got)
+	}
+	check(t, v, true, "truncated")
+	v, got = s.inside(other)
+	if got != "" {
+		t.Errorf("inside the other %q", got)
+	}
+	check(t, v, true, "truncated")
 }

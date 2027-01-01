@@ -28,6 +28,9 @@ type Period = sentry.Period
 type Input struct {
 	UUID, TraceID, RequestID string
 	At                       string // RFC 3339 or unix seconds
+	// Only, with TraceID, are the items to read (Item.ID), as picked from
+	// ReadTrace: the limits count these alone.
+	Only []string
 	// Periods takes all that happened in them, by time only: there is no window
 	// around. Sorted, apart from each other.
 	Periods   []Period
@@ -131,6 +134,7 @@ type correlation struct {
 	project string
 	// tiedProjectsOnly: see Input.
 	tiedProjectsOnly bool
+	only             []string // see Input
 	// sentry: the Sentry tables are there (sentry.HasSignals). Without them
 	// only the feed is read.
 	sentry bool
@@ -179,7 +183,7 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 		window = min(max(*in.WindowSec, 0), MaxWindow)
 	}
 
-	c := &correlation{db: db, project: in.Project, tiedProjectsOnly: in.TiedProjectsOnly, items: map[string]*Item{}}
+	c := &correlation{db: db, project: in.Project, tiedProjectsOnly: in.TiedProjectsOnly, only: in.Only, items: map[string]*Item{}}
 	var err error
 	if c.sentry, err = sentry.HasSignals(ctx, db); err != nil {
 		return nil, fmt.Errorf("failed to look for the Sentry tables: %w", err)
@@ -374,9 +378,16 @@ func (c *correlation) anchor(ctx context.Context, in Input) (float64, error) {
 }
 
 func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
-	cond, args := "SELECT uuid FROM event_facets WHERE key = ? AND value = ?", []any{event.FacetTrace, traceID}
+	cond, args := feedOfTrace(traceID, c.sentry)
+	if c.only != nil {
+		list, err := json.Marshal(c.only)
+		if err != nil {
+			return err
+		}
+		cond, args = "SELECT value FROM json_each(?)", []any{string(list)}
+	}
 	if c.sentry {
-		signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center)
+		signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center, c.only)
 		if err != nil {
 			return fmt.Errorf("failed to read trace %s: %w", traceID, err)
 		}
@@ -384,9 +395,6 @@ func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
 		for _, s := range signals {
 			c.add(signalItem(s), ByTrace)
 		}
-		cond += ` UNION SELECT event_id FROM sentry_error_events WHERE trace_id = ?
-			UNION SELECT profile_uuid FROM sentry_transactions WHERE trace_id = ? AND profile_uuid IS NOT NULL`
-		args = append(args, traceID, traceID)
 	}
 	// Feed events: those that carry the id, the trace's exceptions (already
 	// here from their table, this tells which are in the feed) and profiles.
@@ -401,6 +409,17 @@ func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
 		c.add(it, ByTrace)
 	}
 	return nil
+}
+
+// feedOfTrace selects the uuids of a trace's feed events.
+func feedOfTrace(traceID string, hasSentry bool) (string, []any) {
+	query, args := "SELECT uuid FROM event_facets WHERE key = ? AND value = ?", []any{event.FacetTrace, traceID}
+	if hasSentry {
+		query += ` UNION SELECT event_id FROM sentry_error_events WHERE trace_id = ?
+			UNION SELECT profile_uuid FROM sentry_transactions WHERE trace_id = ? AND profile_uuid IS NOT NULL`
+		args = append(args, traceID, traceID)
+	}
+	return query, args
 }
 
 // around returns the periods of window seconds around each moment, those that

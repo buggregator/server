@@ -3,6 +3,7 @@ package sentry
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,15 +56,31 @@ func HasSignals(ctx context.Context, db *sql.DB) (bool, error) {
 
 // TraceSignals reads a trace's exceptions, transactions, failed spans and
 // logs. project narrows it when given; center (unix seconds, 0 = none) is
-// where rows are kept when a kind has too many, which truncated reports.
-func TraceSignals(ctx context.Context, db *sql.DB, traceID, project string, center float64) (out []Signal, truncated bool, err error) {
+// where rows are kept when a kind has too many, which truncated reports. only,
+// when given, are the ids to read (Signal.ID), the rest of the trace does not count.
+func TraceSignals(ctx context.Context, db *sql.DB, traceID, project string, center float64, only []string) (out []Signal, truncated bool, err error) {
 	cond, args := "x.trace_id = ?", []any{traceID}
+	byID := ""
+	if only != nil {
+		list, err := json.Marshal(only)
+		if err != nil {
+			return nil, false, err
+		}
+		// The unary + keeps the index on the trace out of it: it may be a long one.
+		cond, args = "+x.trace_id = ?", append(args, string(list))
+		byID = " AND %s IN (SELECT value FROM json_each(?))"
+	}
 	pc, pa := traceProjectClause(project, "x.project_id")
-	cond, args = cond+pc, append(args, pa...)
-	for _, read := range []func(context.Context, *sql.DB, string, []any, float64) ([]Signal, bool, error){
-		readExceptions, readTransactions, readFailedSpans, readLogs,
-	} {
-		list, more, err := read(ctx, db, cond, args, center)
+	args = append(args, pa...)
+	for _, kind := range []struct {
+		id   string
+		read func(context.Context, *sql.DB, string, []any, float64) ([]Signal, bool, error)
+	}{{"x.event_id", readExceptions}, {"x.id", readTransactions}, {"x.id", readFailedSpans}, {"x.id", readLogs}} {
+		cond := cond
+		if byID != "" {
+			cond += fmt.Sprintf(byID, kind.id)
+		}
+		list, more, err := kind.read(ctx, db, cond+pc, args, center)
 		if err != nil {
 			return nil, false, err
 		}
@@ -240,9 +257,7 @@ func readSignals(ctx context.Context, db *sql.DB, kind, query string, args []any
 		if duration.Valid {
 			s.DurationMS = &duration.Int64
 		}
-		if s.Start = parseTS(start.String); s.Start.IsZero() {
-			s.Start = parseWhen(strings.Replace(received.String, " ", "T", 1))
-		}
+		s.Start = signalStart(start.String, received.String)
 		if s.End = parseTS(end.String); s.End.Before(s.Start) {
 			s.End = s.Start
 		}
@@ -251,41 +266,81 @@ func readSignals(ctx context.Context, db *sql.DB, kind, query string, args []any
 	return out, false, rows.Err()
 }
 
-// maxTraceSpans bounds what TraceSpans reads of one trace.
-const maxTraceSpans = 20_000
+// maxTraceRows bounds what ReadTraceTree reads of each kind.
+const maxTraceRows = 20_000
 
-// Spans is how the spans of a trace hang together.
-type Spans struct {
-	Parent map[string]string // span id → its parent, "" for a root
-	Of     map[string]string // transaction (Signal.ID) → its own span id
+// TraceTree is a whole trace without its contents: where each signal hangs.
+type TraceTree struct {
+	Rows      []TraceRow
+	Parent    map[string]string // span id → its parent, "" for a root
+	Of        map[string]string // transaction (Signal.ID) → its own span id
+	Truncated bool              // some kind has more than maxTraceRows
 }
 
-// TraceSpans reads the spans and transactions of a trace, for the way from a
-// signal up to a span somebody else opened. HasSignals must be true.
-func TraceSpans(ctx context.Context, db *sql.DB, traceID string) (*Spans, error) {
-	s := &Spans{Parent: map[string]string{}, Of: map[string]string{}}
-	rows, err := db.QueryContext(ctx, `SELECT '', COALESCE(span_id, ''), COALESCE(parent_span_id, '') FROM sentry_spans WHERE trace_id = ?1
-		UNION ALL
-		SELECT t.id, CASE WHEN json_valid(t.payload) THEN COALESCE(`+txnSpanIDSQL+`, '') ELSE '' END, COALESCE(t.parent_span_id, '')
-		FROM sentry_transactions t WHERE t.trace_id = ?1 LIMIT ?2`, traceID, maxTraceSpans)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var txn, span, parent string
-		if err := rows.Scan(&txn, &span, &parent); err != nil {
+// TraceRow is the place of a signal. ID is that of Signal. Span is the span it
+// is, "" for an exception or a log; Above is the span it hangs under.
+type TraceRow struct {
+	Kind, ID, Span, Above string
+	Start                 time.Time
+}
+
+// ReadTraceTree reads what TraceSignals has of a trace, by its place only, so
+// that a reader can pick some of it before the caps of TraceSignals apply.
+// HasSignals must be true.
+func ReadTraceTree(ctx context.Context, db *sql.DB, traceID string) (*TraceTree, error) {
+	t := &TraceTree{Parent: map[string]string{}, Of: map[string]string{}}
+	roots := map[string]bool{}
+	for _, read := range []struct{ kind, query string }{
+		// The transactions first: a failed span that is one of them is left out.
+		{SignalTransaction, `SELECT x.id, CASE WHEN json_valid(x.payload) THEN COALESCE(` + strings.ReplaceAll(txnSpanIDSQL, "t.", "x.") + `, '') ELSE '' END,
+			COALESCE(x.parent_span_id, ''), x.start_ts, NULL, 1 FROM sentry_transactions x`},
+		{SignalSpan, `SELECT x.id, x.span_id, COALESCE(x.parent_span_id, ''), x.start_ts, NULL, x.is_error FROM sentry_spans x`},
+		{SignalException, `SELECT x.event_id, '', COALESCE(x.span_id, ''), COALESCE(x.event_ts, x.received_at), x.received_at, 1 FROM sentry_error_events x`},
+		{SignalLog, `SELECT x.id, '', COALESCE(x.span_id, ''), x.log_ts, x.received_at, 1 FROM sentry_logs x`},
+	} {
+		if err := t.read(ctx, db, read.kind, read.query, traceID, roots); err != nil {
 			return nil, err
 		}
-		if span == "" {
+	}
+	return t, nil
+}
+
+func (t *TraceTree) read(ctx context.Context, db *sql.DB, kind, query, traceID string, roots map[string]bool) error {
+	rows, err := db.QueryContext(ctx, query+` WHERE x.trace_id = ? LIMIT ?`, traceID, maxTraceRows+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for n := 0; rows.Next(); n++ {
+		if n == maxTraceRows {
+			t.Truncated = true
+			return nil
+		}
+		r := TraceRow{Kind: kind}
+		var start, received sql.NullString
+		var signal bool // a span is one only when it failed
+		if err := rows.Scan(&r.ID, &r.Span, &r.Above, &start, &received, &signal); err != nil {
+			return err
+		}
+		if r.Span != "" && t.Parent[r.Span] == "" {
+			t.Parent[r.Span] = r.Above
+		}
+		if kind == SignalTransaction && r.Span != "" {
+			t.Of[r.ID], roots[r.Span] = r.Span, true
+		}
+		if !signal || kind == SignalSpan && roots[r.Span] {
 			continue
 		}
-		if txn != "" {
-			s.Of[txn] = span
-		}
-		if s.Parent[span] == "" {
-			s.Parent[span] = parent
-		}
+		r.Start = signalStart(start.String, received.String)
+		t.Rows = append(t.Rows, r)
 	}
-	return s, rows.Err()
+	return rows.Err()
+}
+
+// signalStart is when a signal happened, else when it was received.
+func signalStart(start, received string) time.Time {
+	if at := parseTS(start); !at.IsZero() {
+		return at
+	}
+	return parseWhen(strings.Replace(received, " ", "T", 1))
 }

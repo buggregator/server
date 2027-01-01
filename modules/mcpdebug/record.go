@@ -339,8 +339,8 @@ func (l *link) request(m *message, p *params) {
 			if srv.keep {
 				body, _ := secrets.JSON(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
-			} else {
-				old.save(nil, true)
+			} else { // when it was, for what happened inside
+				old.save([]part{old.round("reply", 0, nil)}, true)
 			}
 			l.calls = append(l.calls, old)
 			r.open[old] = true
@@ -762,6 +762,9 @@ func (l *link) answer(c *call, m *message) {
 		if state == stateTool || state == stateProtocol {
 			c.Error = start(text, errorLen)
 		}
+	}
+	if state == stateWaiting && !c.Content {
+		parts = append(parts, c.round("question", 0, nil))
 	}
 	if state == stateWaiting {
 		c.ask(stateHash(res.RequestState))

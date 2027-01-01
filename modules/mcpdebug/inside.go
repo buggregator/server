@@ -51,10 +51,11 @@ type looker struct {
 }
 
 type traceRead struct {
-	items     []*related.Item
-	truncated bool
-	spans     *sentry.Spans
-	calls     map[string]string // the calls with this trace id → their span
+	*related.Trace
+	id     string
+	calls  int            // with this trace id
+	spans  map[string]int // the spans of these calls → how many have it
+	owners map[string]string
 }
 
 func (m *Module) looker() *looker { return &looker{m: m, traces: map[string]*traceRead{}} }
@@ -65,106 +66,124 @@ func (l *looker) inside(ctx context.Context, c *callRow) (*inside, error) {
 	if err != nil {
 		return nil, err
 	}
+	cut := false
 	if c.TraceID != "" {
 		t, err := l.trace(ctx, c.TraceID)
 		if err != nil {
 			return nil, err
 		}
-		if items := t.under(c, periods); len(items) > 0 {
-			return &inside{tie: tieTrace, items: t.nest(c, items), truncated: t.truncated}, nil
+		cut = t.Truncated
+		if ids := t.under(c, periods); len(ids) > 0 {
+			onlyTied := 0.0
+			res, err := related.Find(ctx, l.m.db, related.Input{TraceID: t.id, Only: ids, WindowSec: &onlyTied, Limit: related.MaxLimit})
+			if err == nil {
+				return &inside{tie: tieTrace, items: t.nest(c, res.Items), truncated: cut || res.Truncated || res.Omitted > 0}, nil
+			}
+			if !errors.Is(err, related.ErrNotFound) { // deleted meanwhile
+				return nil, err
+			}
 		}
 	}
-	return l.byTime(ctx, c, periods)
+	in, err := l.byTime(ctx, c, periods)
+	if err != nil {
+		return nil, err
+	}
+	in.truncated = in.truncated || cut
+	return in, nil
 }
 
 func (l *looker) trace(ctx context.Context, id string) (*traceRead, error) {
 	if t := l.traces[id]; t != nil {
 		return t, nil
 	}
-	t := &traceRead{spans: &sentry.Spans{}, calls: map[string]string{}}
-	l.traces[id] = t
-	onlyTied := 0.0
-	res, err := related.Find(ctx, l.m.db, related.Input{TraceID: id, WindowSec: &onlyTied, Limit: related.MaxLimit})
-	if errors.Is(err, related.ErrNotFound) {
-		return t, nil
-	}
+	whole, err := related.ReadTrace(ctx, l.m.db, id)
 	if err != nil {
 		return nil, err
 	}
-	t.items, t.truncated = res.Items, res.Truncated || res.Omitted > 0
-	if has, err := sentry.HasSignals(ctx, l.m.db); err != nil {
-		return nil, err
-	} else if has {
-		if t.spans, err = sentry.TraceSpans(ctx, l.m.db, id); err != nil {
-			return nil, err
-		}
-	}
-	rows, err := l.m.db.QueryContext(ctx, `SELECT id, span_id FROM mcp_calls WHERE trace_id = ? AND trace_id != ''`, id)
+	t := &traceRead{Trace: whole, id: id, spans: map[string]int{}, owners: map[string]string{}}
+	rows, err := l.m.db.QueryContext(ctx, `SELECT span_id, COUNT(*) FROM mcp_calls WHERE trace_id = ? AND trace_id != '' GROUP BY span_id`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var call, span string
-		if err := rows.Scan(&call, &span); err != nil {
+		var span string
+		var n int
+		if err := rows.Scan(&span, &n); err != nil {
 			return nil, err
 		}
-		t.calls[call] = span
+		t.spans[span] = n
+		t.calls += n
 	}
+	l.traces[id] = t
 	return t, rows.Err()
 }
 
-// under are the items of the trace that belong to the call. A trace we made is
-// all of its call. An agent's covers a whole question: there it is what hangs
-// under the call's span, and where the way up is not known, what happened
-// during the call.
-func (t *traceRead) under(c *callRow, periods []related.Period) (out []*related.Item) {
-	others := map[string]bool{}
-	alone := true
-	for id, span := range t.calls {
-		if id != c.ID {
-			others[span], alone = true, false
+// Owners of a span that are no call.
+const (
+	unknownOwner = "?" // the way up ends at a span nobody reported
+	noOwner      = "-" // it ends at a root
+)
+
+// owner is the span of the call a span hangs under, or is.
+func (t *traceRead) owner(span string) string {
+	if span == "" {
+		return unknownOwner
+	}
+	var way []string
+	found := unknownOwner // also for a ring
+	for at, steps := span, 0; steps <= len(t.Parent); steps++ {
+		if at == "" {
+			found = noOwner
+			break
 		}
+		if known := t.owners[at]; known != "" {
+			found = known
+			break
+		}
+		way = append(way, at)
+		if n := t.spans[at]; n > 0 {
+			if n == 1 { // else it may be of any of them
+				found = at
+			}
+			break
+		}
+		parent, ok := t.Parent[at]
+		if !ok {
+			break
+		}
+		at = parent
 	}
-	during := func(it *related.Item) bool {
-		return slices.ContainsFunc(periods, func(p related.Period) bool { return it.Start() >= p.From && it.Start() <= p.To })
+	for _, at := range way {
+		t.owners[at] = found
 	}
-	roots := map[string]bool{}
-	for _, span := range t.spans.Of {
-		roots[span] = true
-	}
-	for _, it := range t.items {
-		if ownEvent(it) || it.Kind == sentry.SignalSpan && roots[it.SpanID] { // its transaction is there
+	return found
+}
+
+// under are the ids of what belongs to the call. A trace we made is all of its
+// call. An agent's covers a whole question: there it is what hangs under the
+// call's span, and where the way up is not known, what happened during the
+// call.
+func (t *traceRead) under(c *callRow, periods []related.Period) (ids []string) {
+	all := c.TraceBy == "buggregator" && t.calls <= 1
+	for _, r := range t.Rows {
+		if isOwnType(t.Types[r.ID]) {
 			continue
 		}
-		if c.TraceBy == "buggregator" && alone {
-			out = append(out, it)
-			continue
-		}
-		if t.spanOf(it) == c.SpanID && !isMoment(it) {
-			continue // the agent's own span around the call
-		}
-		mine, known := false, false
-		for at, steps := t.above(it), 0; at != "" && steps <= len(t.spans.Parent); steps++ {
-			if at == c.SpanID && !others[at] {
-				mine, known = true, true
-				break
+		if !all {
+			if r.Span != "" && r.Span == c.SpanID {
+				continue // the agent's own span around the call
 			}
-			if at == c.SpanID || others[at] {
-				known = at != c.SpanID
-				break
+			if owner := t.owner(r.Above); owner != c.SpanID {
+				at := float64(r.Start.UnixMicro()) / 1e6
+				if owner != unknownOwner || !slices.ContainsFunc(periods, func(p related.Period) bool { return at >= p.From && at <= p.To }) {
+					continue
+				}
 			}
-			parent, ok := t.spans.Parent[at]
-			if known = ok; !ok {
-				break
-			}
-			at = parent
 		}
-		if mine || !known && during(it) {
-			out = append(out, it)
-		}
+		ids = append(ids, r.ID)
 	}
-	return out
+	return ids
 }
 
 // isMoment: the item is in a span, and none itself.
@@ -175,7 +194,7 @@ func isMoment(it *related.Item) bool {
 // spanOf is the span an item is, or the one it happened in.
 func (t *traceRead) spanOf(it *related.Item) string {
 	if it.Kind == sentry.SignalTransaction {
-		return t.spans.Of[it.ID]
+		return t.Of[it.ID]
 	}
 	return it.SpanID
 }
@@ -198,12 +217,12 @@ func (t *traceRead) nest(c *callRow, items []*related.Item) []insideItem {
 	}
 	parents := map[string]string{}
 	for _, it := range items {
-		for at, steps := t.above(it), 0; at != "" && at != c.SpanID && steps <= len(t.spans.Parent); steps++ {
+		for at, steps := t.above(it), 0; at != "" && at != c.SpanID && steps <= len(t.Parent); steps++ {
 			if id := bySpan[at]; id != "" && id != it.ID {
 				parents[it.ID] = id
 				break
 			}
-			at = t.spans.Parent[at]
+			at = t.Parent[at]
 		}
 	}
 	out := make([]insideItem, len(items))
@@ -217,9 +236,9 @@ func (t *traceRead) nest(c *callRow, items []*related.Item) []insideItem {
 	return out
 }
 
-// ownEvent: a card about a call, or a call to a model, is nothing a server did
+// isOwnType: a card about a call, or a call to a model, is nothing a server did
 // inside.
-func ownEvent(it *related.Item) bool { return it.Type == "mcp" || it.Type == "genai" }
+func isOwnType(typ string) bool { return typ == "mcp" || typ == "genai" }
 
 // byTime guesses: what the project got while the call ran, without what is
 // known to be of another call.
@@ -244,7 +263,7 @@ func (l *looker) byTime(ctx context.Context, c *callRow, periods []related.Perio
 	for _, it := range res.Items {
 		// A request that ran before the call began is not of it. The call's own
 		// trace is among the taken: what it holds was looked at already.
-		if ownEvent(it) || slices.Contains(taken, strings.ToLower(it.TraceID)) || it.Kind == sentry.SignalTransaction && it.Start() < periods[0].From {
+		if isOwnType(it.Type) || slices.Contains(taken, strings.ToLower(it.TraceID)) || it.Kind == sentry.SignalTransaction && it.Start() < periods[0].From {
 			continue
 		}
 		out.items = append(out.items, insideItem{Item: it, depth: 1})

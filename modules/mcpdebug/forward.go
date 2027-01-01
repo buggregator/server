@@ -116,7 +116,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	trace := l.trace
 	if trace.resumed { // the record knows the call this goes on with
 		<-recorded
-		trace = l.resumedTrace()
+		safely(func() { trace = l.resumedTrace() })
 	}
 	resp, err := m.send(ctx, r, address, body, trace)
 	<-recorded
