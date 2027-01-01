@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -326,16 +327,46 @@ func skeleton(raw json.RawMessage) json.RawMessage {
 		m.Error = fields{"code": marshal(code), "message": marshal("")}
 	}
 	hasReplies := len(m.Params["inputResponses"]) > len("{}")
-	m.Params = only(m.Params, "name", "uri", "protocolVersion", "clientInfo", "requestId", "requestState", "progressToken", "progress", "total", "_meta")
+	m.Params = only(m.Params, "name", "uri", "protocolVersion", "clientInfo", "requestId", "requestState", "progressToken", "progress", "total", "cursor", "_meta")
+	hashCursor(m.Params, "cursor")
 	if hasReplies {
 		m.Params["inputResponses"] = json.RawMessage(`{"_":null}`) // that there are some
 	}
 	if m.Result != nil {
-		if m.Result = only(m.Result, "resultType", "isError", "protocolVersion", "serverInfo", "capabilities", "requestState", "_meta"); len(m.Result) == 0 {
+		lists := fields{}
+		for _, name := range []string{"tools", "resources", "prompts"} {
+			if list := namesOf(m.Result[name]); list != nil {
+				lists[name] = list
+			}
+		}
+		m.Result = only(m.Result, "resultType", "isError", "protocolVersion", "serverInfo", "capabilities", "requestState", "nextCursor", "_meta")
+		hashCursor(m.Result, "nextCursor")
+		maps.Copy(m.Result, lists)
+		if len(m.Result) == 0 {
 			return marshal(map[string]any{"id": m.ID, "result": struct{}{}}) // it is an answer still
 		}
 	}
 	return marshal(m)
+}
+
+// namesOf is a list of what a server has by its names alone, nil for no list.
+func namesOf(raw json.RawMessage) json.RawMessage {
+	var list []fields
+	if json.Unmarshal(raw, &list) != nil || list == nil {
+		return nil
+	}
+	for i := range list {
+		list[i] = only(list[i], "name", "uri")
+	}
+	return marshal(list)
+}
+
+// hashCursor hides what a cursor says: only whether a page follows another one
+// is asked. An empty one ends the list in the older protocol.
+func hashCursor(f fields, name string) {
+	if v := f[name]; v != nil && string(v) != `""` {
+		f[name] = hashed(v)
+	}
 }
 
 // fields are those of an object. Anything else in its place has none: that a

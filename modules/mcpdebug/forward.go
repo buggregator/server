@@ -93,6 +93,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	defer context.AfterFunc(m.stopped, cancel)()
 
 	l := m.rec.link(srv, r.Header)
+	l.target = shown
 	// Beside the talk: hiding the secrets of a long request takes its time.
 	recorded := make(chan struct{})
 	go func() {
@@ -124,6 +125,9 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	safely(func() { l.head(resp.StatusCode, resp.Header) })
+	if resp.StatusCode < 300 {
+		m.remember(srv, address, r.Header)
+	}
 
 	dropHopHeaders(resp.Header)
 	for k, v := range resp.Header {

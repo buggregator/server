@@ -44,6 +44,10 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("GET /api/mcp/servers/{id}/starts", answer(m.listStarts))
 	mux.Handle("PUT /api/mcp/servers/{id}", answer(m.putServer))
 	mux.Handle("DELETE /api/mcp/servers/{id}", answer(m.deleteServer))
+	mux.Handle("GET /api/mcp/servers/{id}/tools", answer(m.getList(tools)))
+	mux.Handle("GET /api/mcp/servers/{id}/resources", answer(m.getList(resources)))
+	mux.Handle("GET /api/mcp/servers/{id}/prompts", answer(m.getList(prompts)))
+	mux.Handle("POST /api/mcp/refresh", answer(m.refresh))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
 }
 
@@ -65,8 +69,14 @@ func writeError(w http.ResponseWriter, err error) {
 	var bad inputError
 	var missing notFoundError
 	var conflict conflictError
+	var asked *askError
 	code := http.StatusInternalServerError
 	switch {
+	case errors.As(err, &asked):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(asked.status())
+		_, _ = w.Write(append(marshal(apierror.With(asked.text, asked.status(), "reason", asked.reason)), '\n'))
+		return
 	case errors.As(err, &bad):
 		code = http.StatusBadRequest
 	case errors.As(err, &missing):

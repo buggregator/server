@@ -131,6 +131,7 @@ type result struct {
 	Resources  []json.RawMessage `json:"resources"`
 	Prompts    []json.RawMessage `json:"prompts"`
 	NextCursor json.RawMessage   `json:"nextCursor"`
+	Versions   []string          `json:"supportedVersions"` // server/discover
 	// What the server says about itself.
 	Protocol     string          `json:"protocolVersion"`
 	ServerInfo   *clientInfo     `json:"serverInfo"`

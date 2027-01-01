@@ -285,7 +285,7 @@ func run() bool {
 	}
 	// MCP debugger: agents reach their MCP servers through /mcp/{name}.
 	if enabled.IsEnabled("mcp-debug") {
-		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug))
+		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug, cfg.Auth.Enabled))
 		defer mcpDebugMod.Close()
 		registry.Register(mcpDebugMod)
 	}
@@ -381,8 +381,8 @@ func run() bool {
 }
 
 // mcpDebugConfig converts the mcp_debug section of buggregator.yaml.
-func mcpDebugConfig(c app.MCPDebugConfig) mcpdebug.Config {
-	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs, MaxCalls: *c.MaxCalls, MaxSizeMB: *c.MaxSizeMB}
+func mcpDebugConfig(c app.MCPDebugConfig, signIn bool) mcpdebug.Config {
+	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs, MaxCalls: *c.MaxCalls, MaxSizeMB: *c.MaxSizeMB, SignIn: signIn}
 	for _, s := range c.Servers {
 		out.Servers = append(out.Servers, mcpdebug.ServerConfig{Name: s.Name, URL: s.URL, Project: s.Project, Names: s.Content == "names"})
 	}

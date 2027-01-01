@@ -189,11 +189,11 @@ func TestServers_States(t *testing.T) {
 	check(t, card, map[string]any{"resources": nil, "prompts": nil}, "counts")
 	check(t, step(200, "tools/list", `{"tools":[{"name":"a"},{"name":"b"}]}`, "answers"), 2, "tools")
 	check(t, step(200, "prompts/list", `{"prompts":[]}`, "answers"), 0, "counts", "prompts")
-	// A list in pages is not counted.
-	check(t, step(200, "tools/list", `{"tools":[{"name":"a"}],"nextCursor":"2"}`, "answers"), nil, "tools")
+	// One page says nothing about the whole list.
+	check(t, step(200, "tools/list", `{"tools":[{"name":"a"}],"nextCursor":"2"}`, "answers"), 2, "tools")
 	step(500, "ping", `{}`, "answers")
-	// needs_key, unreachable, answers, info, two counts and none again.
-	if n := s.told.count("events.project.default", ServerEvent); n != 6 {
+	// needs_key, unreachable, answers, info and two lists.
+	if n := s.told.count("events.project.default", ServerEvent); n != 5 {
 		t.Errorf("the pages were told %d times", n)
 	}
 }

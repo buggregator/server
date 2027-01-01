@@ -33,6 +33,7 @@ type Config struct {
 	SlowMs  int
 	// Kept at most, the oldest go first. 0: no limit.
 	MaxCalls, MaxSizeMB int
+	SignIn              bool // people sign in: no key of one is used for another
 	Servers             []ServerConfig
 }
 
