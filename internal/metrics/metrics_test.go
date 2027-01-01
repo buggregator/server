@@ -187,6 +187,29 @@ func TestHTTPMiddleware_StatusCodes(t *testing.T) {
 	}
 }
 
+// A handler that breaks its answer off is counted, and the panic goes on to
+// net/http, which drops the connection.
+func TestHTTPMiddleware_AbortedAnswer(t *testing.T) {
+	c, _ := newTestCollector(t)
+	wrapped := HTTPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		panic(http.ErrAbortHandler)
+	}), c)
+
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Errorf("panic = %v, want http.ErrAbortHandler", p)
+			}
+		}()
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/mock/x", nil))
+	}()
+
+	if v := testutil.ToFloat64(c.HTTPRequestsTotal.WithLabelValues("GET", "/mock/x", "201")); v != 1 {
+		t.Errorf("http_requests_total = %v, want 1", v)
+	}
+}
+
 func TestHTTPMiddleware_UUIDNormalization(t *testing.T) {
 	c, _ := newTestCollector(t)
 
