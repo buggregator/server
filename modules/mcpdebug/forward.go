@@ -106,9 +106,10 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	defer context.AfterFunc(m.stopped, cancel)()
 
 	l := m.rec.link(srv, r.Header)
+	l.know(keysIn(address, r.Header))
 	query := r.URL.RawQuery
 	if old != nil {
-		l = m.rec.onSession(old, r.Header)
+		l = m.rec.onSession(old, r.Header, l.keys.Load())
 		address, query = old.endpoint, "" // the address has it
 	}
 	l.target = shown

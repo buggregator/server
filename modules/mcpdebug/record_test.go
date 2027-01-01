@@ -536,7 +536,7 @@ func TestRecord_HeadersInBase64(t *testing.T) {
 		{packed("\xff\xfe"), "***"},
 	} {
 		for _, name := range []string{"Mcp-Name", "Mcp-Param-Region"} {
-			kept, hidden := keptHeaders(http.Header{name: {tt.value}})
+			kept, hidden := (&link{headers: http.Header{name: {tt.value}}}).keptHeaders()
 			if kept[name] != tt.want || (tt.want == "***") != (len(hidden) == 1) {
 				t.Errorf("%s: %s is kept as %q, hidden %v, want %q", name, tt.value, kept[name], hidden, tt.want)
 			}

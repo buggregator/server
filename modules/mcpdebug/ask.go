@@ -26,11 +26,9 @@ const (
 	maxPages = 500
 	// endTime is how long a server may take to end a session.
 	endTime = 2 * time.Second
-	// minSecret is the length from which a key is looked for in what a server
-	// says: a shorter one is a part of too many words.
-	minSecret = 8
-	// minPassword is that of a password: it is no word of the protocol.
-	minPassword = 4
+	// minUnnamed is the length from which a value whose name does not tell is
+	// taken for a key.
+	minUnnamed = 8
 )
 
 // askTime is how long a refresh may take.
@@ -79,7 +77,7 @@ type asker struct {
 	address *url.URL
 	shown   string      // the address, secrets hidden
 	key     http.Header // of the person, never stored
-	secrets secrets.Values
+	secrets *secrets.Keys
 	version string
 	session string
 	lastID  int
@@ -90,55 +88,69 @@ func (a *asker) isModern() bool { return a.version >= modern }
 func (a *asker) link(h http.Header) *link {
 	l := a.m.rec.link(a.srv, h)
 	l.target, l.source = a.shown, "buggregator"
+	l.know(a.secrets)
 	return l
 }
 
-// secretsIn are the keys in headers as a server may repeat them.
-func secretsIn(h http.Header) secrets.Values {
+// keysIn are the keys in the address and the headers of a request, as a server
+// may repeat them.
+func keysIn(address *url.URL, h http.Header) *secrets.Keys {
 	var all []string
-	addFrom := func(least int, v string) {
-		if v = strings.TrimSpace(v); len(v) >= least {
+	add := func(least int, v string) {
+		if v = strings.TrimSpace(v); len(v) >= max(least, 1) {
 			all = append(all, v, url.QueryEscape(v), url.PathEscape(v))
 		}
 	}
-	add := func(v string) { addFrom(minSecret, v) }
+	// named adds the secret ones of a list of names with values.
+	named := func(list, sep string, least int) {
+		for pair := range strings.SplitSeq(list, sep) {
+			name, v, _ := strings.Cut(pair, "=")
+			from := least
+			if secrets.Field(strings.TrimSpace(name)) {
+				from = 0
+			}
+			add(from, strings.Trim(strings.TrimSpace(v), `"`))
+		}
+	}
 	for name, values := range h {
+		if !secrets.Header(name) && (plainHeaders[name] || name == "Mcp-Session-Id") || name == "Idempotency-Key" || strings.HasPrefix(name, "Mcp-Param-") {
+			continue
+		}
 		for _, v := range values {
-			add(v)
+			if !secrets.Header(name) { // nobody can tell: see plainHeaders
+				add(minUnnamed, v)
+				continue
+			}
+			add(0, v)
 			if name == "Cookie" {
-				for pair := range strings.SplitSeq(v, ";") {
-					_, one, _ := strings.Cut(pair, "=")
-					add(one)
-				}
+				named(v, ";", minUnnamed)
 				continue
 			}
 			scheme, token, _ := strings.Cut(v, " ") // Bearer, Basic
-			add(token)
+			add(0, token)
 			if strings.EqualFold(scheme, "Basic") {
 				pair, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
 				_, password, _ := strings.Cut(string(pair), ":")
-				add(string(pair))
-				addFrom(minPassword, password)
+				add(0, string(pair))
+				add(0, password)
+			} else if strings.Contains(token, `="`) || strings.Contains(strings.TrimRight(token, "="), "=") { // Token token="…"
+				named(token, ",", minUnnamed)
 			}
 		}
 	}
-	return secrets.NewValues(all)
-}
-
-// hide takes the key out of a message: a server may repeat it. What is stored
-// or shown goes through here or a.secrets.Text.
-func (a *asker) hide(k kept) kept {
-	if len(a.secrets) == 0 {
-		return k
+	if address != nil {
+		if password, ok := address.User.Password(); ok {
+			add(0, password)
+		}
+		for name, values := range address.Query() {
+			if secrets.Field(name) || strings.EqualFold(name, "key") {
+				for _, v := range values {
+					add(0, v)
+				}
+			}
+		}
 	}
-	whole := !k.cut()
-	if json.Valid(k.body) {
-		k.body = a.secrets.JSON(k.body)
-	} else {
-		k.body = []byte(a.secrets.Text(string(k.body)))
-	}
-	k.whole = whole
-	return k
+	return secrets.NewKeys(all)
 }
 
 func (a *asker) headers(method string) http.Header {
@@ -163,8 +175,7 @@ func (a *asker) send(ctx context.Context, httpMethod string, h http.Header, body
 	return a.m.send(ctx, &http.Request{Method: httpMethod, Header: h, URL: &url.URL{}}, a.address, "", body, traceContext{})
 }
 
-// ask sends a request and waits for its answer. The key is hidden in all of
-// the answer but the cursor, which the server wants back.
+// ask sends a request and waits for its answer, which may have the key in it.
 func (a *asker) ask(ctx context.Context, method string, params map[string]any) (*result, http.Header, error) {
 	a.lastID++
 	id := fmt.Sprint(a.lastID)
@@ -178,9 +189,9 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	body := marshal(map[string]any{"jsonrpc": "2.0", "id": a.lastID, "method": method, "params": params})
 	h := a.headers(method)
 	l := a.link(h)
-	safely(func() { l.fromAgent(a.hide(kept{body: body, size: len(body)}).body, len(body)) })
+	safely(func() { l.fromAgent(body, len(body)) })
 	by, why := byServer, ""
-	defer func() { safely(func() { l.end(by, a.secrets.Text(why)) }) }()
+	defer func() { safely(func() { l.end(by, why) }) }()
 	wait := askTime
 	if deadline, ok := ctx.Deadline(); ok {
 		wait = time.Until(deadline).Round(100 * time.Millisecond)
@@ -210,18 +221,16 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 		return nil, nil, &askError{reason: whyKey, text: "the server wants a key: it answered 401"}
 	}
 
-	var answer, asSent *message
+	var answer *message
 	take := func(k kept) {
-		hidden := a.hide(k)
-		safely(func() { l.fromServer(hidden) })
+		safely(func() { l.fromServer(k) })
 		if k.cut() {
 			return
 		}
-		sent, clean := readMessages(k.body), readMessages(hidden.body)
-		for i, m := range sent {
+		for _, m := range readMessages(k.body) {
 			// An error about a request it could not read has no id.
-			if key := idKey(m.ID); i < len(clean) && m.isAnswer() && (key == id || key == "" && m.Error != nil) {
-				answer, asSent = clean[i], m
+			if key := idKey(m.ID); m.isAnswer() && (key == id || key == "" && m.Error != nil) {
+				answer = m
 			}
 		}
 	}
@@ -246,7 +255,6 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	if !isStream && whole.size > 0 {
 		whole = unpacked(whole, resp.Header.Get("Content-Encoding"))
 		take(whole)
-		whole = a.hide(whole)
 	}
 	status := a.secrets.Text(resp.Status)
 	switch {
@@ -259,7 +267,7 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	case answer == nil:
 		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("what is at %s does not answer %s as an MCP server", a.shown, method)}
 	case answer.Error != nil:
-		text := start(secrets.Text(answer.Error.Message), errorLen)
+		text := start(l.text(answer.Error.Message), errorLen)
 		if text == "" {
 			text = "an error without a text"
 		}
@@ -269,9 +277,6 @@ func (a *asker) ask(ctx context.Context, method string, params map[string]any) (
 	if err := json.Unmarshal(answer.Result, res); err != nil {
 		return nil, nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the answer to %s cannot be read", method)}
 	}
-	var sent result
-	_ = json.Unmarshal(asSent.Result, &sent)
-	res.NextCursor = sent.NextCursor
 	return res, resp.Header, nil
 }
 
@@ -332,7 +337,7 @@ func (a *asker) discover(ctx context.Context) (*result, error) {
 			return res, nil
 		}
 	}
-	return nil, &askError{reason: whyBadAnswer, versions: true, text: fmt.Sprintf("the server speaks MCP %s, Buggregator %s and older", start(strings.Join(res.Versions, ", "), 200), modern)}
+	return nil, &askError{reason: whyBadAnswer, versions: true, text: fmt.Sprintf("the server speaks MCP %s, Buggregator %s and older", start(a.secrets.Text(strings.Join(res.Versions, ", ")), 200), modern)}
 }
 
 func (a *asker) initialize(ctx context.Context) (*result, error) {
@@ -342,7 +347,7 @@ func (a *asker) initialize(ctx context.Context) (*result, error) {
 		return nil, err
 	}
 	if res.Protocol == "" || res.Protocol >= modern {
-		return nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server answered initialize with the protocol version «%s»", start(res.Protocol, 40))}
+		return nil, &askError{reason: whyBadAnswer, text: fmt.Sprintf("the server answered initialize with the protocol version «%s»", start(a.secrets.Text(res.Protocol), 40))}
 	}
 	a.version, a.session = res.Protocol, h.Get("Mcp-Session-Id")
 	resp, err := a.send(ctx, http.MethodPost, a.headers(""), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
@@ -521,7 +526,7 @@ func (m *Module) refresh(r *http.Request) (any, error) {
 		a.key = srv.keyOf()
 	}
 	m.rec.mu.Unlock()
-	a.secrets = secretsIn(a.key)
+	a.secrets = keysIn(a.address, a.key)
 	row.Target = a.shown
 
 	before := map[*listKind]string{}
