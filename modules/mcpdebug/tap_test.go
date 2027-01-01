@@ -85,8 +85,8 @@ func TestTap_Calls(t *testing.T) {
 		f.msg(10, "in", hello), f.msg(200, "out", helloA),
 		f.msg(1000, "in", read),
 		// A legacy server asks with an id of its own, which is not the agent's.
-		f.msg(1010, "out", `{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{}}`),
-		f.msg(1020, "in", `{"jsonrpc":"2.0","id":1,"result":{"action":"accept"}}`),
+		f.msg(1010, "out", `{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{"message":"Which one?","requestedSchema":{"type":"object"}}}`),
+		f.msg(1030, "in", `{"jsonrpc":"2.0","id":1,"result":{"action":"accept","content":{"path":"a.txt"}}}`),
 		f.msg(1100, "out", `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1,"total":2}}`),
 		f.msg(1200, "out", `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"half done"}}`),
 	}
@@ -96,7 +96,7 @@ func TestTap_Calls(t *testing.T) {
 	f.send(f.msg(1500, "out", readA))
 
 	c := s.call()
-	for path, want := range map[string]any{"state": "ok", "name": "read", "duration_ms": 500, "bytes_in": len(read), "answer_start": "text of a", "http_status": nil, "rounds": 1} {
+	for path, want := range map[string]any{"state": "ok", "name": "read", "duration_ms": 480, "bytes_in": len(read), "answer_start": "text of a", "http_status": nil, "rounds": 2} {
 		check(t, c, want, "call", path)
 	}
 	check(t, c, "stdio", "call", "server", "transport")
@@ -104,6 +104,8 @@ func TestTap_Calls(t *testing.T) {
 	check(t, c, "claude-code", "client", "name")
 	check(t, c, "***", "request", "arguments", "token")
 	check(t, c, 1, "progress", 0, "done")
+	check(t, at(c, "questions"), []any{map[string]any{"key": "1", "text": "Which one?", "schema": map[string]any{"type": "object"}, "asked_after_ms": 10,
+		"action": "accept", "reply": map[string]any{"path": "a.txt"}}})
 	check(t, c, 200, "log", 0, "at_ms")
 	if n := len(s.list("calls")); n != 1 {
 		t.Errorf("%d calls, want 1", n)

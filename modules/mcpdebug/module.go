@@ -57,6 +57,7 @@ type Module struct {
 	rec         *recorder
 	live        *live
 	taps        taps
+	oldSSE      oldSessions
 	broadcaster module.Broadcaster
 	stopped     context.Context // done: open exchanges end
 }

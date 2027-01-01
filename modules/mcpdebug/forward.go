@@ -76,8 +76,14 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	srv, address, shown := m.find(name)
+	rest := r.PathValue("rest")
+	session, toSession := strings.CutPrefix(rest, oldSSEPath)
+	var old *oldSession
+	if toSession && srv != nil {
+		old = m.oldSSE.find(srv, session)
+	}
 	switch {
-	case srv == nil || r.PathValue("rest") != "":
+	case srv == nil || rest != "" && !toSession:
 		refuse(w, http.StatusNotFound, body, fmt.Sprintf("Buggregator knows no MCP server at %s: add it on the page /mcp-servers, or to mcp_debug.servers in buggregator.yaml, {name: shop, url: \"http://127.0.0.1:3000/mcp\"} is /mcp/shop", r.URL.Path))
 		return
 	case m.client == nil:
@@ -86,6 +92,13 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(strings.Join(r.Header.Values(loopHeader), ","), m.instance):
 		refuse(w, http.StatusLoopDetected, body, fmt.Sprintf("the address of the MCP server «%s» leads back to Buggregator", name))
 		return
+	case toSession && old == nil:
+		refuse(w, http.StatusNotFound, body, fmt.Sprintf("the session with the MCP server «%s» is over: connect to /mcp/%s again", name, name))
+		return
+	case toSession && r.Method != http.MethodPost:
+		w.Header().Set("Allow", http.MethodPost)
+		refuse(w, http.StatusMethodNotAllowed, body, "only POST: this is the address for messages of a session")
+		return
 	}
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -93,6 +106,11 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	defer context.AfterFunc(m.stopped, cancel)()
 
 	l := m.rec.link(srv, r.Header)
+	query := r.URL.RawQuery
+	if old != nil {
+		l = m.rec.onSession(old, r.Header)
+		address, query = old.endpoint, "" // the address has it
+	}
 	safely(func() { l.follow(body, !m.cfg.NoTrace) })
 	// Beside the talk: hiding the secrets of a long request takes its time.
 	recorded := make(chan struct{})
@@ -114,11 +132,14 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trace := l.trace
+	if old != nil {
+		<-recorded // the answer comes on the stream, maybe before this exchange ends
+	}
 	if trace.resumed { // the record knows the call this goes on with
 		<-recorded
 		safely(func() { trace = l.resumedTrace() })
 	}
-	resp, err := m.send(ctx, r, address, body, trace)
+	resp, err := m.send(ctx, r, address, query, body, trace)
 	<-recorded
 	if err != nil {
 		by = whoEnded()
@@ -141,12 +162,29 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 
 	events := &sseReader{event: func(data kept) { safely(func() { l.fromServer(data) }) }}
 	isStream := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	gate := &endpointGate{open: !isStream || r.Method != http.MethodGet}
+	gate.rewrite = func(named string) (string, error) {
+		id, mapped, err := m.openOldSession(name, srv, l, resp.Request.URL, named)
+		if err == nil {
+			context.AfterFunc(ctx, func() { m.oldSSE.drop(id) })
+		}
+		return mapped, err
+	}
 	var whole kept
 	buf := make([]byte, 32<<10)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if _, err := w.Write(buf[:n]); err != nil {
+			chunk, refused := gate.pass(buf[:n])
+			if refused != nil {
+				// The head is out: the reason goes as a comment, and to the log.
+				slog.Warn("mcp-debug: a stream is closed", "server", name, "reason", refused)
+				safely(func() { m.rec.refused(srv) })
+				_, _ = fmt.Fprintf(w, "%s: Buggregator closed the stream of the MCP server «%s»: %s\n\n", chunk, name, refused)
+				_ = out.Flush()
+				return
+			}
+			if _, err := w.Write(chunk); err != nil {
 				by = byAgent
 				return
 			}
@@ -160,6 +198,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		if readErr == nil {
 			continue
 		}
+		_, _ = w.Write(gate.held)
 		if !isStream && whole.size > 0 {
 			whole = unpacked(whole, resp.Header.Get("Content-Encoding"))
 			safely(func() { l.fromServer(whole) })
@@ -185,13 +224,13 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 
 // send asks the server. It follows a redirect within the same origin: passed
 // back, the agent would leave Buggregator without a word.
-func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, body []byte, trace traceContext) (*http.Response, error) {
+func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, query string, body []byte, trace traceContext) (*http.Response, error) {
 	target := *address
-	if r.URL.RawQuery != "" {
+	if query != "" {
 		if target.RawQuery != "" {
 			target.RawQuery += "&"
 		}
-		target.RawQuery += r.URL.RawQuery
+		target.RawQuery += query
 	}
 	headers := r.Header.Clone()
 	dropHopHeaders(headers)
