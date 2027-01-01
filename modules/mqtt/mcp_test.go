@@ -135,16 +135,93 @@ func TestMCP_SessionGoesOn(t *testing.T) {
 	a.subscribe("t/+")
 	a.bye()
 	s.until([]string{"0"}, `SELECT online FROM mqtt_clients`)
-	b := s.app(4, "a", options{})
-	s.until([]string{"2"}, `SELECT COUNT(*) FROM mqtt_links`)
-	is(t, s.ask("mqtt_messages", map[string]any{"topic": "t/1"}), `0`, "subscribers", 0, "total")
-	if _, err := s.db.Exec(`UPDATE mqtt_links SET clean = 0 WHERE id = 2`); err != nil {
+	connect := func(session, refuse byte) *app {
+		t.Helper()
+		s.broker.mu.Lock()
+		s.broker.session, s.broker.refuse = session, refuse
+		s.broker.mu.Unlock()
+		return s.app(4, "a", options{})
+	}
+	ask := func(total string) any {
+		t.Helper()
+		v := s.ask("mqtt_messages", map[string]any{"topic": "t/1"})
+		is(t, v, total, "subscribers", 0, "total")
+		// The same in the list, and by name.
+		is(t, s.ask("mqtt_connections", nil), total, "clients", 0, "subscriptions_total")
+		if n := len(at(s.ask("mqtt_connections", map[string]any{"client": "a"}), "subscriptions").([]any)); fmt.Sprint(n) != total {
+			t.Errorf("%d subscriptions by name, want %s", n, total)
+		}
+		return v
+	}
+	connect(1, 0).bye()
+	b := connect(1, 0)
+	is(t, ask(`1`), `true`, "subscribers", 0, "clients", 0, "earlier_connection")
+	b.bye()
+	// A refused sign-in does not end it, and is told by online.
+	s.until([]string{"0"}, `SELECT online FROM mqtt_clients`)
+	connect(0, 5)
+	s.until([]string{"4"}, `SELECT COUNT(*) FROM mqtt_links`)
+	is(t, ask(`1`), `false`, "subscribers", 0, "clients", 0, "online")
+	// Taken back on a later connection.
+	b = connect(1, 0)
+	b.send(wire(0xa2, []byte{0, 9}, str("t/+")))
+	s.until([]string{"1"}, `SELECT COUNT(*) FROM mqtt_packets WHERE type = 'UNSUBSCRIBE'`)
+	ask(`0`)
+	b.subscribe("t/+")
+	ask(`1`)
+	// The broker has a new session, and the app does not ask again.
+	b.bye()
+	connect(0, 0)
+	s.until([]string{"6"}, `SELECT COUNT(*) FROM mqtt_links`)
+	ask(`0`)
+	is(t, s.ask("mqtt_topics", nil), `[]`, "topics")
+}
+
+// A client with many connections does not hide the subscriptions of others.
+func TestMCP_BusyClient(t *testing.T) {
+	s := newStand(t)
+	for _, q := range []string{
+		`INSERT INTO mqtt_clients (id, project, name, transport, source, online, since, first_at, last_at) SELECT value, 'default', 'c' || value, 'tcp', 'app', 1, 1, 1, 3 - value FROM json_each('[1,2]')`,
+		`WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 200) INSERT INTO mqtt_links (id, client_id, addr, transport, session, connected_at, last_packet_at) SELECT i, 1, 'x', 'tcp', 1, 1, 1 FROM k`,
+		`INSERT INTO mqtt_links (id, client_id, addr, transport, session, connected_at, last_packet_at) VALUES (201, 2, 'x', 'tcp', 0, 1, 1)`,
+		`WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 50) INSERT INTO mqtt_subs SELECT l.id, 'w/' || i, 1, 1, 1 FROM mqtt_links l, k WHERE l.client_id = 1`,
+		`INSERT INTO mqtt_subs VALUES (201, 'orders/created', 1, 1, 1)`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := s.ask("mqtt_messages", map[string]any{"topic": "orders/created"})
+	is(t, v, `1`, "subscribers", 0, "total")
+	if at(v, "subscriptions_incomplete") != nil {
+		t.Error("nothing is missing")
+	}
+	is(t, s.ask("mqtt_connections", map[string]any{"client": "c1"}), `50`, "subscriptions_total")
+	// More than it looks through is said.
+	if _, err := s.db.Exec(`WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 20000) INSERT INTO mqtt_subs SELECT 200, 'z/' || i, 1, 1, 1 FROM k`); err != nil {
 		t.Fatal(err)
 	}
-	v := s.ask("mqtt_messages", map[string]any{"topic": "t/1"})
-	is(t, v, `1`, "subscribers", 0, "total")
-	is(t, v, `true`, "subscribers", 0, "clients", 0, "earlier_connection")
-	b.bye()
+	for _, tool := range []string{"mqtt_messages", "mqtt_connections"} {
+		if at(s.ask(tool, nil), "subscriptions_incomplete") == nil {
+			t.Errorf("%s does not say that some are missing", tool)
+		}
+	}
+}
+
+// A topic is the name of its value.
+func TestMCP_SecretTopic(t *testing.T) {
+	s := newStand(t)
+	a := s.app(4, "a", options{willTopic: "door/pwd", will: "geheim-0"})
+	for _, topic := range []string{"home/wifi/password", "home/wifi/password/set", "api_key"} {
+		a.publish(topic, "geheim-1", 1)
+	}
+	a.publish("password/count", "open-1", 1)
+	for _, tool := range []string{"mqtt_messages", "mqtt_topics", "mqtt_connections"} {
+		raw, _ := json.Marshal(s.ask(tool, map[string]map[string]any{"mqtt_connections": {"client": "a"}}[tool]))
+		if strings.Contains(string(raw), "geheim") || !strings.Contains(string(raw), "open-1") {
+			t.Errorf("%s: %s", tool, raw)
+		}
+	}
 }
 
 func TestMCP_Messages(t *testing.T) {

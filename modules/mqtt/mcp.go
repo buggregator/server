@@ -25,8 +25,9 @@ const (
 	agentStart    = 200             // of the beginning of one
 	agentWhole    = 50_000          // of a message asked for by its id
 	agentClients  = 20              // of one topic or message
+	agentOwnSubs  = 200             // of a client asked for by its name
 	agentSubs     = 10_000          // that are looked through
-	agentFindTime = 3 * time.Second // for going through messages
+	agentFindTime = 3 * time.Second // for going through messages, or subscriptions
 )
 
 type connectionsInput struct {
@@ -121,6 +122,19 @@ func (m *Module) agentConnections(ctx context.Context, in connectionsInput) (map
 			talk[i] = p.json()
 		}
 		out["talk"] = talk
+		if err != nil {
+			return nil, err
+		}
+		subs, all, err := m.subscribers(ctx, id)
+		mine := []any{}
+		for _, s := range subs[:min(len(subs), agentOwnSubs)] {
+			mine = append(mine, s.json(false))
+		}
+		// Those of the last connection only.
+		delete(out, "subs")
+		delete(out["client"].(map[string]any), "subs")
+		out["subscriptions"], out["subscriptions_total"] = mine, len(subs)
+		notAll(out, all)
 		return out, err
 	}
 	if in.Query != "" {
@@ -143,7 +157,7 @@ func (m *Module) agentConnections(ctx context.Context, in connectionsInput) (map
 	}
 	more := len(list) > limit
 	list = list[:min(len(list), limit)]
-	subs, err := m.subscribers(ctx)
+	subs, all, err := m.subscribers(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +175,9 @@ func (m *Module) agentConnections(ctx context.Context, in connectionsInput) (map
 		c["subscriptions"], c["subscriptions_total"] = mine, count
 	}
 	port, err := m.port(ctx)
-	return map[string]any{"port": port, "clients": list, "more": more}, err
+	out := map[string]any{"port": port, "clients": list, "more": more}
+	notAll(out, all)
+	return out, err
 }
 
 // port tells whether apps can connect, and what is behind.
@@ -185,57 +201,101 @@ type subscriber struct {
 	client       int64
 	name, filter string
 	online       bool
-	since, last  int64
+	since        int64
 	at           int64
 	qos          int
 	granted      sql.NullInt64
 	earlier      bool // asked for on a connection before the last
 }
 
-// subscribers are the subscriptions of all clients, the connected ones first. A
-// session that goes on has those of its earlier connections too.
-func (m *Module) subscribers(ctx context.Context) (list []subscriber, err error) {
+// subscribers are the subscriptions of a client, 0: of all, the connected ones
+// first. Those of earlier connections count while the broker goes on with the
+// session. all is false when there are more than it looks through.
+func (m *Module) subscribers(ctx context.Context, client int64) (list []subscriber, all bool, err error) {
+	clients, err := m.sessions(ctx, client)
+	if err != nil {
+		return nil, false, err
+	}
 	type key struct {
 		client int64
 		filter string
 	}
-	seen := map[key]bool{}
+	seen, end := map[key]bool{}, time.Now().Add(agentFindTime)
 	// In slices: a client may have many connections, and who writes waits.
-	for from := int64(0); len(list) < agentSubs; {
-		var to sql.NullInt64
-		if err := m.db.QueryRowContext(ctx, `SELECT MAX(id) FROM (SELECT id FROM mqtt_clients WHERE id > ? ORDER BY id LIMIT 50)`, from).Scan(&to); err != nil {
-			return nil, err
+	for some := range slices.Chunk(clients, 50) {
+		of, ids := map[int64]subscriber{}, make([]any, len(some))
+		for i, c := range some {
+			of[c.client], ids[i] = c, c.client
 		}
-		if !to.Valid {
-			break
-		}
+		links, newest, done := map[int64][]any{}, map[int64]int64{}, map[int64]bool{}
 		if err := m.query(ctx, func(rows *sql.Rows) error {
-			var s subscriber
-			err := rows.Scan(&s.client, &s.name, &s.online, &s.since, &s.last, &s.filter, &s.qos, &s.granted, &s.at, &s.earlier)
-			if k := (key{s.client, s.filter}); !seen[k] {
-				seen[k] = true
-				list = append(list, s)
+			var c, id int64
+			var goesOn sql.NullBool
+			err := rows.Scan(&c, &id, &goesOn)
+			if newest[c] == 0 {
+				newest[c] = id
+			}
+			if goesOn.Valid && !done[c] { // a refused sign-in changes no session
+				links[c], done[c] = append(links[c], id), !goesOn.Bool
 			}
 			return err
-		}, `SELECT c.id, c.name, c.online, c.since, c.last_at, s.filter, s.qos, s.granted, s.at, l.id != (SELECT MAX(id) FROM mqtt_links WHERE client_id = c.id)
-			FROM mqtt_clients c JOIN mqtt_links l ON l.client_id = c.id
-				AND l.id >= COALESCE((SELECT MAX(id) FROM mqtt_links WHERE client_id = c.id AND COALESCE(clean, 1) = 1), 0)
-			JOIN mqtt_subs s ON s.link_id = l.id
-			WHERE c.id > ? AND c.id <= ? ORDER BY c.id, l.id DESC, s.filter LIMIT ?`, from, to.Int64, agentSubs); err != nil {
-			return nil, err
+		}, `SELECT client_id, id, session FROM mqtt_links WHERE client_id IN `+marks(len(ids))+` ORDER BY client_id, id DESC`, ids...); err != nil {
+			return nil, false, err
 		}
-		from = to.Int64
-	}
-	slices.SortStableFunc(list, func(a, b subscriber) int {
-		if a.online != b.online {
-			if a.online {
-				return -1
+		order := []any{}
+		for _, c := range some {
+			order = append(order, links[c.client]...)
+		}
+		for part := range slices.Chunk(order, 10) {
+			if len(list) >= agentSubs || time.Now().After(end) {
+				return list, false, nil
 			}
-			return 1
+			found := map[any][]subscriber{}
+			if err := m.query(ctx, func(rows *sql.Rows) error {
+				var link, c int64
+				var filter string
+				var qos int
+				var granted sql.NullInt64
+				var at int64
+				err := rows.Scan(&link, &c, &filter, &qos, &granted, &at)
+				s := of[c]
+				s.filter, s.qos, s.granted, s.at, s.earlier = filter, qos, granted, at, link != newest[c]
+				found[link] = append(found[link], s)
+				return err
+			}, `SELECT s.link_id, l.client_id, s.filter, s.qos, s.granted, s.at FROM mqtt_subs s JOIN mqtt_links l ON l.id = s.link_id
+				WHERE s.link_id IN `+marks(len(part))+` ORDER BY s.link_id, s.filter`, part...); err != nil {
+				return nil, false, err
+			}
+			for _, link := range part { // the newest of a client first
+				for _, s := range found[link] {
+					if k := (key{s.client, s.filter}); !seen[k] {
+						seen[k] = true
+						list = append(list, s)
+					}
+				}
+			}
 		}
-		return cmp.Compare(b.last, a.last)
-	})
-	return list, nil
+	}
+	return list, true, nil
+}
+
+// sessions are the clients without their subscriptions, in the order of
+// subscribers.
+func (m *Module) sessions(ctx context.Context, client int64) (list []subscriber, err error) {
+	err = m.query(ctx, func(rows *sql.Rows) error {
+		var s subscriber
+		err := rows.Scan(&s.client, &s.name, &s.online, &s.since)
+		list = append(list, s)
+		return err
+	}, `SELECT id, name, online, since FROM mqtt_clients WHERE ? IN (0, id) ORDER BY online DESC, last_at DESC, id`, client)
+	return list, err
+}
+
+// notAll says in an answer that subscriptions may be missing in it.
+func notAll(out map[string]any, all bool) {
+	if !all {
+		out["subscriptions_incomplete"] = "there are too many subscriptions to look through: some are missing here"
+	}
 }
 
 func (s subscriber) refused() bool { return s.granted.Int64 >= 128 }
@@ -247,6 +307,8 @@ func (s subscriber) json(client bool) map[string]any {
 		out["refused"], out["code"] = true, s.granted.Int64
 	case !s.granted.Valid:
 		out["answered"] = false
+	case s.granted.Int64 != int64(s.qos):
+		out["granted"] = s.granted.Int64
 	}
 	if s.earlier {
 		out["earlier_connection"] = true
@@ -337,7 +399,7 @@ func (m *Module) agentTopics(ctx context.Context, in topicsInput) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	subs, err := m.subscribers(ctx)
+	subs, all, err := m.subscribers(ctx, 0)
 	for _, t := range list {
 		clients := map[int64]bool{}
 		for _, s := range subs {
@@ -348,6 +410,7 @@ func (m *Module) agentTopics(ctx context.Context, in topicsInput) (map[string]an
 		t["subscribers"] = len(clients)
 	}
 	out["topics"] = list
+	notAll(out, all)
 	return out, err
 }
 
@@ -416,7 +479,7 @@ func (m *Module) agentMessages(ctx context.Context, in messagesInput) (map[strin
 			topics = append(topics, in.Topic)
 		}
 	}
-	subs, err := m.subscribers(ctx)
+	subs, all, err := m.subscribers(ctx, 0)
 	about := []any{}
 	for _, name := range topics[:min(len(topics), agentClients)] {
 		clients, count := []any{}, 0
@@ -430,6 +493,7 @@ func (m *Module) agentMessages(ctx context.Context, in messagesInput) (map[strin
 		about = append(about, map[string]any{"topic": name, "total": count, "clients": clients})
 	}
 	out["subscribers"] = about
+	notAll(out, all)
 	return out, err
 }
 
@@ -561,6 +625,7 @@ func tidy(name string, v any) any {
 		for k, item := range v {
 			v[k] = tidy(k, item)
 		}
+		hideNamed(name, v)
 		// A packet has its code in the note. That of a CONNACK, or of the break
 		// after it, may be one of 3.1.1.
 		says := v
@@ -592,6 +657,39 @@ func tidy(name string, v any) any {
 		return v
 	}
 	return v
+}
+
+// hideNamed hides a content whose topic says that it is a secret: a topic is
+// the name of a value, as a field is in JSON.
+func hideNamed(name string, v map[string]any) {
+	topic, _ := v["topic"].(string)
+	in := v
+	if last, ok := v["last"].(map[string]any); ok { // v is a topic
+		topic, _ = v["name"].(string)
+		in = last
+	}
+	for _, k := range []string{"text", "start"} {
+		s, ok := in[k].(string)
+		if !ok || s == "" {
+			continue
+		}
+		if secretTopic(topic) {
+			in[k] = secrets.Mark
+		} else if name == "will" { // cut before it was hidden: no half of a secret at its end
+			in[k], _ = mcptool.Cut(s, agentStart)
+		}
+	}
+}
+
+// secretTopic tells whether the last level is the name of a secret, also before
+// what is done with it: wifi/password/set.
+func secretTopic(topic string) bool {
+	levels := strings.Split(strings.Trim(topic, "/"), "/")
+	last := len(levels) - 1
+	if last > 0 && slices.Contains([]string{"set", "get", "state", "value"}, strings.ToLower(levels[last])) {
+		last--
+	}
+	return secrets.Field(levels[last])
 }
 
 // codes are the reasons of MQTT 5.0 that say no; 128 is also the refusal of a
