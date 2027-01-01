@@ -16,7 +16,7 @@ import (
 type codex struct{ textAgent }
 
 func newCodex(c *cli) *codex {
-	return &codex{textAgent{c: c, path: filepath.Join(c.codexDir(), "config.toml")}}
+	return &codex{textAgent{c: c, path: filepath.Join(c.codexDir(), "config.toml"), format: tomlFormat}}
 }
 
 func (c *cli) codexDir() string {
@@ -54,7 +54,7 @@ func inRepository(dir string) []string {
 func (x *codex) settings() (*settings, error) {
 	s := &settings{path: x.path, project: map[string]entry{}, over: map[string]string{}}
 	var err error
-	if s.text, err = readText(x.path); err != nil {
+	if s.text, err = tomlFormat.read(x.path); err != nil {
 		return nil, err
 	}
 	s.user = map[string]entry{}
@@ -71,7 +71,7 @@ func (x *codex) settings() (*settings, error) {
 	for _, dir := range inRepository(x.c.cwd) {
 		path := filepath.Join(dir, ".codex", "config.toml")
 		if !sameFile(path, x.path) {
-			t, err := readText(path)
+			t, err := tomlFormat.read(path)
 			if err != nil {
 				return nil, err
 			}
@@ -93,7 +93,7 @@ func (x *codex) settings() (*settings, error) {
 		if sameFile(path, x.path) {
 			continue
 		}
-		t, err := readText(path)
+		t, err := tomlFormat.read(path)
 		if err != nil {
 			continue // it does not work with Codex either, and is not of this folder
 		}
