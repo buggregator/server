@@ -17,9 +17,8 @@ import (
 // download.
 const shownText = 64 << 10
 
-func (m *Module) oneCall(r *http.Request) (*callRow, []part, error) {
-	ctx := r.Context()
-	c, err := scanCall(m.db.QueryRowContext(ctx, callSelect+` WHERE c.id = ?`, r.PathValue("id")))
+func (m *Module) oneCall(ctx context.Context, id string) (*callRow, []part, error) {
+	c, err := scanCall(m.db.QueryRowContext(ctx, callSelect+` WHERE c.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, notFoundError("there is no such call")
 	}
@@ -67,7 +66,7 @@ type question struct {
 }
 
 func (m *Module) getCall(r *http.Request) (any, error) {
-	c, parts, err := m.oneCall(r)
+	c, parts, err := m.oneCall(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +100,9 @@ func (m *Module) getCall(r *http.Request) (any, error) {
 			}
 		}
 	}
+	if !c.Content && c.State == stateWaiting {
+		questions = m.own.questions(c)
+	}
 	if head.Hidden == nil {
 		head.Hidden = []string{}
 	}
@@ -117,17 +119,21 @@ func (m *Module) getCall(r *http.Request) (any, error) {
 	if c.State == stateProtocol && c.ErrorCode != nil {
 		explain = map[string]any{"code": c.ErrorCode, "key": explainKey(c)}
 	}
-	if c.State == stateTool || c.State == stateProtocol {
+	if c.Source == byAgents && (c.State == stateTool || c.State == stateProtocol) {
 		if nextOK, err = m.nextOK(r.Context(), c); err != nil {
 			return nil, err
 		}
+	}
+	repeat, err := m.repeatJSON(r.Context(), c, parts)
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"call": callJSON(c), "request": request, "answer": answer, "questions": questions, "progress": progress, "log": log,
 		"headers": headers, "client": clientJSON(c.Client, c.ClientTitle, c.ClientVersion), "protocol": orNull(c.Protocol),
 		"trace": map[string]any{"id": orNull(c.TraceID), "by": orNull(c.TraceBy)}, "tool_use_id": orNull(c.ToolUseID),
 		"explain": explain, "next_ok": nextOK,
-		"repeat": map[string]any{"can": false, "why_not": "not_available", "key": nil, "destructive": nil}, // not built yet
+		"repeat": repeat,
 	}, nil
 }
 
@@ -274,7 +280,7 @@ func (m *Module) nextOK(ctx context.Context, c *callRow) (any, error) {
 
 // downloadAnswer is the whole stored text of an answer.
 func (m *Module) downloadAnswer(w http.ResponseWriter, r *http.Request) {
-	c, parts, err := m.oneCall(r)
+	c, parts, err := m.oneCall(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return

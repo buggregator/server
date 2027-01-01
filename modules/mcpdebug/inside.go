@@ -404,7 +404,7 @@ func describe(it *related.Item) (title string, isError bool, word any) {
 
 func (m *Module) getInside(r *http.Request) (any, error) {
 	ctx := r.Context()
-	c, _, err := m.oneCall(r)
+	c, _, err := m.oneCall(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}

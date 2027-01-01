@@ -2320,6 +2320,209 @@ paths:
           $ref: '#/components/responses/Error'
         '502':
           $ref: '#/components/responses/MCPAskError'
+  /api/mcp/call:
+    post:
+      tags:
+      - MCP debugger
+      operationId: callMCPTool
+      summary: Call a tool of an HTTP server without an agent.
+      description: >-
+        Buggregator connects to the server and then calls the tool, once: it never sends a call again by itself. An error here means that
+        the tool was not called. The answer comes before the end of the call: follow it with the event `mcp.call` of the WebSocket or
+        `GET /api/mcp/calls/{id}`. Without `headers` it uses the key of an agent, as `POST /api/mcp/refresh`. A call may take 30 minutes, the
+        answers of the person included. A tool needs `confirm` unless the newest list marks it with `readOnlyHint: true` or
+        `destructiveHint: false`. Off with `mcp_debug.repeat: off`. Not available over the WebSocket, and not a tool for agents.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - server
+              - tool
+              properties:
+                server:
+                  type: string
+                  description: The server's `id`.
+                tool:
+                  type: string
+                arguments:
+                  type: object
+                  description: None when left out.
+                confirm:
+                  type: boolean
+                  description: The person said yes to a tool that may destroy something, or does not say whether it does.
+                headers:
+                  type: object
+                  description: The key, for this call only. It is not stored.
+                  additionalProperties:
+                    type: string
+                  example:
+                    Authorization: Bearer 1234
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/MCPAskError'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '429':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
+  /api/mcp/repeat:
+    post:
+      tags:
+      - MCP debugger
+      operationId: repeatMCPCall
+      summary: Make a kept call again, as it was or with other arguments.
+      description: >-
+        As `POST /api/mcp/call`, also for `resources/read` and `prompts/get`. `repeat` of `GET /api/mcp/calls/{id}` tells whether it can be done
+        and whether the arguments are kept whole. The new call has a record of its own.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - call_id
+              properties:
+                call_id:
+                  type: string
+                  description: The call's `id`.
+                arguments:
+                  type: object
+                  description: Those of the kept call when left out. `{"uri":"…"}` for a resource.
+                confirm:
+                  type: boolean
+                  description: The person said yes to a tool that may destroy something, or does not say whether it does.
+                headers:
+                  type: object
+                  description: The key, for this call only. It is not stored.
+                  additionalProperties:
+                    type: string
+                  example:
+                    Authorization: Bearer 1234
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/MCPAskError'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '429':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
+  /api/mcp/repeat/stop:
+    post:
+      tags:
+      - MCP debugger
+      operationId: stopMCPCall
+      summary: Stop an open call of a person.
+      description: >-
+        For calls of `POST /api/mcp/call` and `POST /api/mcp/repeat`. The server is told; what it has done by then stays done.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - call_id
+              properties:
+                call_id:
+                  type: string
+                  description: The call's `id`.
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/repeat/reply:
+    post:
+      tags:
+      - MCP debugger
+      operationId: replyToMCPServer
+      summary: Answer the questions of the server to a person.
+      description: >-
+        For a call of a person in the state `waiting`. All open questions, those of `questions` with `action: null`, are answered at once. With
+        no question open the server wants to be asked to go on: send `{}`.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - call_id
+              - replies
+              properties:
+                call_id:
+                  type: string
+                  description: The call's `id`.
+                replies:
+                  type: object
+                  description: By the `key` of the question.
+                  additionalProperties:
+                    type: object
+                    required:
+                    - action
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                        - accept
+                        - decline
+                        - cancel
+                      content:
+                        type: object
+                        description: The filled form, with `accept`.
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
   /api/mcp/calls/{id}/inside:
     get:
       tags:
@@ -10356,11 +10559,32 @@ components:
                   - not_connected
                   - forward_off
                   - old_sse
+                  - repeat_off
+                  - service
+                  - confirm_required
+                  - arguments_needed
+                  - busy
+                  - not_running
                   description: >-
                     `key_needed` (409): it answered 401, send the key in `headers`. `not_reached` (502): no connection, no answer in
                     time, a redirect elsewhere, or an address that is not allowed. `bad_answer` (502): what answers is no MCP server, or
                     it refused. `program` (409): it is no HTTP server. `not_connected` (409): it has no address any more.
                     `forward_off` (403): `mcp_debug.forward` is `off`. `old_sse` (409): a server of the old HTTP+SSE is not asked.
+                    Of a call: `confirm_required` (409): the tool may destroy something, or does not say: ask the person, then send `confirm`.
+                    `arguments_needed` (409): those of the kept call are not whole, or `***` is among them. `service` (409): it is a message
+                    of the protocol. `repeat_off` (403): `mcp_debug.repeat` is `off`. `busy` (429): 20 calls are open. `not_running` (409): the
+                    call is over, is not one of a person, or asks nothing.
+    MCPCallAccepted:
+      description: The call goes on.
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+            - call
+            properties:
+              call:
+                $ref: '#/components/schemas/MCPCall'
     Unauthorized:
       description: Auth is on and the X-Auth-Token header is missing or invalid.
       content:
@@ -10815,6 +11039,10 @@ components:
           description: "`keep`, or `names` when no contents are stored."
         calls:
           type: integer
+          description: Those of agents.
+        person_calls:
+          type: integer
+          description: Those of persons, from the form and repeats.
         servers:
           type: integer
         dropped:
@@ -10831,7 +11059,7 @@ components:
           description: "`any`, `public` or `off`: where servers may be."
         repeat:
           type: boolean
-          description: Whether calls can be repeated. Not yet.
+          description: Whether a person can call a tool, from the form or as a repeat (`mcp_debug.repeat`).
         rules_on:
           type: integer
         base_url:
@@ -10910,6 +11138,10 @@ components:
           description: How many it has. `null` when nobody asked for the whole list.
         calls:
           type: integer
+          description: Those of agents.
+        person_calls:
+          type: integer
+          description: Those of persons, from the form and repeats.
         clients:
           type: array
           description: The agents seen, by the name they give.
@@ -11015,6 +11247,22 @@ components:
             key:
               type: string
               description: "`in_memory`: a refresh will use the key of the last request of an agent. `none`."
+        call:
+          $ref: '#/components/schemas/MCPMayCall'
+    MCPMayCall:
+      type: object
+      description: Whether a person can call a tool of the server. Only in the list of tools.
+      properties:
+        can:
+          type: boolean
+        why_not:
+          type:
+          - string
+          - 'null'
+          description: "`program`, `old_sse`, `not_connected`, `forward_off` or `repeat_off`."
+        key:
+          type: string
+          description: "`in_memory`: a call will use the key of the last request of an agent. `none`."
     MCPListOutcome:
       type: object
       properties:
@@ -11072,6 +11320,9 @@ components:
           - object
           - 'null'
           description: As the server sent them. Without them nobody knows whether it changes anything.
+        confirm:
+          type: boolean
+          description: A call of a person needs `confirm`.
         size:
           type:
           - integer
@@ -11231,7 +11482,7 @@ components:
           description: Names of the called tools.
         by:
           type: string
-          description: "`trace` or `time`: how the calls were found to belong together."
+          description: "`trace` or `time`: how the calls were found to belong together. `person`: calls of persons, never in one run with those of an agent."
         client:
           $ref: '#/components/schemas/MCPClient'
         project:
@@ -11309,7 +11560,12 @@ components:
           description: The tool, the prompt, or the address of the resource.
         source:
           type: string
-          description: "`agent`, or `buggregator` for the service messages of `POST /api/mcp/refresh`."
+          enum:
+          - agent
+          - form
+          - repeat
+          - buggregator
+          description: "Who made it: an agent, or a person with `POST /api/mcp/call` (`form`) or `POST /api/mcp/repeat`. `buggregator`: the service messages around those and of `POST /api/mcp/refresh`."
         service:
           type: boolean
         state:
@@ -11520,11 +11776,13 @@ components:
               type: boolean
         questions:
           type: array
+          description: With `content` `false` only the open ones of a call of a person, from memory.
           items:
             type: object
             properties:
               key:
                 type: string
+                description: A reply names the question by it.
               text:
                 type: string
               schema:
@@ -11532,7 +11790,10 @@ components:
               asked_after_ms:
                 type: integer
               action:
-                description: Any JSON.
+                type:
+                - string
+                - 'null'
+                description: "`accept`, `decline`, `cancel`, null while the question is open."
               reply:
                 description: Any JSON.
         progress:
@@ -11618,6 +11879,23 @@ components:
               type:
               - string
               - 'null'
+              description: "`program`, `old_sse`, `not_connected`, `forward_off`, `repeat_off`, or `service` for a message of the protocol."
+            key:
+              type: string
+              description: "`in_memory`: a repeat will use the key of the last request of an agent. `none`."
+            destructive:
+              type:
+              - boolean
+              - 'null'
+              description: What the server says of the tool, null for nothing. Unless `false`, a repeat needs `confirm`.
+            arguments:
+              type: string
+              enum:
+              - whole
+              - hidden
+              - cut
+              - none
+              description: "What is kept of them. Unless `whole`, a repeat needs `arguments`."
     MCPInside:
       type: object
       properties:

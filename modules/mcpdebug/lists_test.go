@@ -501,7 +501,7 @@ func TestLists_Unfinished(t *testing.T) {
 	}
 	r.mu.Lock()
 	for i := range 2 * maxOpenPages {
-		l.listed(&call{callRow: callRow{Method: "tools/list"}}, tools, tools.readItems(page, true, true), fmt.Sprint(i))
+		l.listed(&call{callRow: callRow{Method: "tools/list"}}, tools, tools.readItems(page, true, true, nil), fmt.Sprint(i))
 	}
 	total := 0
 	for _, p := range r.pages {

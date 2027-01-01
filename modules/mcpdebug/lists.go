@@ -72,11 +72,12 @@ type listItem struct {
 
 // readItems reads a page of a list. In a list of tools «password» is the name
 // of a field, so nothing is hidden there.
-func (k *listKind) readItems(page []json.RawMessage, content, sized bool) []listItem {
+func (k *listKind) readItems(page []json.RawMessage, content, sized bool, keys *secrets.Keys) []listItem {
 	items := make([]listItem, len(page))
 	for i, raw := range page {
+		clean := keys.JSON(raw)
 		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &fields)
+		_ = json.Unmarshal(clean, &fields)
 		names := map[string]string{}
 		for _, field := range []string{"name", "uri"} {
 			var v string
@@ -84,7 +85,6 @@ func (k *listKind) readItems(page []json.RawMessage, content, sized bool) []list
 				names[field] = v
 			}
 		}
-		clean := []byte(raw)
 		if uri := names["uri"]; uri != "" {
 			names["uri"] = secrets.URL(uri)
 			fields["uri"] = marshal(names["uri"])
@@ -247,8 +247,10 @@ func (l *link) putList(kind *listKind, p *pages, client string, content bool) {
 	}
 	row := &listRow{ServerID: l.srv.row.ID, Kind: kind.name, Target: l.target, Hash: p.hash(), By: l.source, Client: client, Seen: l.now(),
 		Count: p.count, Size: sql.NullInt64{Int64: int64(p.size), Valid: !l.stripped}, Content: content, Cut: p.cut, Items: string(marshal(stored))}
-	*kind.count(&l.srv.row.face) = sql.NullInt64{Int64: int64(p.count), Valid: true}
-	l.srv.row.Lists[kind.place] = row.Hash
+	if l.target == "" || l.target == l.srv.row.Target { // the address may be another by now
+		*kind.count(&l.srv.row.face) = sql.NullInt64{Int64: int64(p.count), Valid: true}
+		l.srv.row.Lists[kind.place] = row.Hash
+	}
 	w := l.srv.written()
 	w.list = row
 	l.rec.queue.Put(w, len(row.Items), true)
@@ -325,6 +327,9 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		}
 		out := map[string]any{"hash": nil, "seen_at": nil, "first_seen_at": nil, "by": nil, "client": nil, "count": nil, "size": nil, "tokens_about": nil,
 			"versions": 0, "content": true, "truncated": false, "refresh": m.refreshJSON(srv), "data": []any{}}
+		if kind == tools {
+			out["call"] = m.callable(srv)
+		}
 		var l listRow
 		var first, last int64
 		var versions int
@@ -346,7 +351,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		data := make([]any, len(items))
+		data := make([]map[string]any, len(items))
 		for i, it := range items {
 			data[i] = kind.itemJSON(it, used)
 		}
@@ -354,6 +359,11 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		out["first_seen_at"], out["seen_at"] = stamp(time.UnixMilli(first)), stamp(time.UnixMilli(last))
 		if l.Size.Valid {
 			out["size"], out["tokens_about"] = l.Size.Int64, tokensAbout(int(l.Size.Int64))
+		}
+		if kind == tools {
+			for i, it := range items {
+				data[i]["confirm"] = destructive(it.Item) != false
+			}
 		}
 		out["content"], out["truncated"], out["data"] = l.Content, l.Cut, data
 		return out, nil
@@ -363,7 +373,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 // tokensAbout is a guess: no two models count alike.
 func tokensAbout(size int) int { return (size + 3) / 4 }
 
-func (k *listKind) itemJSON(it listItem, used map[string]*usage) any {
+func (k *listKind) itemJSON(it listItem, used map[string]*usage) map[string]any {
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(it.Item, &fields)
 	text := func(name string) string {
