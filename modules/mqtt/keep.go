@@ -28,6 +28,10 @@ const (
 	pruneBytes = 16 << 20
 	// dropOwners is how many topics, and how many clients, a batch drops.
 	dropOwners = 1000
+	// What a batch has added over the cap is deleted before the next one is
+	// written, in more slices with a pause for the other writers.
+	repayFrom  = 1 << 20
+	repayPause = 5 * time.Millisecond
 )
 
 // About what a row takes besides its texts and its content, indexes included.
@@ -69,8 +73,8 @@ type slice struct {
 
 func (s *slice) full() bool { return s.rows >= s.maxRows || s.bytes >= s.maxBytes }
 
-// nextSlice may delete what the last ones had the time for, and never less than
-// the batch has added: else the caps would not hold. Far over the cap (it was
+// nextSlice may delete what the last ones had the time for, and no fewer rows and
+// bytes than the batch has added. Far over the cap (it was
 // lowered) there is nothing to hold, and the other writers go first.
 func (r *recorder) nextSlice(added int64) *slice {
 	rows := len(r.messages) + len(r.packets) + len(r.dirtyTopics) + len(r.dirtyClients)
@@ -129,6 +133,9 @@ func (r *recorder) shrink(s *statements, gone *slice, added int64) {
 		for k, l := range last {
 			if l.id != 0 {
 				s.exec(`DELETE FROM `+tables[k].name+` WHERE (at, id) <= (?, ?)`, l.at, l.id)
+				if kind(k) == kindMessages {
+					r.goneTo = max(r.goneTo, l.at)
+				}
 			}
 		}
 		if rows == 0 && s.err == nil {
@@ -136,7 +143,12 @@ func (r *recorder) shrink(s *statements, gone *slice, added int64) {
 		}
 	}
 	r.setOver(total)
-	s.exec(`UPDATE mqtt_total SET bytes = ?`, max(total, 0))
+	// A quarter more than what came, so that it gets smaller under any load.
+	if r.debt = max(r.debt+added+added/4-gone.bytes, 0); !r.over {
+		r.debt = 0
+	}
+	s.exec(`UPDATE mqtt_total SET bytes = ?, last_client = ?, last_link = ?, last_topic = ?, last_message = ?, last_packet = ?`,
+		max(total, 0), r.lastClient, r.lastLink, r.lastTopic, r.lastMessage, r.lastPacket)
 }
 
 var oldestRows = `SELECT 0 AS kind, id, at, ` + tables[kindMessages].weight + ` FROM mqtt_messages
@@ -168,6 +180,7 @@ func (s *statements) oldest(f func(k kind, id, at, weight int64) bool) {
 // clients without any go too.
 type aging struct {
 	before time.Time
+	begins bool // the rows are about to be deleted
 	rows   int
 }
 
@@ -176,6 +189,10 @@ type aging struct {
 func (m *Module) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) {
 	if m.queue == nil {
 		return 0, nil
+	}
+	// From now on no delivery is tied to a message that goes.
+	if m.queue.Put(frame{at: time.Now(), aging: &aging{before: cutoff, begins: true}}, 0, true) {
+		m.queue.Flush()
 	}
 	total := 0
 	for k := range tables {

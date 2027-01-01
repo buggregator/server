@@ -286,3 +286,137 @@ func TestPlans(t *testing.T) {
 		rows.Close()
 	}
 }
+
+// Large messages come to a database full of small ones, whose rows free little
+// each, near the cap and far over it.
+func TestLargeAfterSmall(t *testing.T) {
+	for name, limit := range map[string]int64{"at the cap": 16 << 20, "far over it": 2 << 20} {
+		t.Run(name, func(t *testing.T) {
+			db := openDB(t)
+			run(t, db, `INSERT INTO mqtt_clients (id, project, name, transport, source, since, packets, first_at, last_at) VALUES (1, 'default', 'old', 'tcp', 'app', 1, 60000, 1, 1)`,
+				`WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 60000)
+				INSERT INTO mqtt_packets (client_id, n, link_id, at, dir, type, head) SELECT 1, n, 1, n, 'up', 'PUBLISH', ZEROBLOB(60) FROM k`,
+				`UPDATE mqtt_total SET bytes = (SELECT SUM(`+tables[kindPackets].weight+`) FROM mqtt_packets)`)
+			r := newRecorder("default", 1000)
+			r.caps.bytes = limit
+			if err := r.restore(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+			m, began := bare(db, r), total(t, db)
+			l := &link{addr: "10.0.0.1:1", at: time.Now()}
+			m.store([]frame{signIn(l, "a", nil)})
+			for i := range 20 {
+				var list []frame
+				for range 8 {
+					list = append(list, publishAt(l, time.Now(), "big", maxStored))
+				}
+				r.pace = paceMin // deleting is slow
+				m.store(list)
+				if got := total(t, db); got > max(began, limit)+repayFrom {
+					t.Fatalf("%d bytes after batch %d, at first %d", got, i, began)
+				}
+			}
+			if got := total(t, db); got > limit+repayFrom {
+				t.Errorf("%d bytes in the end", got)
+			}
+		})
+	}
+}
+
+// retainedTalk: a retained message of two hours ago, delivered to sub just now,
+// then pruning by an age of one hour.
+func retainedTalk(t *testing.T) *sql.DB {
+	db := openDB(t)
+	m := New(Config{})
+	if err := m.OnInit(db); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	old, now := time.Now().Add(-2*time.Hour), time.Now()
+	p, s := &link{addr: "1:1", at: old}, &link{addr: "1:2", at: now}
+	pub, del := publishAt(p, old, "ha/config", 10), publishAt(s, now, "ha/config", 10)
+	pub.packet.Retain, del.packet.Retain, del.packet.Dir = true, true, mqttwire.Down
+	for _, f := range []frame{signIn(p, "pub", nil), pub, signIn(s, "sub", nil), del} {
+		m.queue.Put(f, 0, true)
+	}
+	m.queue.Flush()
+	if _, err := m.PruneBefore(t.Context(), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	m.queue.Flush()
+	return db
+}
+
+// After a restart new rows take ids that kept packets still point to.
+func TestIdsAfterRestart(t *testing.T) {
+	db := retainedTalk(t)
+	m := New(Config{})
+	if err := m.OnInit(db); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	x := &link{addr: "1:3", at: time.Now()}
+	m.queue.Put(signIn(x, "other", nil), 0, true)
+	m.queue.Put(text(x, "door/alarm", "SECOND"), 0, true)
+	m.queue.Flush()
+	var topic, body string
+	if err := db.QueryRow(`SELECT COALESCE(t.name, ''), COALESCE(CAST(m.body AS TEXT), '') FROM mqtt_packets p LEFT JOIN mqtt_topics t ON t.id = p.topic_id
+		LEFT JOIN mqtt_messages m ON m.id = p.message_id WHERE p.dir = 'down'`).Scan(&topic, &body); err != nil {
+		t.Fatal(err)
+	}
+	if topic == "door/alarm" || body == "SECOND" {
+		t.Errorf("the delivery of ha/config is shown as %q with %q", topic, body)
+	}
+}
+
+// A packet of just now keeps the name of its topic.
+func TestTopicOfFreshPacket(t *testing.T) {
+	db := retainedTalk(t)
+	if n := number1(t, db, `SELECT COUNT(*) FROM mqtt_packets p JOIN mqtt_topics t ON t.id = p.topic_id WHERE p.dir = 'down'`); n != 1 {
+		t.Error("the topic of a packet of just now is gone")
+	}
+}
+
+// A connection that said nothing for two hours breaks now: how it ended stays.
+func TestQuietLinkBrokeNow(t *testing.T) {
+	db := openDB(t)
+	m := New(Config{})
+	if err := m.OnInit(db); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	now := time.Now()
+	l := &link{addr: "1:1", at: now.Add(-2 * time.Hour)}
+	m.queue.Put(signIn(l, "quiet", nil), 0, true)
+	m.queue.Put(frame{link: l, at: now, end: &ending{side: mqttwire.Down}}, 0, true)
+	m.queue.Flush()
+	if _, err := m.PruneBefore(t.Context(), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	m.queue.Flush()
+	if c, k, p := number1(t, db, `SELECT COUNT(*) FROM mqtt_clients`), number1(t, db, `SELECT COUNT(*) FROM mqtt_links`), number1(t, db, `SELECT COUNT(*) FROM mqtt_packets`); c != 1 || k != 1 || p != 1 {
+		t.Errorf("left: %d clients, %d links, %d packets, want 1 each", c, k, p)
+	}
+}
+
+// The cap deletes a retained message, a later delivery keeps its content anew.
+func TestRetainedAfterCap(t *testing.T) {
+	db := openDB(t)
+	m := bare(db, newRecorder("default", 1000))
+	m.rec.caps.bytes = 1 << 20
+	at := time.Now()
+	l, s := &link{addr: "1", at: at}, &link{addr: "2", at: at}
+	pub := publishAt(l, at, "config", 20)
+	pub.packet.Retain = true
+	m.store([]frame{signIn(l, "a", nil), pub, signIn(s, "b", nil)})
+	for i := range 200 {
+		at = at.Add(time.Second)
+		m.store([]frame{publishAt(l, at, fmt.Sprint("t/", i), 10_000)})
+	}
+	del := publishAt(s, at, "config", 20)
+	del.packet.Retain, del.packet.Dir = true, mqttwire.Down
+	m.store([]frame{del})
+	if number1(t, db, `SELECT COUNT(*) FROM mqtt_packets p JOIN mqtt_messages m ON m.id = p.message_id WHERE p.dir = 'down'`) != 1 {
+		t.Error("the content of a delivery of just now is not kept")
+	}
+}

@@ -67,6 +67,9 @@ type recorder struct {
 	pace    float64   // of a slice, as a share of the largest
 	over    bool      // the last batch has left more than the cap of all
 	farOver bool      // by a quarter and more
+	debt    int64     // bytes to delete before the next batch
+	goneTo  int64     // messages up to this time, in ms, may be deleted
+	failed  bool      // the last batch
 	cutoff  time.Time // topics and clients silent since before it go, zero: none
 	clears  int       // how often all was cleared
 
@@ -115,8 +118,9 @@ type client struct {
 	links, sent, recv        int64
 	refused, breaks, packets int64
 	first, last              time.Time
-	open                     int  // links, taken or not
-	gone                     bool // over the cap: nothing of it is written any more
+	used                     time.Time // of its newest row in any table
+	open                     int       // links, taken or not
+	gone                     bool      // over the cap: nothing of it is written any more
 }
 
 // link is one connection. The front makes it with addr and at, the rest is the
@@ -169,7 +173,8 @@ type topic struct {
 	name         string
 	count, bytes int64
 	first, last  time.Time
-	lastMessage  *message // its content is gone once it is stored
+	used         time.Time // of the newest row that names it, a delivery too
+	lastMessage  *message  // its content is gone once it is stored
 	retained     *message
 	retainedID   int64 // also after a restart, when retained is nil
 }
@@ -448,6 +453,7 @@ func (r *recorder) row(l *link, f frame) {
 func (r *recorder) packet(l *link, at time.Time, dir mqttwire.Direction, kind string) *packet {
 	r.lastPacket++
 	l.client.packets++
+	l.client.use(at)
 	p := &packet{id: r.lastPacket, n: l.client.packets, link: l, at: at, dir: dir, kind: kind}
 	r.packets = append(r.packets, p)
 	return p
@@ -559,7 +565,7 @@ func (r *recorder) publish(l *link, f frame, row *packet) {
 	}
 	l.client.sent++
 	before := r.ties[key]
-	if before != nil && before.until.Before(f.at) {
+	if before != nil && (before.until.Before(f.at) || r.gone(before)) {
 		before = nil
 	}
 	if p.Dup && before != nil && before.client == l.client {
@@ -584,11 +590,11 @@ func (r *recorder) source(l *link, f frame, key tie) *message {
 		if t.retained == nil && t.retainedID != 0 {
 			r.readRetained(t)
 		}
-		if t.retained != nil && t.retained.key == key {
+		if t.retained != nil && t.retained.key == key && !r.gone(t.retained) {
 			return t.retained
 		}
 	}
-	if m := r.ties[key]; m != nil && !m.until.Before(f.at) && (m.by != "unknown" || !slices.Contains(m.hearers, l)) {
+	if m := r.ties[key]; m != nil && !m.until.Before(f.at) && !r.gone(m) && (m.by != "unknown" || !slices.Contains(m.hearers, l)) {
 		if m.by == "unknown" {
 			m.hearers = append(m.hearers, l)
 		}
@@ -626,11 +632,12 @@ func (r *recorder) readRetained(t *topic) {
 	id := t.retainedID
 	t.retainedID = 0
 	m := &message{id: id, topic: t, stored: true}
-	var from sql.NullInt64
+	var at int64
 	var body []byte
-	if r.tx.QueryRow(`SELECT client_id, by, size, body FROM mqtt_messages WHERE id = ? AND topic_id = ?`, id, t.id).Scan(&from, &m.by, &m.size, &body) != nil {
+	if r.tx.QueryRow(`SELECT n, at, by, size, body FROM mqtt_messages WHERE id = ? AND topic_id = ?`, id, t.id).Scan(&m.n, &at, &m.by, &m.size, &body) != nil {
 		return // it is not kept any more
 	}
+	m.at = fromMillis(at)
 	m.key = tie{t, sha256.Sum256(body), m.size}
 	t.retained, t.retainedID = m, id
 }
@@ -643,8 +650,31 @@ func (r *recorder) topic(name string, at time.Time) *topic {
 		t = &topic{id: r.lastTopic, name: name, first: at, last: at}
 		r.topics[name] = t
 	}
+	if at.After(t.used) {
+		t.used = at
+	}
 	r.dirtyTopics[t] = true
 	return t
+}
+
+func (c *client) use(at time.Time) {
+	if at.After(c.used) {
+		c.used = at
+	}
+}
+
+// silentSince is the time of the last packet, pings included, or of the last row.
+func (c *client) silentSince() time.Time {
+	if c.used.After(c.last) {
+		return c.used
+	}
+	return c.last
+}
+
+// gone tells whether the row of a message may be deleted, so that nothing new
+// must point to it.
+func (r *recorder) gone(m *message) bool {
+	return m.stored && (m.at.UnixMilli() <= r.goneTo || m.n <= m.topic.count-int64(r.caps.messages))
 }
 
 // message makes a new message, which deliveries are tied to for a while.
@@ -686,6 +716,7 @@ func (r *recorder) end(l *link, f frame) {
 	}
 	l.ended, l.endedBy, l.reason, l.refusal = f.at, by, clean(reason), code
 	l.clears = r.clears
+	c.use(f.at)
 	l.trimmed = false // it may be over the cap itself, and could not go before
 	c.open--
 	delete(r.online, l)
@@ -766,12 +797,12 @@ func (r *recorder) forget(now time.Time) {
 	}
 	topics, moreTopics := r.toDrop(len(r.topics)-r.caps.topics, func(yield func(time.Time) bool) {
 		for _, t := range r.topics {
-			if !yield(t.last) {
+			if !yield(t.used) {
 				return
 			}
 		}
 	})
-	for _, t := range oldest(maps.Values(r.topics), func(t *topic) time.Time { return t.last }, topics) {
+	for _, t := range oldest(maps.Values(r.topics), func(t *topic) time.Time { return t.used }, topics) {
 		delete(r.topics, t.name)
 		delete(r.dirtyTopics, t)
 		r.goneTopics = append(r.goneTopics, t.id)
@@ -779,12 +810,12 @@ func (r *recorder) forget(now time.Time) {
 	}
 	clients, moreClients := r.toDrop(len(r.clients)-r.caps.clients, func(yield func(time.Time) bool) {
 		for c := range silent {
-			if !yield(c.last) {
+			if !yield(c.silentSince()) {
 				return
 			}
 		}
 	})
-	for _, c := range oldest(silent, func(c *client) time.Time { return c.last }, clients) {
+	for _, c := range oldest(silent, (*client).silentSince, clients) {
 		delete(r.clients, c.name)
 		c.gone = true
 		r.goneClients = append(r.goneClients, c.id)
