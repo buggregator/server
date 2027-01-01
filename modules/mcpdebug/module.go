@@ -58,6 +58,7 @@ type Module struct {
 	rec         *recorder
 	live        *live
 	taps        taps
+	oldSSE      oldSessions
 	broadcaster module.Broadcaster
 	events      module.EventStorer // of the feed, nil: no cards
 	feed        event.Store

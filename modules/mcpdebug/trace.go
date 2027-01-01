@@ -23,6 +23,7 @@ type traceContext struct {
 func (l *link) follow(raw []byte, add bool) {
 	calls, resumed := false, false
 	for _, m := range readMessages(raw) {
+		l.replies = l.replies || m.isAnswer()
 		if !m.isRequest() {
 			continue
 		}

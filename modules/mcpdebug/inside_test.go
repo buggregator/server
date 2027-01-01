@@ -145,12 +145,28 @@ func newInsideStand(t *testing.T) *insideStand {
 	s := &insideStand{now: time.UnixMilli(1_766_000_000_000), answer: okAnswer}
 	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
 		s.heard = r.Header
+		s.began()
 		s.pass(100 * time.Millisecond)
 		answerJSONBody(w, 200, s.answer)
 	})
 	s.stand = standOn(t, db, Config{Servers: []ServerConfig{{Name: "shop", URL: url}}})
 	s.m.rec.now = func() time.Time { s.mu.Lock(); defer s.mu.Unlock(); return s.now }
 	return s
+}
+
+// began waits until the request is recorded. That goes on beside the sending,
+// and must read the clock before the answer moves it.
+func (s *insideStand) began() {
+	r := s.m.rec
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Microsecond) {
+		r.mu.Lock()
+		open := len(r.open)
+		r.mu.Unlock()
+		if open > 0 {
+			return
+		}
+	}
+	s.t.Error("the call is not recorded")
 }
 
 func (s *insideStand) pass(d time.Duration) { s.mu.Lock(); s.now = s.now.Add(d); s.mu.Unlock() }
