@@ -294,6 +294,9 @@ func (l *looker) byTime(ctx context.Context, c *callRow, periods []related.Perio
 	if err != nil {
 		return nil, err
 	}
+	if res.Items, err = l.m.withoutModelDumps(ctx, res.Items); err != nil {
+		return nil, err
+	}
 	var traces []string
 	for _, it := range res.Items {
 		if it.TraceID != "" {
@@ -434,7 +437,7 @@ func (m *Module) getInside(r *http.Request) (any, error) {
 type timelineRow struct {
 	ID         string    `json:"id"`
 	Parent     *string   `json:"parent"`
-	Kind       string    `json:"kind"` // call, inside, error
+	Kind       string    `json:"kind"` // model, call, inside, error
 	Title      string    `json:"title"`
 	Sub        *string   `json:"sub"`
 	StartMs    int64     `json:"start_ms"`
@@ -444,6 +447,12 @@ type timelineRow struct {
 	Tie        *string   `json:"tie"`
 	CallID     *string   `json:"call_id"`
 	Event      *eventRef `json:"event"`
+	// Of a request to a model.
+	GenAICallID *string `json:"genai_call_id"`
+	Model       *string `json:"model"`
+	Tokens      *tokens `json:"tokens"`
+	// AskedBy is of a call.
+	AskedBy *askedBy `json:"asked_by"`
 }
 
 type eventRef struct {
@@ -469,16 +478,36 @@ func (m *Module) getTimeline(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	model, err := m.modelPart(ctx, run, calls)
+	if err != nil {
+		return nil, err
+	}
+	if len(model.calls) > 0 && model.calls[0].StartedAt.Before(run.Started) {
+		run.Started = model.calls[0].StartedAt
+	}
 	rows, truncated, l := []timelineRow{}, false, m.looker()
+	// modelUntil adds the requests to the model begun before a call, with the one
+	// that asked for it, or all for nil.
+	modelUntil := func(c *callRow) {
+		for len(model.calls) > 0 && (c == nil || model.calls[0].StartedAt.Before(c.Started) || model.asks(c)) {
+			if len(rows) >= maxRows {
+				truncated = true
+				return
+			}
+			rows = append(rows, modelTimelineRow(model.calls[0], run.Started))
+			model.calls = model.calls[1:]
+		}
+	}
 	shown := map[string]bool{} // two calls at once may guess the same
 	for _, c := range calls {
+		modelUntil(c)
 		if len(rows) >= maxRows {
 			truncated = true
 			break
 		}
 		id := "call:" + c.ID
 		row := timelineRow{ID: id, Kind: "call", Title: cmp.Or(c.Name, c.Method), Sub: &c.ServerName, StartMs: c.Started.Sub(run.Started).Milliseconds(),
-			DurationMs: c.DurationMs, IsError: isFailed(c.State), CallID: &c.ID}
+			DurationMs: c.DurationMs, IsError: isFailed(c.State), CallID: &c.ID, AskedBy: model.asked[c.ID]}
 		switch {
 		case row.IsError:
 			row.Word = "failed"
@@ -520,6 +549,7 @@ func (m *Module) getTimeline(r *http.Request) (any, error) {
 			rows = append(rows, row)
 		}
 	}
+	modelUntil(nil)
 	total := run.Last.Sub(run.Started).Milliseconds()
 	for _, row := range rows {
 		end := row.StartMs
@@ -528,5 +558,5 @@ func (m *Module) getTimeline(r *http.Request) (any, error) {
 		}
 		total = max(total, end)
 	}
-	return map[string]any{"run": runJSON(run), "total_ms": total, "model": "none", "rows": rows, "truncated": truncated}, nil
+	return map[string]any{"run": runJSON(run), "total_ms": total, "model": model.seen, "model_why_not": orNull(model.why), "rows": rows, "truncated": truncated}, nil
 }

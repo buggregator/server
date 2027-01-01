@@ -26,6 +26,7 @@ type Module struct {
 	db          *sql.DB
 	broadcaster module.Broadcaster
 	prices      *priceList
+	answered    func(*Answer) // see SetAnswerObserver
 }
 
 var (
@@ -83,6 +84,14 @@ func (m *Module) record(c *Call) error {
 	c, err := store(context.Background(), m.db, c)
 	if err != nil {
 		return err
+	}
+	if c != nil && m.answered != nil {
+		a, err := answerWithTools(context.Background(), m.db, c)
+		if err != nil {
+			slog.Warn("genai: cannot tell who asked for a tool", "err", err)
+		} else if a != nil {
+			m.answered(a)
+		}
 	}
 	if c != nil && m.broadcaster != nil {
 		project := first(c.Project, "default")

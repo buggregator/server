@@ -110,6 +110,7 @@ type runRow struct {
 	ID, Project, By, Title             string
 	Client, ClientTitle, ClientVersion string
 	TraceID, ChatID                    string
+	Turn                               string // see migration 075
 	Servers                            []string
 	Started, Last                      time.Time
 	Calls, Failed                      int
@@ -152,6 +153,7 @@ type write struct {
 	news   bool // and about the server
 	clear  *string
 	drop   *serverRow // delete it with its calls
+	moved  *moved
 }
 
 // roundTrace is the trace context a later round of a call came with.
@@ -170,6 +172,9 @@ type recorder struct {
 	broken   []*call           // legacy: the stream ended, the answer may come on another
 	runs     []*run            // oldest first
 	pages    map[string]*pages // lists that are being read, see listed
+	models   bool              // see WatchModels
+	asked    toolUses
+	loose    []*call // whose answer of a model may still come, oldest first
 }
 
 // session is what initialize said, for the calls after it.
@@ -193,12 +198,21 @@ type server struct {
 
 type run struct {
 	runRow
-	names     []string          // of its calls, for the title
+	names     []string // of its calls, for the title
+	members   []member
+	question  string            // of the person, "" when not known
+	namesOnly bool              // it has a call without contents
 	of        map[string]*share // by server id
 	parent    string            // see link
 	open      int
 	lastEnd   time.Time
 	askedTill time.Time
+}
+
+// member is a call of a run, for when one leaves it.
+type member struct {
+	id, name string
+	started  time.Time
 }
 
 // share are the calls of one server in a run.
@@ -647,11 +661,22 @@ func (c *call) round(kind string, size int, body []byte) part {
 	return part{seq: seqRounds + min(c.rounds, seqProgress-seqRounds-1), at: c.now(), kind: kind, size: size, cut: cut, body: string(fitted)}
 }
 
-// assignRun puts a call into a run: that of the agent's trace, else the last
-// one of the same agent with no long silence since. Two agents of one name are
-// told apart by the process, as far as it is known: programs only. What persons
-// call is never in the run of an agent.
+// assignRun puts a call into a run: that of the question its model was asked
+// when that is known by now, that of the agent's trace, else the last one of the
+// same agent with no long silence since. Two agents of one name are told apart
+// by the process, as far as it is known: programs only. What persons call is
+// never in the run of an agent.
 func (r *recorder) assignRun(c *call) {
+	if c.ToolUseID != "" && c.Source == byAgents && r.models {
+		if a := r.asked.of(c); a != nil {
+			r.modelRun(c, a).add(c)
+			return
+		}
+		r.loose = append(r.loose, c)
+		if len(r.loose) > maxRemembered {
+			r.loose = slices.Delete(r.loose, 0, 1)
+		}
+	}
 	now, by := c.Started, "time"
 	if c.Source != byAgents {
 		by = "person"
@@ -676,15 +701,11 @@ func (r *recorder) assignRun(c *call) {
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: by, TraceID: c.runTrace, Started: now,
-			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
 		if c.runTrace != "" {
-			found.By = "trace"
+			by = "trace"
 		}
-		r.runs = append(r.runs, found)
-		if len(r.runs) > maxRemembered {
-			r.runs = slices.Delete(r.runs, 0, 1)
-		}
+		found = r.begin(&run{runRow: runRow{ID: newID(), Project: c.Project, By: by, TraceID: c.runTrace, Started: now,
+			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}})
 	}
 	found.add(c)
 }
@@ -709,8 +730,10 @@ func (r *run) add(c *call) {
 	}
 	if !slices.Contains(r.names, c.Name) {
 		r.names = append(r.names, c.Name)
-		r.Title = runTitle(r.names)
 	}
+	r.members = append(r.members, member{c.ID, c.Name, c.Started})
+	r.namesOnly = r.namesOnly || !c.Content
+	r.retitle()
 }
 
 // runTitle names a run nobody told the question of.
@@ -1426,6 +1449,13 @@ func (l *link) shift(d time.Duration) {
 			c.run.Started = c.run.Started.Add(d)
 		}
 		c.Started, c.roundStart = c.Started.Add(d), c.roundStart.Add(d)
+		if c.run != nil {
+			for i := range c.run.members {
+				if one := &c.run.members[i]; one.id == c.ID {
+					one.started = c.Started
+				}
+			}
+		}
 	}
 }
 
@@ -1438,6 +1468,7 @@ func (r *recorder) forget(project string) {
 	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool { return gone(run.Project) })
 	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return gone(c.Project) })
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return gone(c.Project) })
+	r.loose = slices.DeleteFunc(r.loose, func(c *call) bool { return gone(c.Project) })
 	r.queue.Put(write{clear: &project}, 0, true)
 	for c := range r.open {
 		if gone(c.Project) && c.run != nil {
@@ -1463,6 +1494,7 @@ func (r *recorder) dropServer(row serverRow) {
 	}
 	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return c.ServerID == id })
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return c.ServerID == id })
+	r.loose = slices.DeleteFunc(r.loose, func(c *call) bool { return c.ServerID == id })
 	r.queue.Put(write{drop: &row}, 0, true)
 	// The writer does the same to the stored runs. They are not written here: one
 	// may be deleted with its calls by now.
