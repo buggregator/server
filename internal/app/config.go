@@ -151,9 +151,12 @@ type MCPDebugConfig struct {
 	SlowMs int `yaml:"slow_ms"`
 	// MaxCalls and MaxSizeMB: what is kept at most, the oldest calls go first;
 	// default 20000 and 256, 0 = no limit.
-	MaxCalls  *int                `yaml:"max_calls"`
-	MaxSizeMB *int                `yaml:"max_size_mb"`
-	Servers   []MCPDebugServerDef `yaml:"servers"`
+	MaxCalls  *int `yaml:"max_calls"`
+	MaxSizeMB *int `yaml:"max_size_mb"`
+	// Trace: a call whose agent sent no trace id gets one, in headers for the
+	// server only; default true.
+	Trace   *bool               `yaml:"trace"`
+	Servers []MCPDebugServerDef `yaml:"servers"`
 }
 
 // MCPDebugServerDef is an MCP server: agents reach it at /mcp/{name}.
@@ -942,6 +945,9 @@ func mcpDebugConfig(c MCPDebugConfig) MCPDebugConfig {
 	}
 	if c.MaxSizeMB == nil {
 		c.MaxSizeMB = new(256)
+	}
+	if c.Trace == nil {
+		c.Trace = new(true)
 	}
 	c.Servers = slices.Clone(c.Servers)
 	for i := range c.Servers {

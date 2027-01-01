@@ -198,6 +198,7 @@ type call struct {
 	session    string // sessionKey
 	token      string // of its progress
 	stateHash  string // of the server's requestState
+	runTrace   string // the trace id that groups calls into a run
 	roundStart time.Time
 	workedMs   int64
 	rounds     int // parts of rounds stored so far
@@ -231,6 +232,7 @@ type link struct {
 	headers http.Header
 	status  int
 	calls   []*call
+	trace   traceContext // of the exchange, set before the record begins
 	now     func() time.Time
 	stdio   bool
 	parent  string // the process that started the program, "" when not known
@@ -282,10 +284,12 @@ func (l *link) request(m *message, p *params) {
 		c.Protocol = p.Meta.Version
 	}
 	if c.TraceID, c.SpanID = readTraceparent(p.Meta.TraceParent); c.TraceID != "" {
-		c.TraceBy = "agent"
-		if l.traced {
-			c.TraceBy = "buggregator"
+		c.TraceBy, c.runTrace = "agent", c.TraceID
+		if l.traced { // the tap gives each call one of its own
+			c.TraceBy, c.runTrace = "buggregator", ""
 		}
+	} else if l.trace.by == "agent" || !c.Service {
+		c.TraceID, c.SpanID, c.TraceBy = l.trace.id, l.trace.span, l.trace.by
 	}
 
 	args := p.Arguments
@@ -350,8 +354,8 @@ func (l *link) request(m *message, p *params) {
 			if l.keep && old.Content {
 				body, _ := secrets.JSON(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
-			} else {
-				old.save(nil, true)
+			} else { // when it was, for what happened inside
+				old.save([]part{old.round("reply", 0, nil)}, true)
 			}
 			l.calls = append(l.calls, old)
 			r.open[old] = true
@@ -471,17 +475,13 @@ func (c *call) round(kind string, size int, body []byte) part {
 // told apart by the process, as far as it is known: programs only.
 func (r *recorder) assignRun(c *call) {
 	now := c.Started
-	trace := c.TraceID
-	if c.TraceBy != "agent" { // the tap gives each call one of its own
-		trace = ""
-	}
 	var found *run
 	for _, old := range slices.Backward(r.runs) {
 		if old.Project != c.Project {
 			continue
 		}
-		if trace != "" {
-			if old.TraceID == trace {
+		if c.runTrace != "" {
+			if old.TraceID == c.runTrace {
 				found = old
 				break
 			}
@@ -495,9 +495,9 @@ func (r *recorder) assignRun(c *call) {
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: trace, Started: now,
+		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: "time", TraceID: c.runTrace, Started: now,
 			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
-		if trace != "" {
+		if c.runTrace != "" {
 			found.By = "trace"
 		}
 		r.runs = append(r.runs, found)
@@ -782,6 +782,9 @@ func (l *link) answer(c *call, m *message) {
 		if state == stateTool || state == stateProtocol {
 			c.Error = start(text, errorLen)
 		}
+	}
+	if state == stateWaiting && !c.Content {
+		parts = append(parts, c.round("question", 0, nil))
 	}
 	if state == stateWaiting {
 		c.ask(stateHash(res.RequestState))

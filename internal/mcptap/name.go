@@ -43,6 +43,9 @@ var placeNames = map[string]bool{"index": true, "main": true, "server": true, "c
 // index.js, else the program. The name is sent also without contents, so a word
 // that hide would change, an address or code gives none.
 func nameOf(command []string, hide func(string) string) string {
+	if isVariable(command[0]) {
+		return "server"
+	}
 	program := baseName(programOf(command))
 	name := program
 	if hide(program) != program {
@@ -65,8 +68,14 @@ func nameOf(command []string, hide func(string) string) string {
 }
 
 // programOf is the program of a command. A common slip in the settings of an
-// agent is the whole command in one string: then its first word.
+// agent is the whole command in one string: then its first word. Another is a
+// variable before the program, as in a shell: then its name, for the value may
+// be a password.
 func programOf(command []string) string {
+	if isVariable(command[0]) {
+		name, _, _ := strings.Cut(strings.TrimSpace(command[0]), "=")
+		return name
+	}
 	if _, err := exec.LookPath(command[0]); (err == nil || errors.Is(err, exec.ErrDot)) || !isLine(command[0]) {
 		return command[0]
 	}
@@ -87,6 +96,16 @@ func isLine(word string) bool {
 }
 
 var variable = regexp.MustCompile(`^[A-Za-z_]\w*=`)
+
+// isVariable: a word like NAME=value in the place of the program, and no
+// program of this name.
+func isVariable(word string) bool {
+	if !variable.MatchString(strings.TrimSpace(word)) {
+		return false
+	}
+	_, err := exec.LookPath(word)
+	return err != nil && !errors.Is(err, exec.ErrDot)
+}
 
 // firstWord is the first argument that is no option, and what follows. "" when
 // that is not certain.

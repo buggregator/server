@@ -20,14 +20,23 @@ import (
 	"github.com/buggregator/server/v2/modules/sentry"
 )
 
-// Input says where to start (exactly one of UUID, TraceID, RequestID and At)
-// and how far to look.
+// Period is a stretch of time, in unix seconds.
+type Period = sentry.Period
+
+// Input says where to start (exactly one of UUID, TraceID, RequestID, At and
+// Periods) and how far to look.
 type Input struct {
 	UUID, TraceID, RequestID string
-	At                       string   // RFC 3339 or unix seconds
-	WindowSec                *float64 // nil = DefaultWindow, 0 = only what an id ties
-	Project                  string   // "" = every project
-	Limit                    int
+	At                       string // RFC 3339 or unix seconds
+	// Only, with TraceID, are the items to read (Item.ID), as picked from
+	// ReadTrace: the limits count these alone.
+	Only []string
+	// Periods takes all that happened in them, by time only: there is no window
+	// around. Sorted, apart from each other.
+	Periods   []Period
+	WindowSec *float64 // nil = DefaultWindow, 0 = only what an id ties
+	Project   string   // "" = every project
+	Limit     int
 	// TiedProjectsOnly keeps time matches to the projects of the tied items.
 	// Without it default is read too, where signals without a project land,
 	// and every project when the tied items are only there.
@@ -97,11 +106,19 @@ type Item struct {
 	// Type is the event type of a feed event (ID is its uuid); "" for a row
 	// of traces or logs.
 	Type string `json:"-"`
+	// Status is that of the answer to an HTTP call, 0 when there is none.
+	Status int `json:"-"`
+	// SpanID is the span itself, or the one an exception or a log is of. A
+	// transaction has only the parent here: see sentry.TraceSpans.
+	SpanID       string `json:"-"`
+	ParentSpanID string `json:"-"`
 
-	start, end           float64 // unix seconds
-	received             float64 // when the server got a feed event; 0 = unknown
-	spanID, parentSpanID string
+	start, end float64 // unix seconds
+	received   float64 // when the server got a feed event; 0 = unknown
 }
+
+// Start is when it happened, in unix seconds.
+func (it *Item) Start() float64 { return it.start }
 
 // Brief names the item without its details, for likely_cause.
 func (it *Item) Brief() map[string]any {
@@ -117,6 +134,7 @@ type correlation struct {
 	project string
 	// tiedProjectsOnly: see Input.
 	tiedProjectsOnly bool
+	only             []string // see Input
 	// sentry: the Sentry tables are there (sentry.HasSignals). Without them
 	// only the feed is read.
 	sentry bool
@@ -154,6 +172,9 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 			given++
 		}
 	}
+	if len(in.Periods) > 0 {
+		given++
+	}
 	if given != 1 {
 		return nil, errors.New("give exactly one of uuid, trace_id, request_id or at")
 	}
@@ -162,7 +183,7 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 		window = min(max(*in.WindowSec, 0), MaxWindow)
 	}
 
-	c := &correlation{db: db, project: in.Project, tiedProjectsOnly: in.TiedProjectsOnly, items: map[string]*Item{}}
+	c := &correlation{db: db, project: in.Project, tiedProjectsOnly: in.TiedProjectsOnly, only: in.Only, items: map[string]*Item{}}
 	var err error
 	if c.sentry, err = sentry.HasSignals(ctx, db); err != nil {
 		return nil, fmt.Errorf("failed to look for the Sentry tables: %w", err)
@@ -176,7 +197,7 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 			return nil, err
 		}
 	}
-	if len(c.items) == 0 && in.At == "" {
+	if len(c.items) == 0 && in.At == "" && len(in.Periods) == 0 {
 		return nil, fmt.Errorf("%w: nothing stored for %s", ErrNotFound, in.TraceID+in.RequestID)
 	}
 
@@ -207,6 +228,12 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 		to, moments = from, []float64{from}
 	}
 	otherTraces, otherHosts := 0, 0
+	if n := len(in.Periods); n > 0 {
+		window, from, to = 0, in.Periods[0].From, in.Periods[n-1].To
+		if otherTraces, otherHosts, err = c.addWindow(ctx, in.Periods, nil); err != nil {
+			return nil, err
+		}
+	}
 	if window > 0 {
 		if c.center == 0 {
 			c.center = from
@@ -274,7 +301,7 @@ func Find(ctx context.Context, db *sql.DB, in Input) (*Result, error) {
 		Items: items, Tied: tied, Near: near, Cause: cause,
 		Truncated: c.truncated, Omitted: omitted, OtherTraces: otherTraces, OtherHosts: otherHosts,
 	}
-	if window > 0 {
+	if window > 0 || len(in.Periods) > 0 {
 		res.From, res.To = mcptool.Time(from-window), mcptool.Time(to+window)
 	}
 	return res, nil
@@ -339,6 +366,9 @@ func (c *correlation) anchor(ctx context.Context, in Input) (float64, error) {
 		}
 		return 0, nil
 	}
+	if len(in.Periods) > 0 {
+		return in.Periods[0].From, nil
+	}
 	at, ok := mcptool.ParseTime(in.At)
 	if !ok {
 		return 0, fmt.Errorf("at: not a time: %q (use RFC 3339 or unix seconds)", in.At)
@@ -348,9 +378,16 @@ func (c *correlation) anchor(ctx context.Context, in Input) (float64, error) {
 }
 
 func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
-	cond, args := "SELECT uuid FROM event_facets WHERE key = ? AND value = ?", []any{event.FacetTrace, traceID}
+	cond, args := feedOfTrace(traceID, c.sentry)
+	if c.only != nil {
+		list, err := json.Marshal(c.only)
+		if err != nil {
+			return err
+		}
+		cond, args = "SELECT value FROM json_each(?)", []any{string(list)}
+	}
 	if c.sentry {
-		signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center)
+		signals, truncated, err := sentry.TraceSignals(ctx, c.db, traceID, c.project, c.center, c.only)
 		if err != nil {
 			return fmt.Errorf("failed to read trace %s: %w", traceID, err)
 		}
@@ -358,9 +395,6 @@ func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
 		for _, s := range signals {
 			c.add(signalItem(s), ByTrace)
 		}
-		cond += ` UNION SELECT event_id FROM sentry_error_events WHERE trace_id = ?
-			UNION SELECT profile_uuid FROM sentry_transactions WHERE trace_id = ? AND profile_uuid IS NOT NULL`
-		args = append(args, traceID, traceID)
 	}
 	// Feed events: those that carry the id, the trace's exceptions (already
 	// here from their table, this tells which are in the feed) and profiles.
@@ -375,6 +409,17 @@ func (c *correlation) addTraceItems(ctx context.Context, traceID string) error {
 		c.add(it, ByTrace)
 	}
 	return nil
+}
+
+// feedOfTrace selects the uuids of a trace's feed events.
+func feedOfTrace(traceID string, hasSentry bool) (string, []any) {
+	query, args := "SELECT uuid FROM event_facets WHERE key = ? AND value = ?", []any{event.FacetTrace, traceID}
+	if hasSentry {
+		query += ` UNION SELECT event_id FROM sentry_error_events WHERE trace_id = ?
+			UNION SELECT profile_uuid FROM sentry_transactions WHERE trace_id = ? AND profile_uuid IS NOT NULL`
+		args = append(args, traceID, traceID)
+	}
+	return query, args
 }
 
 // around returns the periods of window seconds around each moment, those that
@@ -538,7 +583,7 @@ func signalItem(s sentry.Signal) Item {
 		Kind: s.Kind, ID: s.ID, Title: s.Title, Level: s.Level, IsError: s.IsError, DurationMS: s.DurationMS,
 		Service: s.Service, Host: s.Host, Project: s.Project, TraceID: s.TraceID,
 		start: float64(s.Start.UnixMicro()) / 1e6, end: float64(s.End.UnixMicro()) / 1e6,
-		spanID: s.SpanID, parentSpanID: s.ParentSpanID,
+		SpanID: s.SpanID, ParentSpanID: s.ParentSpanID,
 	}
 }
 
@@ -555,8 +600,8 @@ func (c *correlation) failure() *Item {
 func likelyCause(items []*Item) *Item {
 	failedParents := map[string]bool{}
 	for _, it := range items {
-		if it.Kind == sentry.SignalSpan && it.parentSpanID != "" {
-			failedParents[it.TraceID+it.parentSpanID] = true
+		if it.Kind == sentry.SignalSpan && it.ParentSpanID != "" {
+			failedParents[it.TraceID+it.ParentSpanID] = true
 		}
 	}
 	rank := func(it *Item) int {
@@ -565,7 +610,7 @@ func likelyCause(items []*Item) *Item {
 		case sentry.SignalException:
 			r = 0
 		case sentry.SignalSpan:
-			if r = 0; failedParents[it.TraceID+it.spanID] {
+			if r = 0; failedParents[it.TraceID+it.SpanID] {
 				r = 1
 			}
 		case sentry.SignalLog:
@@ -654,6 +699,7 @@ func describeEvent(it *Item, typ string, payload []byte) {
 		it.Title = p.Request.Method + " " + p.Host + "/" + strings.TrimLeft(p.Request.URI, "/")
 		if status := cmp.Or(p.Response.Status, p.Mock.Status); status > 0 {
 			it.Title += fmt.Sprintf(" → %d", status)
+			it.Status = status
 			it.IsError = status >= 500
 		}
 		if p.Error != "" {

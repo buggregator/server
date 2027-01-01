@@ -382,7 +382,7 @@ func run() bool {
 
 // mcpDebugConfig converts the mcp_debug section of buggregator.yaml.
 func mcpDebugConfig(c app.MCPDebugConfig) mcpdebug.Config {
-	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs, MaxCalls: *c.MaxCalls, MaxSizeMB: *c.MaxSizeMB}
+	out := mcpdebug.Config{Forward: c.Forward, Names: c.Content == "names", SlowMs: c.SlowMs, MaxCalls: *c.MaxCalls, MaxSizeMB: *c.MaxSizeMB, NoTrace: !*c.Trace}
 	for _, s := range c.Servers {
 		out.Servers = append(out.Servers, mcpdebug.ServerConfig{Name: s.Name, URL: s.URL, Project: s.Project, Names: s.Content == "names"})
 	}

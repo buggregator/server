@@ -33,6 +33,7 @@ type Config struct {
 	SlowMs  int
 	// Kept at most, the oldest go first. 0: no limit.
 	MaxCalls, MaxSizeMB int
+	NoTrace             bool // no trace id for a call whose agent sent none
 	Servers             []ServerConfig
 }
 

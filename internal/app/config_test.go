@@ -273,7 +273,7 @@ mcp_debug: {content: odd, max_calls: 0, servers: [{name: shop, url: "http://127.
 		t.Errorf("otlp = %+v", cfg.OTLP)
 	}
 	// An unknown content is the safer one.
-	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
+	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
 	if p := cfg.GenAI.Prices; len(p) != 1 || p[0].Model != "my-model*" || p[0].Output != 1.5 || p[0].CacheRead == nil || p[0].CacheWrite != nil {
