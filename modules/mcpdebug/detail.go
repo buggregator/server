@@ -136,12 +136,17 @@ func readQuestions(body string, after int64) []*question {
 		Params struct {
 			Message string          `json:"message"`
 			Schema  json.RawMessage `json:"requestedSchema"`
+			// Of a question to the model of the person.
+			Messages []struct{ Content block } `json:"messages"`
 		} `json:"params"`
 	}
 	_ = json.Unmarshal([]byte(body), &asked)
 	var list []*question
 	for _, key := range sortedKeys(asked) {
 		q := &question{Key: key, Text: asked[key].Params.Message, AskedAfterMs: after}
+		if list := asked[key].Params.Messages; q.Text == "" && len(list) > 0 {
+			q.Text = list[len(list)-1].Content.text()
+		}
 		if s := asked[key].Params.Schema; s != nil {
 			q.Schema = s
 		}

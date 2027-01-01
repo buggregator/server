@@ -2485,7 +2485,8 @@ paths:
       description: >-
         The path has the name, not the `id`. Agents reach the server at `/mcp/{name}` at once, and after a restart. A server of the configuration file, or a name a program has in
         the project, is 409. Cloud metadata and link-local addresses are refused, with `mcp_debug.forward: public` local ones too; a
-        host name is checked when it is dialled. The address is stored as given, keys in it included, and shown with them hidden.
+        host name is checked when it is dialled. For a server of the old transport HTTP+SSE give the address of its stream; the address for
+        messages it names must be of the same origin. The address is stored as given, keys in it included, and shown with them hidden.
       security:
       - authToken: []
       parameters:
@@ -10218,6 +10219,7 @@ components:
           - http
           - sse
           - stdio
+          description: "`sse`: the old HTTP+SSE of 2024-11-05, known after the first answer. `stdio`: a program behind `buggregator mcp-tap`."
         source:
           type: string
           enum:
@@ -10450,7 +10452,7 @@ components:
           - protocol_error
           - cancelled
           - lost
-          description: "`waiting`: for a person's answer. `lost`: no answer came."
+          description: "`waiting`: for the answer to a question of the server, to a person or their model; the time of the call stands still. `lost`: no answer came."
         error:
           type:
           - object

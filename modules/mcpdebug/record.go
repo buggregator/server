@@ -98,6 +98,9 @@ const (
 // unlearn forgets what was seen of the server at another address.
 func (s *serverRow) unlearn() {
 	s.face, s.Instructions, s.Capabilities, s.Seen = face{State: serverNeverCalled}, "", "", time.Time{}
+	if s.Transport == "sse" {
+		s.Transport = "http"
+	}
 }
 
 type runRow struct {
@@ -212,9 +215,15 @@ type call struct {
 	ended      time.Time
 	left       bool // the agent closed the exchange
 	paged      bool // asks for the next page of a list
+	// asked are the open questions of a legacy server, by the id of its request.
+	asked map[string]bool
 }
 
 func (c *call) done() bool { return !c.ended.IsZero() }
+
+// parked: the call waits for another request, with the answer of a person. A
+// legacy server asks in a request of its own and still owes this one its answer.
+func (c *call) parked() bool { return c.State == stateWaiting && len(c.asked) == 0 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
 
@@ -238,9 +247,14 @@ type link struct {
 	calls   []*call
 	trace   traceContext // of the exchange, set before the record begins
 	now     func() time.Time
-	stdio   bool
-	parent  string // the process that started the program, "" when not known
-	traced  bool   // the trace id is of the tap
+	shared  bool // one connection for all calls: a program, or a stream of old SSE
+	sse     bool // old SSE
+	over    bool // it ended
+	replies bool // the agent answers a question of the server, set before the record begins
+	// stream is the link the answers come on, when that is another one.
+	stream *link
+	parent string // the process that started the program, "" when not known
+	traced bool   // the trace id is of the tap
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
@@ -270,15 +284,26 @@ func (l *link) fromAgent(raw []byte, size int) {
 			l.request(m, &p)
 		case m.Method == "notifications/cancelled":
 			l.cancelled(&p)
+		case m.isAnswer():
+			l.replied(idKey(m.ID), m)
 		}
 	}
+}
+
+// add takes a call in. r.mu is held.
+func (l *link) add(c *call) {
+	l.calls = append(l.calls, c)
+	if l.stream != nil {
+		l.stream.calls = append(l.stream.calls, c)
+	}
+	l.rec.open[c] = true
 }
 
 // request begins a call, or goes on with one that waited for a person.
 func (l *link) request(m *message, p *params) {
 	srv, now := l.srv, l.now()
 	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, paged: idKey(p.Cursor) != ""}
-	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name, Transport: srv.row.Transport,
+	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name,
 		Service: !isCall(m.Method), Source: "agent", Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
 		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: l.keep}
 	if m.Method == "subscriptions/listen" {
@@ -336,7 +361,10 @@ func (l *link) request(m *message, p *params) {
 	if srv.gone {
 		return
 	}
-	c.Project, srv.row.Seen = srv.row.Project, now
+	c.Project, c.Transport, srv.row.Seen = srv.row.Project, srv.row.Transport, now
+	if l.sse {
+		c.Transport = "sse" // also before the first answer
+	}
 	client := p.Meta.Client
 	if m.Method == "initialize" {
 		client, c.Protocol = p.ClientInfo, p.ProtocolVer
@@ -365,8 +393,7 @@ func (l *link) request(m *message, p *params) {
 			if c.TraceID != "" && (c.TraceBy == "agent" || l.traced) && (c.TraceID != old.TraceID || c.SpanID != old.SpanID) {
 				r.queue.Put(write{trace: &roundTrace{old.ID, c.TraceID, c.SpanID, c.TraceBy}}, 0, true)
 			}
-			l.calls = append(l.calls, old)
-			r.open[old] = true
+			l.add(old)
 			return
 		}
 	}
@@ -374,8 +401,7 @@ func (l *link) request(m *message, p *params) {
 	if !c.Service {
 		r.assignRun(c)
 	}
-	l.calls = append(l.calls, c)
-	r.open[c] = true
+	l.add(c)
 	c.save(parts, true)
 }
 
@@ -590,6 +616,13 @@ func (r *recorder) seen(s *server, state string) {
 	r.queue.Put(s.written(), 0, true)
 }
 
+// refused: the stream of a server cannot be passed on.
+func (r *recorder) refused(s *server) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seen(s, serverUnreachable)
+}
+
 // cancelled: the agent does not want the answer any more.
 func (l *link) cancelled(p *params) {
 	r := l.rec
@@ -651,7 +684,86 @@ func (l *link) fromServer(k kept) {
 			l.progress(m)
 		case m.Method == "notifications/message":
 			l.log(m)
+		case m.isRequest() && (m.Method == "elicitation/create" || m.Method == "sampling/createMessage"):
+			l.asks(m)
+		case m.Method == "notifications/cancelled":
+			var p params
+			_ = json.Unmarshal(m.Params, &p)
+			l.replied(idKey(p.RequestID), nil)
 		}
+	}
+	if l.sse {
+		l.settle() // a stream lives long
+	}
+}
+
+// asks records a question of a legacy server to a person, or to their model: a
+// request of its own while it works on a call. It does not say on which one:
+// with several open on the connection, the newest is taken.
+func (l *link) asks(m *message) {
+	id, key := idKey(m.ID), l.sessionKey()
+	body, _ := secrets.JSON(marshal(map[string]any{id: map[string]any{"method": m.Method, "params": m.Params}}))
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var c *call
+	for _, one := range l.calls {
+		if !one.Service && !one.done() && !one.parked() {
+			c = one
+		}
+	}
+	if c == nil { // it came on a stream beside the calls
+		for one := range r.open {
+			if one.session == key && !one.Service && (c == nil || one.ID > c.ID) {
+				c = one
+			}
+		}
+	}
+	if c == nil {
+		return
+	}
+	if len(c.asked) == 0 {
+		c.pause()
+		c.asked = map[string]bool{}
+	}
+	c.asked[id] = true
+	size := m.size
+	if !c.Content {
+		size, body = 0, nil
+	}
+	c.save([]part{c.round("question", size, body)}, true)
+}
+
+// replied goes on with the call whose question id the agent answered. Without an
+// answer, m is nil, the server does not want one any more.
+func (l *link) replied(id string, m *message) {
+	size, body := 0, []byte(nil)
+	if m != nil {
+		size = m.size
+		reply := m.Result
+		if reply == nil { // the agent cannot ask
+			reply = json.RawMessage("{}")
+		}
+		body, _ = secrets.JSON(marshal(map[string]any{id: reply}))
+	}
+	key := l.sessionKey()
+	r := l.rec
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for c := range r.open {
+		if c.session != key || !c.asked[id] {
+			continue
+		}
+		delete(c.asked, id)
+		if len(c.asked) == 0 {
+			c.State, c.roundStart = stateRunning, c.now()
+		}
+		c.Rounds++
+		if !c.Content {
+			size, body = 0, nil
+		}
+		c.save([]part{c.round("reply", size, body)}, true)
+		return
 	}
 }
 
@@ -662,12 +774,12 @@ func (l *link) callOf(id string) *call {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range l.calls {
-		if c.id == id && !c.done() && c.State != stateWaiting {
+		if c.id == id && !c.done() && !c.parked() {
 			return c
 		}
 	}
 	// An error about a request the server could not read has no id.
-	if id == "" && len(l.calls) == 1 && !l.calls[0].done() && l.calls[0].State != stateWaiting {
+	if id == "" && len(l.calls) == 1 && !l.calls[0].done() && !l.calls[0].parked() {
 		return l.calls[0]
 	}
 	return r.takeBroken(l.sessionKey(), id, false)
@@ -692,29 +804,39 @@ func (r *recorder) dropBroken() {
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return now.Sub(c.ended) >= resumeFor })
 }
 
-// unreadable is an answer too long to be read: it is kept by its beginning.
+// unreadable is an answer too long to be read: it is kept by its beginning. On
+// a shared link with several calls open there is no telling whose it is.
 func (l *link) unreadable(k kept) {
 	text := cutBytes(strings.ToValidUTF8(string(k.body[:min(len(k.body), 2*maxBody)]), "\uFFFD"), 2*maxBody)
 	text = cutBytes(secrets.Text(text), maxBody)
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, c := range l.calls {
-		if c.done() || c.State == stateWaiting {
+	var c *call
+	for _, one := range l.calls {
+		if one.done() || one.parked() {
 			continue
 		}
-		c.BytesOut += k.size
-		c.end(stateOK)
-		var parts []part
-		if c.Content {
-			c.AnswerStart = start(text, startLen)
-			p := c.round("answer", k.size, nil)
-			p.body, p.cut = text, true
-			parts = append(parts, p)
+		if c != nil && l.shared {
+			return
 		}
-		c.save(parts, true)
+		if c == nil {
+			c = one
+		}
+	}
+	if c == nil {
 		return
 	}
+	c.BytesOut += k.size
+	c.end(stateOK)
+	var parts []part
+	if c.Content {
+		c.AnswerStart = start(text, startLen)
+		p := c.round("answer", k.size, nil)
+		p.body, p.cut = text, true
+		parts = append(parts, p)
+	}
+	c.save(parts, true)
 }
 
 // answer ends a call, or makes it wait when the server asks a person first.
@@ -831,14 +953,20 @@ func sizesOf(r *result) sizes {
 	return s
 }
 
-// ask makes the call wait for a person.
+// pause stops the clock of the call while a person is asked.
+func (c *call) pause() {
+	c.workedMs += c.now().Sub(c.roundStart).Milliseconds()
+	worked := c.workedMs
+	c.State, c.DurationMs = stateWaiting, &worked
+}
+
+// ask makes the call wait for a person, and for the request with their answer.
 func (c *call) ask(state string) {
 	r := c.rec
 	delete(r.open, c)
 	now := c.now()
-	c.workedMs += now.Sub(c.roundStart).Milliseconds()
-	worked := c.workedMs
-	c.State, c.DurationMs = stateWaiting, &worked
+	c.asked = nil
+	c.pause()
 	c.stateHash += state
 	if c.run != nil {
 		c.run.open--
@@ -857,6 +985,9 @@ func (c *call) end(state string) {
 	was := c.State
 	first := c.ended.IsZero()
 	c.State, c.ended = state, now
+	if len(c.asked) > 0 { // the clock stood still
+		c.roundStart, c.asked = now, nil
+	}
 	c.workedMs += now.Sub(c.roundStart).Milliseconds()
 	c.roundStart = now
 	worked := c.workedMs
@@ -897,6 +1028,12 @@ func (l *link) learn(c *call, res *result) {
 	}
 	if c.Protocol != "" {
 		row.Protocol = c.Protocol
+	}
+	if row.Transport != "stdio" {
+		row.Transport = "http"
+		if l.sse {
+			row.Transport = "sse"
+		}
 	}
 	if c.State == stateOK && !c.paged {
 		// Of a list in pages only one page is here.
@@ -1003,7 +1140,7 @@ func (l *link) log(m *message) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range l.calls {
-		if c.done() || !c.Content || l.stdio && c.Service {
+		if c.done() || !c.Content || l.shared && c.Service {
 			continue
 		}
 		data, _ := secrets.JSON(p.Data)
@@ -1034,11 +1171,15 @@ func (l *link) end(by ending, why string) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if by == byServer && l.status == 0 && !l.stdio {
+	l.over = true
+	if l.stream != nil && !l.stream.over && l.status >= 200 && l.status < 300 {
+		return // the answers come on the stream
+	}
+	if by == byServer && l.status == 0 && !l.shared {
 		r.seen(l.srv, serverUnreachable)
 	}
 	for _, c := range l.calls {
-		if c.done() || c.State == stateWaiting {
+		if c.done() || c.parked() {
 			continue
 		}
 		state := stateLost
@@ -1080,7 +1221,7 @@ func (l *link) tooLong(size int) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(l.calls) != 1 || l.calls[0].done() || l.calls[0].State == stateWaiting {
+	if len(l.calls) != 1 || l.calls[0].done() || l.calls[0].parked() {
 		return
 	}
 	c := l.calls[0]
@@ -1106,7 +1247,7 @@ func (l *link) settle() (client string) {
 			client = c.Client
 		}
 	}
-	l.calls = slices.DeleteFunc(l.calls, func(c *call) bool { return c.done() || c.State == stateWaiting })
+	l.calls = slices.DeleteFunc(l.calls, func(c *call) bool { return c.done() || c.parked() })
 	return client
 }
 
@@ -1116,7 +1257,7 @@ func (l *link) shift(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range l.calls {
-		if c.done() || c.State == stateWaiting {
+		if c.done() || c.parked() {
 			continue
 		}
 		if c.run != nil && c.run.Started.Equal(c.Started) {
