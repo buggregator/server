@@ -251,7 +251,7 @@ explain: {url: "wss://127.0.0.1/h2a/v1", token: t}
 editor: {name: vscode}
 plugins: {dir: ./plugins}
 otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
-mcp_debug: {content: odd, servers: [{name: shop, url: "http://127.0.0.1:3000/mcp"}, {name: crm, url: "https://crm.example.com/mcp", content: keep}]}
+mcp_debug: {content: odd, max_calls: 0, servers: [{name: shop, url: "http://127.0.0.1:3000/mcp"}, {name: crm, url: "https://crm.example.com/mcp", content: keep}]}
 mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 `), 0o600)
 	args, flags := os.Args, flag.CommandLine
@@ -274,7 +274,7 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 		t.Errorf("otlp = %+v", cfg.OTLP)
 	}
 	// An unknown content is the safer one.
-	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
+	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
 	if cfg.MQTT != (MQTTConfig{Addr: "127.0.0.1:18830", Upstream: "mosquitto:1883", Project: "default", MaxMessages: 1000}) || cfg.ListenPorts()["mqtt"] != 18830 {

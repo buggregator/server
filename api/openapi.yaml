@@ -2329,6 +2329,138 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/servers:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPServers
+      summary: List the MCP servers, by name.
+      description: >-
+        Those of `mcp_debug.servers`, those added over the API, and those no longer configured that still
+        have calls.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The servers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPServerList'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPServer
+      summary: Get one server with what it says about itself.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPServerDetail'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags:
+      - MCP debugger
+      operationId: deleteMCPServer
+      summary: Delete a server with its calls.
+      description: A server of the configuration file cannot be deleted here (409).
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      tags:
+      - MCP debugger
+      operationId: putMCPServer
+      summary: Add an HTTP server, or change one added so.
+      description: >-
+        The path has the name, not the `id`. Agents reach the server at `/mcp/{name}` at once, and after a restart. A server of the configuration file, or a name a program has in
+        the project, is 409. Cloud metadata and link-local addresses are refused, with `mcp_debug.forward: public` local ones too; a
+        host name is checked when it is dialled. The address is stored as given, keys in it included, and shown with them hidden.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: 'The name: small letters, digits and `-`, up to 40. `mock` is reserved.'
+        schema:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,39}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - url
+              properties:
+                url:
+                  type: string
+                  description: "The http or https address. The server's `target`, sent back as it is shown, keeps the address with its hidden key; any other address with `***` in it is 400."
+                  example: http://127.0.0.1:18700/mcp
+                project:
+                  type: string
+                  description: "Default: as it is, `default` for a new server. Calls already stored stay in theirs."
+      responses:
+        '200':
+          description: The server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPServerDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/status:
     get:
       tags:
@@ -9954,6 +10086,121 @@ components:
         base_url:
           type: string
           description: "Agents reach a server at this address and its name."
+    MCPServerList:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MCPServer'
+    MCPServer:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        project:
+          type: string
+        transport:
+          type: string
+          enum:
+          - http
+          - sse
+          - stdio
+        source:
+          type: string
+          enum:
+          - config
+          - api
+          - tap
+          description: "`config`: the configuration file. `api`: added over the API."
+        target:
+          type: string
+          description: Its address or command, secrets hidden.
+        state:
+          type: string
+          enum:
+          - never_called
+          - answers
+          - unreachable
+          - needs_key
+          - running
+          - did_not_start
+          - ended
+          description: "What was last seen of it, not a check. `unreachable`: the last request got no answer. `needs_key`: it answered 401."
+        last_seen:
+          type:
+          - string
+          - 'null'
+        info:
+          type: object
+          description: What it calls itself.
+          properties:
+            title:
+              type:
+              - string
+              - 'null'
+            version:
+              type:
+              - string
+              - 'null'
+        protocol:
+          type:
+          - string
+          - 'null'
+        tools:
+          type:
+          - integer
+          - 'null'
+          description: How many it has. `null` when no agent asked, or the list came in pages.
+        calls:
+          type: integer
+        clients:
+          type: array
+          description: The agents seen, by the name they give.
+          items:
+            type: string
+        address:
+          type:
+          - string
+          - 'null'
+          description: Where agents reach it through Buggregator. `null` for a program, and for a server no longer configured.
+        read_only:
+          type: boolean
+          description: It is set in the configuration file.
+    MCPServerDetail:
+      allOf:
+      - $ref: '#/components/schemas/MCPServer'
+      - type: object
+        properties:
+          instructions:
+            type:
+            - string
+            - 'null'
+          capabilities:
+            type:
+            - object
+            - 'null'
+          counts:
+            type: object
+            description: "As `tools`."
+            properties:
+              resources:
+                type:
+                - integer
+                - 'null'
+              prompts:
+                type:
+                - integer
+                - 'null'
+          starts:
+            type: array
+            description: The last runs of a server that is a program. Not yet.
+            items:
+              type: object
     MCPCallList:
       type: object
       required:
@@ -13061,7 +13308,7 @@ components:
           type: string
         kind:
           type: string
-          description: "An event type (`sentry`, `smtp`, `monolog`, ...), or `traces`, `logs` (what `GET /api/logs` lists, Monolog included), `metrics`, `feedback`, `queues` (jobs), `crons` (monitors), `llm` (calls to language models)."
+          description: "An event type (`sentry`, `smtp`, `monolog`, ...), or `traces`, `logs` (what `GET /api/logs` lists, Monolog included), `metrics`, `feedback`, `queues` (jobs), `crons` (monitors), `llm` (calls to language models), `mcp` (calls to MCP servers)."
         count:
           type: integer
         last_at:
