@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -168,8 +169,7 @@ func TestMCPWords(t *testing.T) {
 	} {
 		cmd := exec.Command(os.Args[0], tt.args...)
 		cmd.Env = append(os.Environ(), "BUGGREGATOR_TEST_MAIN=1", "MCP_SOCKET_PATH="+socket, "HOME="+dir)
-		// Open until the program ends, as a client keeps it: the bridge stops
-		// when either side does, and may then leave the answer unsaid.
+		// Open until the program ends, as a client keeps it.
 		if _, err := cmd.StdinPipe(); err != nil {
 			t.Fatal(err)
 		}
@@ -177,5 +177,53 @@ func TestMCPWords(t *testing.T) {
 		if code := cmd.ProcessState.ExitCode(); code != tt.code || !strings.Contains(string(out), tt.out) {
 			t.Errorf("%v: %d %s", tt.args, code, out)
 		}
+	}
+}
+
+// The bridge waits for an answer after the end of its input, and Ctrl+C ends it
+// at once all the same.
+func TestMCPBridge_CtrlC(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Ctrl+C for another process")
+	}
+	dir, err := os.MkdirTemp("", "b") // short: a socket's path is
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := net.Listen("unix", dir+"/s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	cmd := exec.Command(os.Args[0], "mcp")
+	cmd.Env = append(os.Environ(), "BUGGREGATOR_TEST_MAIN=1", "MCP_SOCKET_PATH="+dir+"/s", "HOME="+dir)
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Read(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		t.Fatalf("it did not wait for the answer: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still there after Ctrl+C")
 	}
 }

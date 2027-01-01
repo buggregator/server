@@ -408,6 +408,9 @@ func TestAttach_Torn(t *testing.T) {
 		if err := os.Rename(b.file+".ok", b.file); err != nil {
 			t.Fatal(err)
 		}
+		said, _ = b.run("", "attach", "claude", "-yes", "-only", "files")
+		b.has(said, "files: ", "run «buggregator mcp detach» first")
+		b.hasNot(said, "there is no server")
 		b.has(b.must("", "detach"), "Put back: 1")
 		if got := b.local()["files"]; got.text("command") != "files" || got.strings("env")["API_KEY"] != secret {
 			t.Errorf("%s: %s", when, got)
