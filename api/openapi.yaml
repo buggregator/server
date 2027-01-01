@@ -2321,6 +2321,209 @@ paths:
           $ref: '#/components/responses/Error'
         '502':
           $ref: '#/components/responses/MCPAskError'
+  /api/mcp/call:
+    post:
+      tags:
+      - MCP debugger
+      operationId: callMCPTool
+      summary: Call a tool of an HTTP server without an agent.
+      description: >-
+        Buggregator connects to the server and then calls the tool, once: it never sends a call again by itself. An error here means that
+        the tool was not called. The answer comes before the end of the call: follow it with the event `mcp.call` of the WebSocket or
+        `GET /api/mcp/calls/{id}`. Without `headers` it uses the key of an agent, as `POST /api/mcp/refresh`. A call may take 30 minutes, the
+        answers of the person included. A tool needs `confirm` unless the newest list marks it with `readOnlyHint: true` or
+        `destructiveHint: false`. Off with `mcp_debug.repeat: off`. Not available over the WebSocket, and not a tool for agents.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - server
+              - tool
+              properties:
+                server:
+                  type: string
+                  description: The server's `id`.
+                tool:
+                  type: string
+                arguments:
+                  type: object
+                  description: None when left out.
+                confirm:
+                  type: boolean
+                  description: The person said yes to a tool that may destroy something, or does not say whether it does.
+                headers:
+                  type: object
+                  description: The key, for this call only. It is not stored.
+                  additionalProperties:
+                    type: string
+                  example:
+                    Authorization: Bearer 1234
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/MCPAskError'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '429':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
+  /api/mcp/repeat:
+    post:
+      tags:
+      - MCP debugger
+      operationId: repeatMCPCall
+      summary: Make a kept call again, as it was or with other arguments.
+      description: >-
+        As `POST /api/mcp/call`, also for `resources/read` and `prompts/get`. `repeat` of `GET /api/mcp/calls/{id}` tells whether it can be done
+        and whether the arguments are kept whole. The new call has a record of its own.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - call_id
+              properties:
+                call_id:
+                  type: string
+                  description: The call's `id`.
+                arguments:
+                  type: object
+                  description: Those of the kept call when left out. `{"uri":"…"}` for a resource.
+                confirm:
+                  type: boolean
+                  description: The person said yes to a tool that may destroy something, or does not say whether it does.
+                headers:
+                  type: object
+                  description: The key, for this call only. It is not stored.
+                  additionalProperties:
+                    type: string
+                  example:
+                    Authorization: Bearer 1234
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/MCPAskError'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '429':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
+  /api/mcp/repeat/stop:
+    post:
+      tags:
+      - MCP debugger
+      operationId: stopMCPCall
+      summary: Stop an open call of a person.
+      description: >-
+        For calls of `POST /api/mcp/call` and `POST /api/mcp/repeat`. The server is told; what it has done by then stays done.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - call_id
+              properties:
+                call_id:
+                  type: string
+                  description: The call's `id`.
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/repeat/reply:
+    post:
+      tags:
+      - MCP debugger
+      operationId: replyToMCPServer
+      summary: Answer the questions of the server to a person.
+      description: >-
+        For a call of a person in the state `waiting`. All open questions, those of `questions` with `action: null`, are answered at once. With
+        no question open the server wants to be asked to go on: send `{}`.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - call_id
+              - replies
+              properties:
+                call_id:
+                  type: string
+                  description: The call's `id`.
+                replies:
+                  type: object
+                  description: By the `key` of the question.
+                  additionalProperties:
+                    type: object
+                    required:
+                    - action
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                        - accept
+                        - decline
+                        - cancel
+                      content:
+                        type: object
+                        description: The filled form, with `accept`.
+      responses:
+        '202':
+          $ref: '#/components/responses/MCPCallAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/MCPAskError'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/MCPAskError'
   /api/mcp/calls/{id}/inside:
     get:
       tags:
@@ -3461,6 +3664,36 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mqtt/messages/{id}:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTMessage
+      summary: "One message with its content."
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Id of the message."
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: The message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTMessage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mqtt/packets/{id}:
     get:
       tags:
@@ -3513,6 +3746,186 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/topics:
+    get:
+      tags:
+      - MQTT
+      operationId: listMQTTTopics
+      summary: "Topics by name, each with its last message."
+      description: >-
+        One flat list: the folders are made from the names. At most 10,000 topics are kept, the longest silent go first.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: "Only this project's topics."
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: "Part of the name, or of the first 500 characters of the last content. Only the letters A to Z match in both cases."
+        schema:
+          type: string
+      - name: under
+        in: query
+        description: "Only this topic and those below it, as the filter `under/#` has them."
+        schema:
+          type: string
+      - name: order
+        in: query
+        description: "By name, also when not given."
+        schema:
+          type: string
+          enum:
+          - name
+      - name: limit
+        in: query
+        description: "At most 10,000, 2000 when not given."
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: The topics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTTopicList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/topics/{id}:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTTopic
+      summary: "One topic, who publishes to it, and what of it a chart can show."
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Id of the topic."
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: The topic.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTTopicDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/topics/{id}/messages:
+    get:
+      tags:
+      - MQTT
+      operationId: listMQTTMessages
+      summary: "The kept messages of a topic with their contents, the newest first."
+      description: >-
+        A page ends before `limit` when its contents reach about 4 MiB: go by `meta.has_more`, not by the number of messages.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Id of the topic."
+        schema:
+          type: integer
+      - name: q
+        in: query
+        description: "Part of the content, as far as it is kept; contents of the kind `bytes` are not searched. Only the letters A to Z match in both cases."
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: "At most 500, 30 when not given."
+        schema:
+          type: integer
+      - name: before
+        in: query
+        description: "Messages older than this id."
+        schema:
+          type: integer
+      - name: after
+        in: query
+        description: "Messages newer than this id, those next to it first when there are more than `limit`."
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: A page of messages.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTMessageList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/topics/{id}/numbers:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTTopicNumbers
+      summary: "A chart of one field of a topic, from the messages that are kept."
+      description: >-
+        Words are drawn too: `on`, `true`, `open` and `online` are 1, `off`, `false`, `closed` and `offline` are 0, in upper or lower case. Messages without such a value are left out.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Id of the topic."
+        schema:
+          type: integer
+      - name: field
+        in: query
+        description: "One of `numbers` of the topic; empty or not given: the whole content."
+        schema:
+          type: string
+      - name: range
+        in: query
+        description: "The period up to now, 5 minutes when not given."
+        schema:
+          type: string
+          enum:
+          - 1m
+          - 5m
+          - 15m
+          - 1h
+      responses:
+        '200':
+          description: The chart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTChartData'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -10147,11 +10560,32 @@ components:
                   - not_connected
                   - forward_off
                   - old_sse
+                  - repeat_off
+                  - service
+                  - confirm_required
+                  - arguments_needed
+                  - busy
+                  - not_running
                   description: >-
                     `key_needed` (409): it answered 401, send the key in `headers`. `not_reached` (502): no connection, no answer in
                     time, a redirect elsewhere, or an address that is not allowed. `bad_answer` (502): what answers is no MCP server, or
                     it refused. `program` (409): it is no HTTP server. `not_connected` (409): it has no address any more.
                     `forward_off` (403): `mcp_debug.forward` is `off`. `old_sse` (409): a server of the old HTTP+SSE is not asked.
+                    Of a call: `confirm_required` (409): the tool may destroy something, or does not say: ask the person, then send `confirm`.
+                    `arguments_needed` (409): those of the kept call are not whole, or `***` is among them. `service` (409): it is a message
+                    of the protocol. `repeat_off` (403): `mcp_debug.repeat` is `off`. `busy` (429): 20 calls are open. `not_running` (409): the
+                    call is over, is not one of a person, or asks nothing.
+    MCPCallAccepted:
+      description: The call goes on.
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+            - call
+            properties:
+              call:
+                $ref: '#/components/schemas/MCPCall'
     Unauthorized:
       description: Auth is on and the X-Auth-Token header is missing or invalid.
       content:
@@ -10606,6 +11040,10 @@ components:
           description: "`keep`, or `names` when no contents are stored."
         calls:
           type: integer
+          description: Those of agents.
+        person_calls:
+          type: integer
+          description: Those of persons, from the form and repeats.
         servers:
           type: integer
         dropped:
@@ -10622,7 +11060,7 @@ components:
           description: "`any`, `public` or `off`: where servers may be."
         repeat:
           type: boolean
-          description: Whether calls can be repeated. Not yet.
+          description: Whether a person can call a tool, from the form or as a repeat (`mcp_debug.repeat`).
         rules_on:
           type: integer
         base_url:
@@ -10701,6 +11139,10 @@ components:
           description: How many it has. `null` when nobody asked for the whole list.
         calls:
           type: integer
+          description: Those of agents.
+        person_calls:
+          type: integer
+          description: Those of persons, from the form and repeats.
         clients:
           type: array
           description: The agents seen, by the name they give.
@@ -10806,6 +11248,22 @@ components:
             key:
               type: string
               description: "`in_memory`: a refresh will use the key of the last request of an agent. `none`."
+        call:
+          $ref: '#/components/schemas/MCPMayCall'
+    MCPMayCall:
+      type: object
+      description: Whether a person can call a tool of the server. Only in the list of tools.
+      properties:
+        can:
+          type: boolean
+        why_not:
+          type:
+          - string
+          - 'null'
+          description: "`program`, `old_sse`, `not_connected`, `forward_off` or `repeat_off`."
+        key:
+          type: string
+          description: "`in_memory`: a call will use the key of the last request of an agent. `none`."
     MCPListOutcome:
       type: object
       properties:
@@ -10863,6 +11321,9 @@ components:
           - object
           - 'null'
           description: As the server sent them. Without them nobody knows whether it changes anything.
+        confirm:
+          type: boolean
+          description: A call of a person needs `confirm`.
         size:
           type:
           - integer
@@ -11022,7 +11483,7 @@ components:
           description: Names of the called tools.
         by:
           type: string
-          description: "`trace` or `time`: how the calls were found to belong together."
+          description: "`trace` or `time`: how the calls were found to belong together. `person`: calls of persons, never in one run with those of an agent."
         client:
           $ref: '#/components/schemas/MCPClient'
         project:
@@ -11100,7 +11561,12 @@ components:
           description: The tool, the prompt, or the address of the resource.
         source:
           type: string
-          description: "`agent`, or `buggregator` for the service messages of `POST /api/mcp/refresh`."
+          enum:
+          - agent
+          - form
+          - repeat
+          - buggregator
+          description: "Who made it: an agent, or a person with `POST /api/mcp/call` (`form`) or `POST /api/mcp/repeat`. `buggregator`: the service messages around those and of `POST /api/mcp/refresh`."
         service:
           type: boolean
         state:
@@ -11311,11 +11777,13 @@ components:
               type: boolean
         questions:
           type: array
+          description: With `content` `false` only the open ones of a call of a person, from memory.
           items:
             type: object
             properties:
               key:
                 type: string
+                description: A reply names the question by it.
               text:
                 type: string
               schema:
@@ -11323,7 +11791,10 @@ components:
               asked_after_ms:
                 type: integer
               action:
-                description: Any JSON.
+                type:
+                - string
+                - 'null'
+                description: "`accept`, `decline`, `cancel`, null while the question is open."
               reply:
                 description: Any JSON.
         progress:
@@ -11409,6 +11880,23 @@ components:
               type:
               - string
               - 'null'
+              description: "`program`, `old_sse`, `not_connected`, `forward_off`, `repeat_off`, or `service` for a message of the protocol."
+            key:
+              type: string
+              description: "`in_memory`: a repeat will use the key of the last request of an agent. `none`."
+            destructive:
+              type:
+              - boolean
+              - 'null'
+              description: What the server says of the tool, null for nothing. Unless `false`, a repeat needs `confirm`.
+            arguments:
+              type: string
+              enum:
+              - whole
+              - hidden
+              - cut
+              - none
+              description: "What is kept of them. Unless `whole`, a repeat needs `arguments`."
     MCPInside:
       type: object
       properties:
@@ -15326,6 +15814,298 @@ components:
               description: The next `before`, or with `after` the next `after`.
             has_more:
               type: boolean
+    MQTTTopic:
+      type: object
+      required:
+      - id
+      - name
+      - count
+      - per_minute
+      - retained
+      - qos
+      - last
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        count:
+          type: integer
+          description: "Messages since the topic was first seen; not all of them are kept."
+        per_minute:
+          type: integer
+          description: "In the last 60 s. It begins at 0 when Buggregator starts."
+        retained:
+          type: boolean
+          description: "The broker keeps a message for new subscribers."
+        qos:
+          type: integer
+          description: "Of the last message."
+        last:
+          type: object
+          description: The last message.
+          required:
+          - id
+          - at
+          - start
+          - kind
+          - size
+          - client
+          properties:
+            id:
+              type: integer
+            at:
+              type: string
+              format: date-time
+            start:
+              type: string
+              description: The first 120 characters of the content, 500 in the answer about one topic.
+            kind:
+              type: string
+              description: "`json`, `number`, `word`, `text`, `bytes` or `empty`."
+            size:
+              type: integer
+            client:
+              type:
+              - string
+              - 'null'
+              description: Null when the sender is unknown.
+    MQTTTopicList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MQTTTopic'
+        meta:
+          type: object
+          required:
+          - total
+          - more
+          properties:
+            total:
+              type: integer
+              description: Topics that match, also those over `limit`.
+            more:
+              type: boolean
+              description: There are more than `limit`.
+    MQTTTopicDetail:
+      type: object
+      required:
+      - topic
+      - senders
+      - numbers
+      - listeners
+      properties:
+        topic:
+          $ref: '#/components/schemas/MQTTTopic'
+        senders:
+          type: array
+          description: Of the kept messages, the busiest first.
+          items:
+            type: object
+            required:
+            - client
+            - client_id
+            - by
+            - count
+            properties:
+              client:
+                type:
+                - string
+                - 'null'
+                description: Null also when the client is not kept any more.
+              client_id:
+                type:
+                - integer
+                - 'null'
+              by:
+                type: string
+                description: "`will`: the broker sent it for a client that broke off. `unknown`: it was not published through Buggregator."
+                enum:
+                - link
+                - will
+                - unknown
+              count:
+                type: integer
+        numbers:
+          type: array
+          description: "Fields a chart can show, found in the last 20 messages: numbers and words like `on`. A field in a field is `a.b`, `\"\"` is the whole content. Lists are left out, and fields with names over 1000 bytes in all."
+          items:
+            type: string
+        listeners:
+          type: 'null'
+          description: Not built yet.
+    MQTTMessage:
+      type: object
+      required:
+      - id
+      - topic
+      - topic_id
+      - at
+      - from
+      - qos
+      - retain
+      - kind
+      - size
+      - truncated
+      - text
+      - base64
+      - heard
+      properties:
+        id:
+          type: integer
+        topic:
+          type: string
+        topic_id:
+          type: integer
+        at:
+          type: string
+          format: date-time
+        from:
+          type: object
+          description: Who published it.
+          required:
+          - client
+          - client_id
+          - by
+          - sure
+          properties:
+            client:
+              type:
+              - string
+              - 'null'
+              description: Null also when the client is not kept any more.
+            client_id:
+              type:
+              - integer
+              - 'null'
+            by:
+              type: string
+              description: "`will`: the broker sent it for a client that broke off. `unknown`: it was not published through Buggregator."
+              enum:
+              - link
+              - will
+              - unknown
+            sure:
+              type: boolean
+              description: "False: the will of another client was the same."
+        qos:
+          type: integer
+        retain:
+          type: boolean
+        kind:
+          type: string
+          description: "`json`, `number`, `word`, `text`, `bytes` or `empty`."
+        size:
+          type: integer
+          description: "Of the whole content."
+        truncated:
+          type: boolean
+          description: "Only the first 256 KiB are kept."
+        text:
+          type:
+          - string
+          - 'null'
+        base64:
+          type:
+          - string
+          - 'null'
+          description: "When it is no text."
+        heard:
+          type: integer
+          description: "Clients of Buggregator that got it."
+    MQTTMessageList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MQTTMessage'
+        meta:
+          type: object
+          required:
+          - next
+          - has_more
+          properties:
+            next:
+              type:
+              - integer
+              - 'null'
+              description: The next `before`, or with `after` the next `after`.
+            has_more:
+              type: boolean
+    MQTTChartData:
+      type: object
+      required:
+      - from
+      - until
+      - step_s
+      - data
+      properties:
+        from:
+          type: string
+          description: "The start of the period, or the oldest message that was read when there is none from before the period."
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        step_s:
+          type: integer
+          description: "Seconds of one point."
+        data:
+          type: array
+          description: One chart.
+          items:
+            type: object
+            required:
+            - id
+            - unit
+            - mode
+            - lines_more
+            - lines
+            properties:
+              id:
+                type: 'null'
+                description: The chart is not pinned.
+              unit:
+                type: 'null'
+              mode:
+                type: string
+                description: "`step` when there are words among the values."
+                enum:
+                - line
+                - step
+              lines_more:
+                type: integer
+              lines:
+                type: array
+                items:
+                  type: object
+                  required:
+                  - topic
+                  - points
+                  properties:
+                    topic:
+                      type: string
+                    points:
+                      type: array
+                      description: >-
+                        Each is `[unix second, last, smallest, largest, word]`; the word is null for a number. The last value from before
+                        the period comes first, if there is one, with its own time.
+                      items:
+                        type: array
+                        items:
+                          type:
+                          - number
+                          - string
+                          - 'null'
     MQTTPacketDetail:
       type: object
       required:

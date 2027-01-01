@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
@@ -12,6 +13,7 @@ import (
 	"github.com/buggregator/server/v2/modules/genai"
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/luaplugins"
+	"github.com/buggregator/server/v2/modules/mqtt"
 	"github.com/buggregator/server/v2/modules/ray"
 	"github.com/buggregator/server/v2/modules/sms"
 	"github.com/buggregator/server/v2/modules/smtp"
@@ -39,6 +41,7 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 		xdebugtrace.New(t.TempDir(), xdebugtrace.Limits{}),
 		genai.New(nil),
 		luaplugins.New(t.TempDir(), nil),
+		mqtt.New(mqtt.Config{}),
 	}
 	reg := module.NewRegistry()
 	for _, m := range mods {
@@ -124,5 +127,26 @@ func TestMakeReadOnly(t *testing.T) {
 	res, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{Name: "event_delete", Arguments: map[string]any{"uuid": "x"}})
 	if err == nil && (res == nil || !res.IsError) {
 		t.Errorf("event_delete answered on a read-only server: %+v", res)
+	}
+}
+
+// A module tells in the instructions what it has, as long as it is on. Clients
+// cut long ones.
+func TestInstructions_OfModules(t *testing.T) {
+	ct, st := sdkmcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := fullServer(t).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test", Version: "1.0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	got := cs.InitializeResult().Instructions
+	if len(got) > 1000 || !strings.Contains(got, "mqtt_messages") || !strings.Contains(got, "mqtt_connections") {
+		t.Errorf("%d bytes of instructions: %s", len(got), got)
 	}
 }

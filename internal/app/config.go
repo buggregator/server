@@ -178,7 +178,10 @@ type MCPDebugConfig struct {
 	MaxSizeMB *int `yaml:"max_size_mb"`
 	// Trace: a call whose agent sent no trace id gets one, in headers for the
 	// server only; default true.
-	Trace   *bool               `yaml:"trace"`
+	Trace *bool `yaml:"trace"`
+	// Repeat: persons may call the tools of a server, from a form or as a repeat
+	// of a call; default true.
+	Repeat  *bool               `yaml:"repeat"`
 	Servers []MCPDebugServerDef `yaml:"servers"`
 }
 
@@ -984,6 +987,12 @@ func mcpDebugConfig(c MCPDebugConfig) MCPDebugConfig {
 	}
 	if c.Trace == nil {
 		c.Trace = new(true)
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("MCP_DEBUG_REPEAT"))); v != "" {
+		c.Repeat = new(v == "on" || v == "true" || v == "1" || v == "yes") // in doubt off
+	}
+	if c.Repeat == nil {
+		c.Repeat = new(true)
 	}
 	c.Servers = slices.Clone(c.Servers)
 	for i := range c.Servers {

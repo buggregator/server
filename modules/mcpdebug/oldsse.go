@@ -108,10 +108,12 @@ func (m *Module) openOldSession(name string, srv *server, l *link, base *url.URL
 
 // onSession is the link of one message to a session: what comes of it is on the
 // link of the stream.
-func (r *recorder) onSession(s *oldSession, h http.Header) *link {
+func (r *recorder) onSession(s *oldSession, h http.Header, keys *secrets.Keys) *link {
 	l := r.link(s.srv, h)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	s.link.know(keys)
+	l.keys.Store(s.link.keys.Load())
 	l.session, l.sse, l.stream = s.link.session, true, s.link
 	return l
 }
