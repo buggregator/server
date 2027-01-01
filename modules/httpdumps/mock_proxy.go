@@ -2,7 +2,9 @@ package httpdumps
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -240,31 +242,53 @@ func (m *mockServer) forward(w http.ResponseWriter, r *http.Request, path, proje
 
 	// Stream to the client (flushing, for event streams) and keep a copy.
 	capture := proxy.NewCappedBuffer(proxy.MaxCapturedBody + 1)
-	copyFlushing(w, io.TeeReader(resp.Body, capture))
+	cut := copyFlushing(r.Context(), w, io.TeeReader(resp.Body, capture))
 
 	fwd["status"] = resp.StatusCode
 	fwd["duration_ms"] = time.Since(start).Milliseconds()
 	r.Body = io.NopCloser(bytes.NewReader(reqBody))
+	response := proxy.ResponsePayload(resp.StatusCode, resp.Header, capture.Bytes())
+	if cut != nil {
+		response["cut"] = cut
+	}
 	m.store(r, project, rule,
 		mockSent{Status: resp.StatusCode, Headers: h, Body: capture.Bytes(), DelayMs: rule.DelayMs},
-		fwd, proxy.ResponsePayload(resp.StatusCode, resp.Header, capture.Bytes()))
+		fwd, response)
+	if cut != nil {
+		// The status goes out even when nothing of the body had come; then the
+		// connection is dropped: a return would end the answer as a whole one.
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // copyFlushing copies src to w, flushing after each read so a streamed
-// answer (server-sent events) reaches the client as it comes.
-func copyFlushing(w http.ResponseWriter, src io.Reader) {
+// answer (server-sent events) reaches the client as it comes. It says who cut
+// the answer, nil when it is whole. ctx is the client's request: when it
+// leaves, ctx ends and the read from the API fails with it.
+func copyFlushing(ctx context.Context, w http.ResponseWriter, src io.Reader) *proxy.Cut {
 	rc := http.NewResponseController(w)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
+			_, werr := w.Write(buf[:n])
+			if werr == nil {
+				if werr = rc.Flush(); errors.Is(werr, http.ErrNotSupported) {
+					werr = nil
+				}
 			}
-			_ = rc.Flush()
+			if werr != nil {
+				return &proxy.Cut{By: proxy.CutByClient, Error: werr.Error()}
+			}
 		}
-		if err != nil {
-			return
+		switch {
+		case err == io.EOF:
+			return nil
+		case err != nil && ctx.Err() != nil:
+			return &proxy.Cut{By: proxy.CutByClient, Error: err.Error()}
+		case err != nil:
+			return &proxy.Cut{By: proxy.CutByServer, Error: err.Error()}
 		}
 	}
 }
