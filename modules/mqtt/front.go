@@ -32,6 +32,9 @@ type frame struct {
 	end    *ending
 	ours   bool // the packet is an answer of Buggregator, not of the broker
 	clear  *clearing
+
+	cut bool // the last PUBLISH of dir ended half way
+	dir mqttwire.Direction
 }
 
 // clearing asks the writer to forget a project, "" for all. err is there when
@@ -189,6 +192,9 @@ func (f *front) serve(app net.Conn) {
 			if err := r.Pass(dst); err != nil {
 				end(1 - dir) // what dst has still to say goes on
 				return
+			}
+			if p.Type == mqttwire.Publish && p.Partial && p.Err == mqttwire.ErrCut { // known only now
+				f.put(frame{link: l, at: time.Now(), cut: true, dir: dir})
 			}
 		}
 	}

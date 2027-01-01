@@ -160,7 +160,7 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 	}
 	var clients, online, topics, messages int
 	if err := m.db.QueryRowContext(r.Context(), `SELECT (SELECT COUNT(*) FROM mqtt_clients), (SELECT COUNT(*) FROM mqtt_clients WHERE online = 1),
-		(SELECT COUNT(*) FROM mqtt_topics), (SELECT COUNT(*) FROM mqtt_messages)`).Scan(&clients, &online, &topics, &messages); err != nil {
+		(SELECT COUNT(*) FROM mqtt_topics), (SELECT COUNT(*) FROM mqtt_messages WHERE topic_id IN (SELECT id FROM mqtt_topics))`).Scan(&clients, &online, &topics, &messages); err != nil {
 		return nil, err
 	}
 	way := "none"

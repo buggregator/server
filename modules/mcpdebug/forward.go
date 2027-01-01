@@ -93,6 +93,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	defer context.AfterFunc(m.stopped, cancel)()
 
 	l := m.rec.link(srv, r.Header)
+	safely(func() { l.follow(body, !m.cfg.NoTrace) })
 	// Beside the talk: hiding the secrets of a long request takes its time.
 	recorded := make(chan struct{})
 	go func() {
@@ -112,7 +113,12 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		return byServer
 	}
 
-	resp, err := m.send(ctx, r, address, body)
+	trace := l.trace
+	if trace.resumed { // the record knows the call this goes on with
+		<-recorded
+		safely(func() { trace = l.resumedTrace() })
+	}
+	resp, err := m.send(ctx, r, address, body, trace)
 	<-recorded
 	if err != nil {
 		by = whoEnded()
@@ -179,7 +185,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 
 // send asks the server. It follows a redirect within the same origin: passed
 // back, the agent would leave Buggregator without a word.
-func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, body []byte) (*http.Response, error) {
+func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, body []byte, trace traceContext) (*http.Response, error) {
 	target := *address
 	if r.URL.RawQuery != "" {
 		if target.RawQuery != "" {
@@ -196,6 +202,7 @@ func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, bo
 		}
 	}
 	headers.Set(loopHeader, strings.Join(append(via, m.instance), ", "))
+	trace.addTo(headers)
 	headers.Set("Accept-Encoding", "identity") // or the answer comes packed
 	if len(headers["User-Agent"]) == 0 {
 		headers["User-Agent"] = []string{""} // else Go puts its own

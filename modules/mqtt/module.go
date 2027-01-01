@@ -9,9 +9,8 @@ import (
 	"embed"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/batch"
@@ -36,12 +35,13 @@ type Config struct {
 // the feed.
 type Module struct {
 	module.BaseModule
-	cfg   Config
-	front *front // nil: the port stays closed
-	why   string // it does, for the API; "": there is no upstream
-	db    *sql.DB
-	rec   *recorder
-	queue *batch.Queue[frame]
+	cfg    Config
+	front  *front // nil: the port stays closed
+	why    string // it does, for the API; "": there is no upstream
+	db     *sql.DB
+	rec    *recorder
+	queue  *batch.Queue[frame]
+	goesOn atomic.Bool // the next slice to delete is on its way
 
 	upstream    *upstream // nil: none
 	live        *live
@@ -70,7 +70,7 @@ func New(cfg Config) *Module {
 		}
 		return m
 	}
-	addr, err := parseUpstream(cfg.Upstream)
+	addr, err := mqttwire.Upstream(cfg.Upstream)
 	if err != nil { // without the address: a login may stand in it
 		slog.Warn("mqtt.upstream cannot be used, the MQTT port stays closed", "err", err)
 		m.why = "bad_upstream"
@@ -83,27 +83,6 @@ func New(cfg Config) *Module {
 	}
 	m.front = &front{addr: cfg.Addr, upstream: addr, record: m.record, reached: m.upstream.set}
 	return m
-}
-
-// parseUpstream returns host and port of the broker. A login in the address is
-// left out: each app signs in for itself.
-func parseUpstream(v string) (string, error) {
-	v = strings.TrimSpace(v)
-	if !strings.Contains(v, "://") {
-		v = "mqtt://" + v
-	}
-	u, err := url.Parse(v)
-	if err != nil || u.Hostname() == "" {
-		return "", fmt.Errorf("it must be host:port or mqtt://host:port")
-	}
-	if u.Scheme != "mqtt" && u.Scheme != "tcp" {
-		return "", fmt.Errorf("%s:// is not supported, only mqtt://", u.Scheme)
-	}
-	port := u.Port()
-	if port == "" {
-		port = "1883"
-	}
-	return net.JoinHostPort(u.Hostname(), port), nil
 }
 
 func (m *Module) Name() string { return "MQTT" }
@@ -120,6 +99,7 @@ func (m *Module) OnInit(db *sql.DB) error {
 		return fmt.Errorf("mqtt: %w", err)
 	}
 	m.queue = batch.New(10_000, 32<<20, 1000, 100*time.Millisecond, m.store)
+	m.goOn()
 	return nil
 }
 

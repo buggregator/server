@@ -305,7 +305,12 @@ func TestServers_DeleteAfterPrune(t *testing.T) {
 	id := at(s.put("gone", fmt.Sprintf(`{"url": %q}`, u), 200), "id").(string)
 	s.ask("stay", callOrders)
 	s.ask("gone", callOrders)
-	s.m.rec.queue.Flush()
+	// An answer reaches the asker before its call is recorded as ended, and a call that goes on is not pruned.
+	for deadline := time.Now().Add(20 * time.Second); s.count(`SELECT COUNT(*) FROM mcp_calls WHERE state = 'ok'`) < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the calls do not end")
+		}
+	}
 	if n, err := s.m.PruneBefore(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 2 {
 		t.Fatalf("%d deleted, %v", n, err)
 	}
@@ -394,5 +399,46 @@ func TestPruneBefore(t *testing.T) {
 	}
 	if last, err := s.m.OldestShare(t.Context(), 0.5); err != nil || !last.IsZero() {
 		t.Errorf("nothing to delete: %v, %v", last, err)
+	}
+}
+
+// The calls of the deleted server went before it, by the limit.
+func TestServers_DeletedNameLeavesRuns(t *testing.T) {
+	u := upstream(t, func(w http.ResponseWriter, _ *http.Request) { answerJSONBody(w, 200, okAnswer) })
+	db := openDB(t)
+	cfg := Config{Servers: []ServerConfig{{Name: "stay", URL: u}}}
+	s := standOn(t, db, cfg)
+	id := at(s.put("gone", fmt.Sprintf(`{"url": %q}`, u), 200), "id").(string)
+	s.ask("gone", callOrders)
+	s.ask("stay", callOrders)
+	s.until("ok")
+	s.m.rec.queue.Flush()
+	if _, err := db.Exec(`DELETE FROM mcp_calls WHERE server_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	s = standOn(t, db, cfg)
+	s.api("DELETE", "servers/"+id, 200)
+	check(t, s.list("runs")[0], []any{"stay"}, "servers")
+	s.ask("stay", callOrders)
+	time.Sleep(50 * time.Millisecond)
+	s.m.rec.queue.Flush()
+	check(t, s.list("runs")[0], []any{"stay"}, "servers")
+}
+
+// The file takes the name of an added server and moves it to another project:
+// the address given over the API waits.
+func TestServers_FileMovesTheName(t *testing.T) {
+	db := openDB(t)
+	const u = "http://127.0.0.1:3000/mcp"
+	standOn(t, db, Config{}).put("shop", `{"url":"`+u+`?api_key=hunter2"}`, 200)
+	var s *stand
+	for _, c := range []Config{{Servers: []ServerConfig{{Name: "shop", URL: u}}}, {Servers: []ServerConfig{{Name: "shop", URL: u, Project: "sales"}}}, {}} {
+		s = standOn(t, db, c)
+		if n := s.count(`SELECT COUNT(*) FROM mcp_servers WHERE url LIKE '%hunter2'`); n != 1 {
+			t.Errorf("%d rows with the address", n)
+		}
+	}
+	if s.m.servers["shop"] == nil {
+		t.Error("the server is not back")
 	}
 }
