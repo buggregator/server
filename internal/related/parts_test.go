@@ -108,3 +108,35 @@ func TestAround(t *testing.T) {
 		t.Errorf("%d periods", len(got))
 	}
 }
+
+// Periods take what came in them and nothing around, with no trace to keep to.
+func TestFind_Periods(t *testing.T) {
+	db, _ := testDB(t)
+	store := storage.NewSQLiteStore(db)
+	for uuid, at := range map[string]float64{"first": 1766002000, "gap": 1766002005, "second": 1766002010.5, "past": 1766002011.5} {
+		if err := store.Store(context.Background(), event.Event{UUID: uuid, Type: "var-dump", Project: "shop", Payload: json.RawMessage(`{}`), Timestamp: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Find(context.Background(), db, Input{Project: "shop", Periods: []Period{{From: 1766001999, To: 1766002001}, {From: 1766002010, To: 1766002011}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, it := range res.Items {
+		got += it.ID + ":" + it.MatchedBy + " "
+	}
+	if got != "first:"+ByTime+" second:"+ByTime+" " {
+		t.Errorf("items %q", got)
+	}
+	if res.From != "2025-12-17T20:06:39.000Z" || res.To != "2025-12-17T20:06:51.000Z" {
+		t.Errorf("from %s to %s", res.From, res.To)
+	}
+	// Quiet periods are no error.
+	if res, err = Find(context.Background(), db, Input{Project: "shop", Periods: []Period{{From: 1, To: 2}}}); err != nil || len(res.Items) != 0 {
+		t.Errorf("%+v %v", res, err)
+	}
+	if _, err = Find(context.Background(), db, Input{At: "1766002000", Periods: []Period{{From: 1, To: 2}}}); err == nil {
+		t.Error("two starts are taken")
+	}
+}

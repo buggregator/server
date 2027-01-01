@@ -284,6 +284,7 @@ otlp:
 #   slow_ms: 5000                       # a longer call is slow
 #   max_calls: 20000                    # kept at most, the oldest go first; 0 = no limit
 #   max_size_mb: 256                    # and at most this much of them; 0 = no limit
+#   trace: true                         # give a call a trace id, as headers for the server, when the agent sent none
 #   servers:                            # names: small letters, digits and -; the UI can add more
 #     - name: shop
 #       url: http://127.0.0.1:3000/mcp  # in Docker: http://host.docker.internal:3000/mcp

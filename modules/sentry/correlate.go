@@ -250,3 +250,42 @@ func readSignals(ctx context.Context, db *sql.DB, kind, query string, args []any
 	}
 	return out, false, rows.Err()
 }
+
+// maxTraceSpans bounds what TraceSpans reads of one trace.
+const maxTraceSpans = 20_000
+
+// Spans is how the spans of a trace hang together.
+type Spans struct {
+	Parent map[string]string // span id → its parent, "" for a root
+	Of     map[string]string // transaction (Signal.ID) → its own span id
+}
+
+// TraceSpans reads the spans and transactions of a trace, for the way from a
+// signal up to a span somebody else opened. HasSignals must be true.
+func TraceSpans(ctx context.Context, db *sql.DB, traceID string) (*Spans, error) {
+	s := &Spans{Parent: map[string]string{}, Of: map[string]string{}}
+	rows, err := db.QueryContext(ctx, `SELECT '', COALESCE(span_id, ''), COALESCE(parent_span_id, '') FROM sentry_spans WHERE trace_id = ?1
+		UNION ALL
+		SELECT t.id, CASE WHEN json_valid(t.payload) THEN COALESCE(`+txnSpanIDSQL+`, '') ELSE '' END, COALESCE(t.parent_span_id, '')
+		FROM sentry_transactions t WHERE t.trace_id = ?1 LIMIT ?2`, traceID, maxTraceSpans)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var txn, span, parent string
+		if err := rows.Scan(&txn, &span, &parent); err != nil {
+			return nil, err
+		}
+		if span == "" {
+			continue
+		}
+		if txn != "" {
+			s.Of[txn] = span
+		}
+		if s.Parent[span] == "" {
+			s.Parent[span] = parent
+		}
+	}
+	return s, rows.Err()
+}
