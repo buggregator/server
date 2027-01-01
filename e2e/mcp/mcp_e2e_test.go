@@ -124,6 +124,7 @@ func TestE2E_MCP_ToolsList(t *testing.T) {
 		"http_list", "http_get", "ray_list", "sms_list",
 		"service_map_get", "debug_correlate",
 		"genai_calls_list", "genai_call_get", "genai_chats_list", "genai_chat_get", "genai_stats",
+		"mqtt_messages", "mqtt_topics", "mqtt_connections",
 	}
 
 	found := make(map[string]bool)

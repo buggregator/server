@@ -186,7 +186,7 @@ And around it:
 
 ## For AI agents (MCP)
 
-Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, wait for a mail and take its link or code, see everything that happened around one failed request, find the slow calls in an Xdebug trace, see what an LLM agent sent and what it cost, create mock and proxy rules, and send a captured HTTP request again. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
+Buggregator has a built-in MCP server. Claude Code, Cursor or any MCP client can list events, read a Sentry error with its stack trace, read dumps and profiles, wait for a mail and take its link or code, see everything that happened around one failed request, find the slow calls in an Xdebug trace, tell why an MQTT message did not arrive (from the next release, not in 2.24.0), see what an LLM agent sent and what it cost, create mock and proxy rules, and send a captured HTTP request again. With the Xdebug proxy on, the agent can also set breakpoints and step through PHP code.
 
 It is on from the start, at the address of the web UI:
 
@@ -196,7 +196,7 @@ claude mcp add --transport http buggregator http://localhost:8000/mcp
 
 Claude Code loads the tools with its next session.
 
-64 tools by default; 76 with the Xdebug proxy, 77 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). To have an agent install it, paste: `Use Buggregator to debug this: https://docs.buggregator.dev/agent-setup.md`. No Docker, no PHP, no Node.js needed.
+67 tools by default; 79 with the Xdebug proxy, 80 with `allow_eval`. `MCP_READ_ONLY=true` lets agents only read, `MCP_ENABLED=false` turns MCP off. Setup for other clients: [MCP](https://docs.buggregator.dev/config/mcp.html). To have an agent install it, paste: `Use Buggregator to debug this: https://docs.buggregator.dev/agent-setup.md`. No Docker, no PHP, no Node.js needed.
 
 ## Configuration
 
