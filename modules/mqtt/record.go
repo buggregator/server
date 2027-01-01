@@ -333,6 +333,9 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 func (r *recorder) row(l *link, f frame) {
 	c := l.client
 	r.dirtyClients[c], r.dirtyLinks[l] = true, true
+	if !l.ended.IsZero() {
+		l.trimmed = false // its row may be deleted already, and is written again
+	}
 	if f.cut {
 		if p := l.long[f.dir]; p != nil {
 			p.bad = true

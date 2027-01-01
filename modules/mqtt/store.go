@@ -113,6 +113,9 @@ func (r *recorder) saved(ok bool) {
 			delete(r.purges, id)
 		}
 	} else {
+		for l := range r.dirtyLinks {
+			l.trimmed = false
+		}
 		c.goneClients, c.goneTopics, c.cleared = r.goneClients, r.goneTopics, r.cleared
 		c.updates = updates{acks: newest(r.acks), heard: newest(r.heard), subs: newest(r.subs), wills: newest(r.updates.wills), cuts: newest(r.cuts)}
 	}

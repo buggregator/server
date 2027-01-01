@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/batch"
 	"github.com/buggregator/server/v2/internal/mqttwire"
 )
 
@@ -273,5 +274,44 @@ func TestOldLinkEndsLate(t *testing.T) {
 	var n int
 	if err := m.db.QueryRow(`SELECT COUNT(*) FROM mqtt_links`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("%d links, %v", n, err)
+	}
+}
+
+// Nor does an answer after the end, or a batch that fails, leave one over the cap.
+func TestLinksStayUnderTheCap(t *testing.T) {
+	for _, how := range []string{"answer after the end", "failed batch"} {
+		t.Run(how, func(t *testing.T) {
+			m := bare(openDB(t), newRecorder("default", 1000))
+			m.queue = batch.New(1, 1, 1, time.Second, func([]frame) {})
+			defer m.queue.Close()
+			m.rec.caps.links = 1
+			var links []*link
+			for range 3 {
+				l := &link{addr: "10.0.0.1:1", at: time.Now()}
+				links = append(links, l)
+				m.store([]frame{signIn(l, "a", nil)})
+			}
+			exec := func(query string) {
+				t.Helper()
+				if _, err := m.db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ends := func(l *link) []frame { return []frame{{link: l, at: l.at, end: &ending{}}} }
+			m.store(ends(links[0]))
+			if how == "failed batch" {
+				exec(`CREATE TRIGGER broken BEFORE DELETE ON mqtt_links BEGIN SELECT RAISE(ABORT, 'no'); END`)
+				m.store(ends(links[1]))
+				exec(`DROP TRIGGER broken`)
+				m.store([]frame{{at: time.Now()}})
+			} else {
+				m.store(ends(links[1]))
+				m.store([]frame{{link: links[1], at: links[1].at, packet: &mqttwire.Packet{Dir: mqttwire.Down, Type: mqttwire.Puback, ID: 7, Codes: []byte{0}}}})
+			}
+			var n int
+			if err := m.db.QueryRow(`SELECT COUNT(*) FROM mqtt_links`).Scan(&n); err != nil || n != 1 {
+				t.Errorf("%d links, %v", n, err)
+			}
+		})
 	}
 }
