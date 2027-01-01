@@ -154,6 +154,9 @@ type MQTTConfig struct {
 	Upstream    string `yaml:"upstream"`
 	Project     string `yaml:"project"`      // default: "default"
 	MaxMessages int    `yaml:"max_messages"` // kept of one topic, default 1000
+	// MaxSizeMB: messages and packets together take this much at most, the
+	// oldest go first; default 128, 0 = no limit.
+	MaxSizeMB *int `yaml:"max_size_mb"`
 }
 
 // On reports whether the port is listened on: an upstream that cannot be used
@@ -889,6 +892,9 @@ func LoadConfig() Config {
 	cfg.MQTT.Project = coalesce(cfg.MQTT.Project, "default")
 	if cfg.MQTT.MaxMessages <= 0 {
 		cfg.MQTT.MaxMessages = 1000
+	}
+	if cfg.MQTT.MaxSizeMB == nil {
+		cfg.MQTT.MaxSizeMB = new(128)
 	}
 
 	// Set shortcuts.

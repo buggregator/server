@@ -277,7 +277,7 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || *c.Repeat || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
-	if cfg.MQTT != (MQTTConfig{Addr: "127.0.0.1:18830", Upstream: "mosquitto:1883", Project: "default", MaxMessages: 1000}) || cfg.ListenPorts()["mqtt"] != 18830 {
+	if c := cfg.MQTT; c.Addr != "127.0.0.1:18830" || c.Upstream != "mosquitto:1883" || c.Project != "default" || c.MaxMessages != 1000 || *c.MaxSizeMB != 128 || cfg.ListenPorts()["mqtt"] != 18830 {
 		t.Errorf("mqtt = %+v, ports %v", cfg.MQTT, cfg.ListenPorts())
 	}
 	// The port is not offered when nothing can be passed on.

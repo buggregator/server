@@ -120,6 +120,7 @@ func TestPurgeInSlices(t *testing.T) {
 	if r.lastTopic != 5 || len(r.purges) != 1 {
 		t.Fatalf("last topic %d, to delete %v", r.lastTopic, r.purges)
 	}
+	r.pace = 1
 	m := bare(db, r)
 	l := &link{addr: "10.0.0.1:1", at: time.Now()}
 	m.store([]frame{signIn(l, "a", nil), {link: l, at: l.at, packet: &mqttwire.Packet{Type: mqttwire.Publish, Topic: "kept", Content: []byte("x"), ContentSize: 1}}})
@@ -127,7 +128,7 @@ func TestPurgeInSlices(t *testing.T) {
 	if kept, gone := count(1), count(5); kept != 301-slice || gone != 300 {
 		t.Errorf("after one batch: %d and %d, a slice is %d", kept, gone, slice)
 	}
-	for range 3 {
+	for i := 0; r.left() && i < 1000; i++ {
 		m.store([]frame{{at: l.at}}) // what goOn puts
 	}
 	if kept, gone := count(1), count(5); kept != 10 || gone != 0 || len(r.purges) != 0 {
@@ -171,6 +172,10 @@ func TestClearInSlices(t *testing.T) {
 			INSERT INTO mqtt_messages (topic_id, n, at, by, qos, retain, kind, size, body) SELECT 1, n, 1, 'link', 0, 0, 'word', 1, 'x' FROM k`,
 		`WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 5000)
 			INSERT INTO mqtt_packets (client_id, n, link_id, at, dir, type) SELECT 1, n, 1, 1, 'up', 'PUBLISH' FROM k`,
+		`WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 200)
+			INSERT INTO mqtt_links (id, client_id, addr, transport, connected_at, ended_at, last_packet_at) SELECT n, 1, 'x', 'tcp', 1, 1, 1 FROM k`,
+		`WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 30)
+			INSERT INTO mqtt_subs (link_id, filter, qos, at) SELECT l.id, k.n, 0, 1 FROM mqtt_links l, k`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -189,13 +194,13 @@ func TestClearInSlices(t *testing.T) {
 		return n
 	}
 	m.store([]frame{{at: time.Now(), clear: &clearing{}}})
-	if topics, clients, rows := left("mqtt_topics"), left("mqtt_clients"), left("mqtt_messages")+left("mqtt_packets"); topics+clients != 0 || rows < 11_000-purgeRows {
+	if topics, clients, rows := left("mqtt_topics"), left("mqtt_clients"), left("mqtt_messages")+left("mqtt_packets")+left("mqtt_links")+left("mqtt_subs"); topics+clients != 0 || rows < 17_200-purgeRows-30 {
 		t.Errorf("at once: %d topics, %d clients, %d rows", topics, clients, rows)
 	}
-	for range 3 {
+	for i := 0; r.left() && i < 1000; i++ {
 		m.store([]frame{{at: time.Now()}})
 	}
-	if rows := left("mqtt_messages") + left("mqtt_packets"); rows != 0 || len(r.purges) != 0 {
+	if rows := left("mqtt_messages") + left("mqtt_packets") + left("mqtt_links") + left("mqtt_subs"); rows != 0 || len(r.purges) != 0 {
 		t.Errorf("in the end: %d rows, to delete %v", rows, r.purges)
 	}
 }
@@ -383,7 +388,7 @@ func TestClearOfManyPackets(t *testing.T) {
 	if open > 0 {
 		t.Errorf("%d cleared packets still open", open)
 	}
-	for range 3 {
+	for i := 0; m.rec.left() && i < 1000; i++ {
 		m.store([]frame{{at: time.Now()}})
 	}
 	if n := left(); n != 0 {

@@ -292,7 +292,7 @@ func run() bool {
 	}
 	// MQTT: apps reach their broker through us.
 	if enabled.IsEnabled("mqtt") {
-		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages})
+		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages, MaxSizeMB: *cfg.MQTT.MaxSizeMB})
 		defer mqttMod.Close()
 		registry.Register(mqttMod)
 	}
