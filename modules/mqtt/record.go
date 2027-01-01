@@ -54,12 +54,14 @@ type recorder struct {
 	tieLine []*message          // those of ties, the oldest first
 	wills   map[willKey][]*link // that the broker may still send
 	broken  []*link             // ended ones among wills
+	online  map[*link]bool      // with a client, and not ended
 
 	lastClient, lastLink, lastTopic, lastMessage, lastPacket int64
 
-	// Messages to delete: of a topic by its id, up to their n. They go in
-	// slices, a batch at a time, and their topic may be gone already.
-	purges map[int64]int64
+	// Messages of topics and packets of clients to delete, up to their n. They
+	// go in slices, a batch at a time, and their owner may be gone already.
+	purges map[owner]int64
+	clears int // how often all was cleared
 
 	changes
 }
@@ -72,9 +74,10 @@ type changes struct {
 	messages     []*message
 	packets      []*packet
 	updates
+	cleared []string // projects whose rows go before anything is written, "": all
 
 	goneClients, goneTopics []int64
-	purged                  []int64 // those of purges that are done
+	purged                  []owner // those of purges that are done
 }
 
 // updates are of rows that may be stored already. They outlive a batch that
@@ -85,6 +88,12 @@ type updates struct {
 	subs  []sub
 	wills []*link // sent after all else of the link was stored
 	cuts  []*packet
+}
+
+// owner is a topic with its messages, or a client with its packets.
+type owner struct {
+	client bool
+	id     int64
 }
 
 type client struct {
@@ -125,6 +134,7 @@ type link struct {
 	reason         string // in the words of the broker
 
 	ended   time.Time
+	clears  int // of the recorder when it ended
 	endedBy string
 	last    time.Time
 	pings   int64
@@ -134,7 +144,7 @@ type link struct {
 
 	waiting map[ackKey]*packet
 	asked   map[uint16][]mqttwire.Filter // SUBSCRIBE without an answer
-	filters map[string]bool
+	filters map[string]sub
 	trimmed bool       // those over the cap were deleted since it began, or ended
 	long    [2]*packet // the last PUBLISH of each direction, if it was not read whole
 }
@@ -241,8 +251,8 @@ func (i info) String() string {
 func newRecorder(project string, maxMessages int) *recorder {
 	r := &recorder{project: project,
 		caps:    caps{messages: maxMessages, packets: 5000, links: 200, clients: 2000, topics: 10_000},
-		purges:  map[int64]int64{},
-		clients: map[string]*client{}, topics: map[string]*topic{}, ties: map[tie]*message{}, wills: map[willKey][]*link{}}
+		purges:  map[owner]int64{},
+		clients: map[string]*client{}, topics: map[string]*topic{}, ties: map[tie]*message{}, wills: map[willKey][]*link{}, online: map[*link]bool{}}
 	r.dirtyClients, r.dirtyLinks, r.dirtyTopics = map[*client]bool{}, map[*link]bool{}, map[*topic]bool{}
 	return r
 }
@@ -308,7 +318,8 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
 	r.lastLink++
 	l.id, l.client, l.last = r.lastLink, c, l.at
-	l.waiting, l.asked, l.filters = map[ackKey]*packet{}, map[uint16][]mqttwire.Filter{}, map[string]bool{}
+	l.waiting, l.asked, l.filters = map[ackKey]*packet{}, map[uint16][]mqttwire.Filter{}, map[string]sub{}
+	r.online[l] = true
 	if i := first.Connect; first.Type == mqttwire.Connect && i != nil {
 		l.connect, l.keepAlive, l.login = i, i.KeepAlive, clean(i.Username)
 		l.version = versions[i.Version]
@@ -322,8 +333,14 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 }
 
 func (r *recorder) row(l *link, f frame) {
+	if !l.ended.IsZero() && l.clears != r.clears {
+		return // it was cleared, and a late answer does not bring it back
+	}
 	c := l.client
 	r.dirtyClients[c], r.dirtyLinks[l] = true, true
+	if !l.ended.IsZero() {
+		l.trimmed = false // its row may be deleted already, and is written again
+	}
 	if f.cut {
 		if p := l.long[f.dir]; p != nil {
 			p.bad = true
@@ -452,11 +469,11 @@ func (r *recorder) subscribe(l *link, f frame) {
 			r.subs = append(r.subs, sub{link: l, filter: name, gone: true})
 			continue
 		}
-		if !l.filters[name] && len(l.filters) >= maxSubs {
+		if _, has := l.filters[name]; !has && len(l.filters) >= maxSubs {
 			continue
 		}
-		l.filters[name] = true
-		r.subs = append(r.subs, sub{link: l, filter: name, qos: s.QoS, at: f.at})
+		l.filters[name] = sub{link: l, filter: name, qos: s.QoS, at: f.at}
+		r.subs = append(r.subs, l.filters[name])
 	}
 	if f.packet.Type == mqttwire.Subscribe && len(l.asked) < maxSubs {
 		l.asked[f.packet.ID] = f.packet.Filters
@@ -477,8 +494,10 @@ func (r *recorder) suback(l *link, f frame) (code *uint8, bad bool) {
 		if i >= len(asked) {
 			continue
 		}
-		if name := clean(asked[i].Name); l.filters[name] {
-			r.subs = append(r.subs, sub{link: l, filter: name, qos: asked[i].QoS, granted: &granted, at: f.at})
+		name := clean(asked[i].Name)
+		if _, has := l.filters[name]; has {
+			l.filters[name] = sub{link: l, filter: name, qos: asked[i].QoS, granted: &granted, at: f.at}
+			r.subs = append(r.subs, l.filters[name])
 		}
 	}
 	return code, bad
@@ -656,8 +675,10 @@ func (r *recorder) end(l *link, f frame) {
 		by = "broker"
 	}
 	l.ended, l.endedBy, l.reason, l.refusal = f.at, by, clean(reason), code
+	l.clears = r.clears
 	l.trimmed = false // it may be over the cap itself, and could not go before
 	c.open--
+	delete(r.online, l)
 	if l.taken {
 		if c.live--; c.live == 0 {
 			c.since = f.at
@@ -731,7 +752,7 @@ func (r *recorder) forget(now time.Time) {
 			delete(r.topics, t.name)
 			delete(r.dirtyTopics, t)
 			r.goneTopics = append(r.goneTopics, t.id)
-			r.purges[t.id] = math.MaxInt64
+			r.purges[owner{id: t.id}] = math.MaxInt64
 		}
 	}
 	if over := len(r.clients) - r.caps.clients; over > 0 {
@@ -751,6 +772,37 @@ func (r *recorder) forget(now time.Time) {
 			c.gone = true
 			r.goneClients = append(r.goneClients, c.id)
 		}
+	}
+}
+
+// clear forgets what is known of a project, "" for all. Who is connected stays,
+// with a new id and counters that begin anew.
+func (r *recorder) clear(project string) {
+	r.cleared = append(r.cleared, project)
+	if project != "" && project != r.project {
+		return
+	}
+	r.clears++
+	for _, l := range r.broken {
+		r.dropWill(l)
+	}
+	r.broken, r.tieLine = nil, nil
+	r.ties, r.topics = map[tie]*message{}, map[string]*topic{}
+	r.changes = changes{dirtyClients: map[*client]bool{}, dirtyLinks: map[*link]bool{}, dirtyTopics: map[*topic]bool{}, cleared: r.cleared}
+	for name, c := range r.clients {
+		if c.open == 0 {
+			delete(r.clients, name)
+			c.gone = true
+			continue
+		}
+		r.lastClient++
+		c.id = r.lastClient // the old one is purged with its packets
+		c.links, c.sent, c.recv, c.refused, c.breaks, c.packets, c.broke = int64(c.open), 0, 0, 0, 0, 0, false
+		c.began = [3]time.Time{c.began[0]}
+		r.dirtyClients[c] = true
+	}
+	for l := range r.online {
+		r.dirtyLinks[l] = true
 	}
 }
 

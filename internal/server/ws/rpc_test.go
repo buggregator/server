@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +76,17 @@ func TestHandleRPC_RefusesRelease(t *testing.T) {
 	}
 	if reached {
 		t.Error("the release handler was reached over RPC")
+	}
+}
+
+// Nor the refresh of an MCP server: it asks one with the person's key.
+func TestHandleRPC_RefusesMCPRefresh(t *testing.T) {
+	reached := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/mcp/refresh", func(http.ResponseWriter, *http.Request) { reached = true })
+	raw, err := NewMuxRPCHandler(mux).HandleRPC("POST", "api/mcp/%72efresh", json.RawMessage(`{"server":"s"}`))
+	if err != nil || reached || !strings.Contains(string(raw), "403") {
+		t.Errorf("%s %v, reached %v", raw, err, reached)
 	}
 }
 

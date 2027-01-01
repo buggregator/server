@@ -31,9 +31,17 @@ type frame struct {
 	packet *mqttwire.Packet
 	end    *ending
 	ours   bool // the packet is an answer of Buggregator, not of the broker
+	clear  *clearing
 
 	cut bool // the last PUBLISH of dir ended half way
 	dir mqttwire.Direction
+}
+
+// clearing asks the writer to forget a project, "" for all. err is there when
+// the queue is flushed.
+type clearing struct {
+	project string
+	err     error
 }
 
 // ending is how a connection ended, as the front sees it.
@@ -49,6 +57,11 @@ type front struct {
 	addr     string
 	upstream string           // host:port
 	record   func(frame) bool // false: dropped
+	reached  func(error)      // whether the broker was, nil: yes
+
+	mu     sync.Mutex
+	port   int    // that is listened on, 0: none
+	whyNot string // for the API, "": it listens, or was not started
 
 	ln    net.Listener
 	ctx   context.Context // done: stop
@@ -59,17 +72,29 @@ type front struct {
 func (f *front) Start(ctx context.Context) error {
 	ln, err := net.Listen("tcp", f.addr)
 	if err != nil {
+		f.listens(0, "port_taken")
+		if errors.Is(err, os.ErrPermission) {
+			f.listens(0, "not_allowed")
+		}
 		return fmt.Errorf("mqtt: %w", err)
 	}
 	if isSelf(ctx, f.upstream, ln.Addr().(*net.TCPAddr)) {
 		ln.Close()
+		f.listens(0, "upstream_is_buggregator")
 		return errors.New("mqtt: the upstream is Buggregator itself")
 	}
 	f.ln = ln
 	f.ctx, f.stop = context.WithCancel(ctx)
 	context.AfterFunc(f.ctx, func() { ln.Close() })
 	f.links.Go(f.accept)
+	f.listens(ln.Addr().(*net.TCPAddr).Port, "")
 	return nil
+}
+
+func (f *front) listens(port int, whyNot string) {
+	f.mu.Lock()
+	f.port, f.whyNot = port, whyNot
+	f.mu.Unlock()
 }
 
 // Stop ends all links and returns when they are recorded.
@@ -115,6 +140,9 @@ func (f *front) serve(app net.Conn) {
 
 	dialer := net.Dialer{Timeout: dialTimeout}
 	broker, err := dialer.DialContext(f.ctx, "tcp", f.upstream)
+	if f.ctx.Err() == nil {
+		f.reached(err)
+	}
 	if err != nil {
 		f.unreachable(l, app, err)
 		return
