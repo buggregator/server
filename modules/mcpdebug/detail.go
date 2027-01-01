@@ -117,7 +117,13 @@ func (m *Module) getCall(r *http.Request) (any, error) {
 
 	var explain, nextOK any
 	if c.State == stateProtocol && c.ErrorCode != nil {
-		explain = map[string]any{"code": c.ErrorCode, "key": explainKey(c)}
+		there := false
+		if c.Method == "tools/call" && *c.ErrorCode == -32602 {
+			if there, err = m.isTool(r.Context(), c); err != nil {
+				return nil, err
+			}
+		}
+		explain = map[string]any{"code": c.ErrorCode, "key": explainKey(c, there)}
 	}
 	if c.Source == byAgents && (c.State == stateTool || c.State == stateProtocol) {
 		if nextOK, err = m.nextOK(r.Context(), c); err != nil {
@@ -237,12 +243,30 @@ func twice(r *result) bool {
 	return json.Unmarshal(r.Structured, &a) == nil && a != nil && json.Unmarshal([]byte(r.text()), &b) == nil && reflect.DeepEqual(a, b)
 }
 
-// explainKey names a protocol error; the words are the page's.
-func explainKey(c *callRow) string {
+// isTool: the server has the tool of the call, by its newest list or by a call
+// that went well.
+func (m *Module) isTool(ctx context.Context, c *callRow) (bool, error) {
+	var worked bool
+	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = ? AND service = 0 AND method = ? AND name = ? AND state = 'ok')`,
+		c.ServerID, c.Method, c.Name).Scan(&worked); err != nil || worked {
+		return worked, err
+	}
+	servers, err := m.serverRows(ctx, `id = ?`, c.ServerID)
+	if err != nil || len(servers) == 0 {
+		return false, err
+	}
+	marks, err := m.toolMarks(ctx, &servers[0])
+	return marks[c.Name] != nil, err
+}
+
+// explainKey names a protocol error; the words are the page's. there: the server
+// has the tool, so that something else was not found.
+func explainKey(c *callRow, there bool) string {
 	switch *c.ErrorCode {
 	case -32602:
 		text := strings.ToLower(c.Error)
-		if c.Method == "tools/call" && (strings.Contains(text, "not found") || strings.Contains(text, "unknown tool")) {
+		about := strings.Contains(text, "tool") || strings.Contains(text, strings.ToLower(c.Name))
+		if c.Method == "tools/call" && !there && about && (strings.Contains(text, "not found") || strings.Contains(text, "unknown")) {
 			return "unknown_tool"
 		}
 		return "invalid_params"

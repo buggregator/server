@@ -77,6 +77,7 @@ type serverRow struct {
 	URL                                          string // as given over the API, keys included
 	Instructions, Capabilities                   string
 	Seen                                         time.Time
+	StateCall                                    string // the call that showed State, "": none did
 	face
 }
 
@@ -99,7 +100,7 @@ const (
 
 // unlearn forgets what was seen of the server at another address.
 func (s *serverRow) unlearn() {
-	s.face, s.Instructions, s.Capabilities, s.Seen = face{State: serverNeverCalled}, "", "", time.Time{}
+	s.face, s.Instructions, s.Capabilities, s.Seen, s.StateCall = face{State: serverNeverCalled}, "", "", time.Time{}, ""
 	if s.Transport == "sse" {
 		s.Transport = "http"
 	}
@@ -134,6 +135,8 @@ type callRow struct {
 	ToolUseID, ArgsHash                string
 	Content                            bool
 	ArgsStart, AnswerStart             string
+	AnswerChars                        *int  // what a model reads of it, nil: not known
+	AnswerTwice                        *bool // see twice
 }
 
 // write is one step for the writer: rows as they are now, and new parts.
@@ -426,7 +429,9 @@ func (l *link) request(m *message, p *params) {
 
 	var parts []part
 	if l.keep {
-		c.ArgsHash = argsHash
+		if len(hidden) == 0 { // else other arguments may look the same
+			c.ArgsHash = argsHash
+		}
 		if string(clean) != "null" {
 			c.ArgsStart = start(string(clean), startLen)
 		}
@@ -749,12 +754,13 @@ func (s *server) written() write {
 	return write{server: &row, news: news}
 }
 
-// seen keeps how the server took the last request. r.mu is held.
-func (r *recorder) seen(s *server, state string) {
-	if s.gone || s.row.State == state {
+// seen keeps how the server took the last request, and the call that shows it, ""
+// when none does. r.mu is held.
+func (r *recorder) seen(s *server, state, call string) {
+	if s.gone || s.row.State == state && (call == "" || call == s.row.StateCall) {
 		return
 	}
-	s.row.State = state
+	s.row.State, s.row.StateCall = state, call
 	r.queue.Put(s.written(), 0, true)
 }
 
@@ -762,7 +768,7 @@ func (r *recorder) seen(s *server, state string) {
 func (r *recorder) refused(s *server) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.seen(s, serverUnreachable)
+	r.seen(s, serverUnreachable, "")
 }
 
 // cancelled: the agent does not want the answer any more.
@@ -787,6 +793,17 @@ func (l *link) cancelled(p *params) {
 	}
 }
 
+// asked is the last call of the exchange that has no answer yet, "" when it
+// carries none. r.mu is held.
+func (l *link) asked() string {
+	for _, c := range slices.Backward(l.calls) {
+		if !c.done() && !c.parked() && c.State != stateListening {
+			return c.ID
+		}
+	}
+	return ""
+}
+
 // head takes the head of the server's answer.
 func (l *link) head(status int, h http.Header) {
 	r := l.rec
@@ -794,9 +811,9 @@ func (l *link) head(status int, h http.Header) {
 	defer r.mu.Unlock()
 	l.status = status
 	if status == http.StatusUnauthorized {
-		r.seen(l.srv, serverNeedsKey)
+		r.seen(l.srv, serverNeedsKey, l.asked())
 	} else {
-		r.seen(l.srv, serverAnswers)
+		r.seen(l.srv, serverAnswers, "")
 	}
 	if s := h.Get("Mcp-Session-Id"); s != "" {
 		l.session = s
@@ -1039,12 +1056,20 @@ func (l *link) answer(c *call, m *message) {
 		}
 	}
 
+	var chars *int
+	var doubled *bool
+	if c.Method == "tools/call" && !l.stripped && (state == stateOK || state == stateTool) {
+		n, both := res.chars(), twice(&res)
+		chars, doubled = &n, &both
+	}
+
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c.done() && c.State != stateLost || c.srv.gone {
 		return // cancelled or deleted meanwhile
 	}
+	c.AnswerChars, c.AnswerTwice = chars, doubled
 	c.BytesOut += m.size
 	if m.Error != nil {
 		code := int(m.Error.Code)
@@ -1313,7 +1338,7 @@ func (l *link) end(by ending, why string) {
 		return // the answers come on the stream
 	}
 	if by == byServer && l.status == 0 && !l.shared {
-		r.seen(l.srv, serverUnreachable)
+		r.seen(l.srv, serverUnreachable, l.asked())
 	}
 	for _, c := range l.calls {
 		if c.done() || c.parked() {
@@ -1324,14 +1349,14 @@ func (l *link) end(by ending, why string) {
 		switch {
 		case c.State == stateListening && l.status < 400 && by != byStop:
 			state = stateOK
-		case by == byAgent && c.Protocol >= modern:
-			state = stateCancelled
-		case by == byServer && l.status >= 400:
+		case l.status >= 400: // refused, also when the agent did not read why
 			state = stateProtocol
 			if c.Content && why != "" {
 				parts = []part{c.round("answer", len(why), nil)}
 				parts[0].body = why
 			}
+		case by == byAgent && c.Protocol >= modern:
+			state = stateCancelled
 		}
 		c.end(state)
 		if c.Content && isFailed(state) {

@@ -155,13 +155,14 @@ func (m *Module) insert(ctx context.Context, items []write) (seq int64, err erro
 			ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, state = excluded.state, error_code = excluded.error_code, error = excluded.error,
 				http_status = excluded.http_status, duration_ms = excluded.duration_ms, bytes_in = excluded.bytes_in, bytes_out = excluded.bytes_out,
 				rounds = excluded.rounds, progress = excluded.progress, progress_total = excluded.progress_total, progress_text = excluded.progress_text,
-				protocol = excluded.protocol, answer_start = excluded.answer_start, started_at = excluded.started_at,
+				protocol = excluded.protocol, answer_start = excluded.answer_start, answer_chars = excluded.answer_chars,
+				answer_twice = excluded.answer_twice, started_at = excluded.started_at,
 				ended_us = excluded.ended_us,
 				end_seq = CASE WHEN end_seq IS NOT NULL AND ended_us = excluded.ended_us AND state = excluded.state THEN end_seq ELSE excluded.end_seq END`,
 			c.ID, c.Project, c.ServerID, c.RunID, c.Service, c.Source, c.Method, c.Name, c.State, c.ErrorCode, c.Error, c.HTTPStatus,
 			millis(c.Started), c.DurationMs, c.BytesIn, c.BytesOut, c.Rounds, c.Progress, c.ProgressTotal, c.ProgressText,
 			c.Client, c.ClientTitle, c.ClientVersion, c.Protocol, c.TraceID, c.SpanID, c.TraceBy, c.ToolUseID, c.ArgsHash,
-			c.Content, c.ArgsStart, c.AnswerStart, micros(c.Ended), end); err != nil {
+			c.Content, c.ArgsStart, c.AnswerStart, micros(c.Ended), end, c.AnswerChars, c.AnswerTwice); err != nil {
 			return 0, err
 		}
 	}
@@ -210,20 +211,20 @@ const rowSize = 1500
 const callColumns = `id, project, server_id, run_id, service, source, method, name, state, error_code, error, http_status,
 	started_at, duration_ms, bytes_in, bytes_out, rounds, progress, progress_total, progress_text,
 	client, client_title, client_version, protocol, trace_id, span_id, trace_by, tool_use_id, args_hash,
-	content, args_start, answer_start, ended_us, end_seq`
+	content, args_start, answer_start, ended_us, end_seq, answer_chars, answer_twice`
 
 func saveServer(ctx context.Context, tx interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, s *serverRow) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO mcp_servers (id, project, name, transport, source, target, title, version, protocol, instructions, capabilities, first_seen, last_seen,
-			state, url, tools, resources, prompts)
-		VALUES (?`+strings.Repeat(", ?", 17)+`)
+			state, url, tools, resources, prompts, state_call)
+		VALUES (?`+strings.Repeat(", ?", 18)+`)
 		ON CONFLICT (id) DO UPDATE SET project = excluded.project, transport = excluded.transport, source = excluded.source, target = excluded.target, title = excluded.title,
 			version = excluded.version, protocol = excluded.protocol, instructions = excluded.instructions, capabilities = excluded.capabilities,
 			last_seen = excluded.last_seen, state = excluded.state, url = excluded.url,
-			tools = excluded.tools, resources = excluded.resources, prompts = excluded.prompts`,
+			tools = excluded.tools, resources = excluded.resources, prompts = excluded.prompts, state_call = excluded.state_call`,
 		s.ID, s.Project, s.Name, s.Transport, s.Source, s.Target, s.Title, s.Version, s.Protocol, s.Instructions, s.Capabilities,
-		time.Now().UnixMilli(), millis(s.Seen), s.State, s.URL, s.Tools, s.Resources, s.Prompts)
+		time.Now().UnixMilli(), millis(s.Seen), s.State, s.URL, s.Tools, s.Resources, s.Prompts, s.StateCall)
 	return err
 }
 
@@ -317,7 +318,7 @@ func (m *Module) dropServer(ctx context.Context, s *serverRow) ([]string, error)
 		WHERE project = ?1 AND EXISTS (SELECT 1 FROM json_each(mcp_runs.servers) WHERE value = ?2)`, s.Project, s.Name); err != nil {
 		return nil, err
 	}
-	for _, table := range []string{"mcp_starts", "mcp_lists"} {
+	for _, table := range []string{"mcp_starts", "mcp_lists", "mcp_muted"} {
 		if _, err := m.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE server_id = ?`, s.ID); err != nil {
 			return nil, err
 		}
@@ -373,8 +374,10 @@ func (m *Module) dropIdleServers(ctx context.Context) error {
 	m.rec.mu.Unlock()
 	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE source != 'api' AND url = '' AND id NOT IN (SELECT value FROM json_each(?))
 		AND NOT EXISTS (SELECT 1 FROM mcp_starts WHERE server_id = mcp_servers.id) AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = mcp_servers.id)`, string(marshal(configured)))
-	if err == nil {
-		_, err = m.db.ExecContext(ctx, `DELETE FROM mcp_lists WHERE server_id NOT IN (SELECT id FROM mcp_servers)`)
+	for _, table := range []string{"mcp_lists", "mcp_muted"} {
+		if err == nil {
+			_, err = m.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE server_id NOT IN (SELECT id FROM mcp_servers)`)
+		}
 	}
 	return err
 }
