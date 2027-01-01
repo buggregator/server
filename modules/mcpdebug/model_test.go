@@ -355,6 +355,88 @@ func TestModel_Dumps(t *testing.T) {
 	}
 }
 
+// TestModel_LongCounter: Kimi counts its ids in every talk: functions.<tool>:0.
+func TestModel_LongCounter(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		s := newModelStand(t, Config{})
+		const id = "functions.mcp__shop__find:0"
+		s.asks("first question")(id + " mcp__shop__find")
+		s.calls("shop", "find", id)
+		s.history = nil
+		answered := s.asks("second question")
+		if !late {
+			answered(id + " mcp__shop__find")
+		}
+		s.calls("shop", "find", id)
+		if late {
+			answered(id + " mcp__shop__find")
+		}
+		if _, got := s.runs(); strings.Contains(got, "first question 2/0") {
+			t.Errorf("late %v: the call of the second question is in the run of the first: %s", late, got)
+		}
+	}
+}
+
+// TestModel_GuessFastTool: a fast tool used twice; the next answer begins within a second of the first call.
+func TestModel_GuessFastTool(t *testing.T) {
+	s := newModelStand(t, Config{})
+	for range 2 {
+		answered := s.asks("")
+		if len(s.history) == 0 {
+			answered = s.asks("Find both orders")
+		}
+		time.Sleep(30 * time.Millisecond)
+		answered("call_0 mcp__shop__find")
+		time.Sleep(5 * time.Millisecond)
+		s.calls("shop", "find", "call_0")
+		time.Sleep(50 * time.Millisecond)
+	}
+	runs, _ := s.runs()
+	const m = "model claude-opus-5-6"
+	if _, rows := s.timeline(runs[0]); rows != m+", call find guess, "+m+", call find guess" {
+		t.Errorf("rows %s", rows)
+	}
+}
+
+// TestModel_TitleAfterRestart: after a restart a call of the same trace comes before its answer is stored.
+func TestModel_TitleAfterRestart(t *testing.T) {
+	s := newModelStand(t, Config{})
+	const trace = `,"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"`
+	a, b := use(), use()
+	s.asks("Pay order 77")(a + " mcp__shop__find")
+	s.calls("shop", "find", a, trace)
+	s.runs()
+	again := &modelStand{stand: standOn(t, s.db, s.m.cfg), g: s.g, history: s.history, answers: s.answers}
+	again.m.WatchModels(s.g)
+	answered := again.asks("")
+	again.calls("shop", "count", b, trace)
+	answered(b + " mcp__shop__count")
+	if _, got := again.runs(); got != "model Pay order 77 2/0 2" {
+		t.Errorf("runs %s", got)
+	}
+}
+
+// TestModel_StartStays: a call that leaves a run by model does not move its start.
+func TestModel_StartStays(t *testing.T) {
+	s := newModelStand(t, Config{})
+	const trace = `,"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"`
+	a, b := use(), use()
+	answered := s.asks("Pay order 77")
+	time.Sleep(100 * time.Millisecond)
+	answered(a + " mcp__shop__find")
+	s.calls("shop", "find", a, trace)
+	runs, _ := s.runs()
+	was := at(runs[0], "started_at")
+	s.asks("")("Paid.")
+	answered = s.asks("And 78?")
+	s.calls("shop", "count", b, trace)
+	answered(b + " mcp__shop__count")
+	runs, _ = s.runs()
+	if now := at(runs[1], "started_at"); now != was {
+		t.Errorf("started_at was %v, is %v", was, now)
+	}
+}
+
 func TestIsNameOf(t *testing.T) {
 	for _, tt := range []struct {
 		given, tool string

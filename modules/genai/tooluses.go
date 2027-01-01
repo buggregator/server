@@ -26,7 +26,9 @@ type Answer struct {
 	Started        time.Time
 	// ToolUseIDs are those no other answer has.
 	ToolUseIDs []string
-	Question   Question
+	// SharedIDs are the others: they prove nothing, also of earlier answers.
+	SharedIDs []string
+	Question  Question
 }
 
 // Question is what the person wanted when the model asked for a tool.
@@ -78,7 +80,7 @@ func saveQuestion(ctx context.Context, tx *sql.Tx, c *Call) error {
 
 // reminders are what Claude Code itself adds to the words of the person, or says
 // in their place.
-var reminders = regexp.MustCompile(`(?s)<system-reminder>.*?(</system-reminder>|$)|^\s*Tool loaded\.\s*$|\[Request interrupted by user[^\]]*\]`)
+var reminders = regexp.MustCompile(`(?s)<system-reminder>.*?(</system-reminder>|$)|^\s*Tool loaded\.\s*$|^\s*Base directory for this skill: .*|\[Request interrupted by user[^\]]*\]`)
 
 // question is the beginning of the last message of the person that the call this
 // one continues does not have, "" when there is none.
@@ -112,7 +114,7 @@ func (c *Call) question() string {
 }
 
 // answerWithTools is what the observer is told about a stored call, nil when it
-// asked for no tool that can be told from others.
+// asked for no tool. The question is known when one can be told from others.
 func answerWithTools(ctx context.Context, db *sql.DB, c *Call) (*Answer, error) {
 	a := &Answer{CallID: c.ID, ChatID: c.ChatID, Started: c.StartedAt}
 	for _, p := range toolUses(c) {
@@ -122,10 +124,15 @@ func answerWithTools(ctx context.Context, db *sql.DB, c *Call) (*Answer, error) 
 		}
 		if IsCertain(uses) {
 			a.ToolUseIDs = append(a.ToolUseIDs, p.ID)
+		} else {
+			a.SharedIDs = append(a.SharedIDs, p.ID)
 		}
 	}
 	if len(a.ToolUseIDs) == 0 {
-		return nil, nil
+		if len(a.SharedIDs) == 0 {
+			return nil, nil
+		}
+		return a, nil
 	}
 	var started int64
 	err := db.QueryRowContext(ctx, `WITH RECURSIVE way(id, n) AS (
@@ -175,10 +182,16 @@ func ToolUses(ctx context.Context, db *sql.DB, id string, until time.Time) ([]To
 	return list, rows.Err()
 }
 
+// counted is the end of an id that is a number in a talk: functions.find:0.
+var counted = regexp.MustCompile(`[^0-9A-Za-z][0-9]{1,6}$`)
+
 // IsCertain tells whether the uses with one id are of one answer, and the id is
 // one that no other answer will have.
 func IsCertain(uses []ToolUse) bool {
-	if len(uses) == 0 || len(uses[0].ID) < uniqueID {
+	if len(uses) == 0 || len(uses[0].ID) < uniqueID || counted.MatchString(uses[0].ID) {
+		return false
+	}
+	if name := uses[0].Name; name != "" && strings.Contains(uses[0].ID, name) {
 		return false
 	}
 	for _, u := range uses[1:] {

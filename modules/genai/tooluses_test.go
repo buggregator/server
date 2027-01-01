@@ -103,7 +103,7 @@ func TestToolUses_Thread(t *testing.T) {
 	ids := map[string]string{}
 	for i, body := range []string{
 		`{"model":"claude","messages":[{"role":"user","content":"pay order 77"}],"thread":{"type":"create"}}`,
-		`{"model":"claude","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m0","content":"x"},{"type":"text","text":"Tool loaded."}]}],"thread":{"type":"continue","previous_message_id":"m0"}}`,
+		`{"model":"claude","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m0","content":"x"},{"type":"text","text":"Tool loaded."},{"type":"text","text":"Base directory for this skill: /x\n\nLook it up."}]}],"thread":{"type":"continue","previous_message_id":"m0"}}`,
 		`{"model":"claude","messages":[{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"},{"type":"text","text":"and order 78?"}]}],"thread":{"type":"continue","previous_message_id":"m1"}}`,
 	} {
 		v, _ := decodeJSON([]byte(body))
@@ -138,6 +138,9 @@ func TestToolUses_Certain(t *testing.T) {
 		{"two answers", longID, [2]string{"r1", "r2"}, false},
 		{"two answers without an id", longID, [2]string{"", ""}, false},
 		{"one answer seen twice", longID, [2]string{"r1", "r1"}, true},
+		{"a long counter", "functions.search:12", [2]string{"r1", "r1"}, false},
+		{"the name of the tool in it", "call-pay-0000000000001", [2]string{"r1", "r1"}, false},
+		{"a UUID", "0b7e1a52-6a1f-4c55-9a53-446655440000", [2]string{"r1", "r1"}, true},
 		{"a counter", "call_0", [2]string{"r1", "r1"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

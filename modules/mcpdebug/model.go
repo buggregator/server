@@ -60,6 +60,12 @@ func (a *toolUses) put(answer *genai.Answer) {
 		}
 		a.by[id] = answer
 	}
+	for _, id := range answer.SharedIDs {
+		if a.by[id] != nil {
+			delete(a.by, id)
+			a.order = slices.DeleteFunc(a.order, func(one string) bool { return one == id })
+		}
+	}
 	for len(a.order) > maxAsked {
 		delete(a.by, a.order[0])
 		a.order = a.order[1:]
@@ -185,7 +191,8 @@ func (r *run) remove(c *call, open, failed bool) {
 	r.members = slices.DeleteFunc(r.members, func(one member) bool { return one.id == c.ID })
 	r.names = nil
 	for i, one := range r.members {
-		if i == 0 || one.started.Before(r.Started) {
+		// A run by model starts with the question.
+		if r.By != "model" && (i == 0 || one.started.Before(r.Started)) {
 			r.Started = one.started
 		}
 		if !slices.Contains(r.names, one.name) {
@@ -282,19 +289,21 @@ func (m *Module) askedFor(ctx context.Context, c *callRow) (id, tie string, err 
 	if err != nil || len(uses) == 0 {
 		return "", "", err
 	}
-	until := c.Started.Add(clockSlack)
 	if genai.IsCertain(uses) {
-		if uses[0].Started.After(until) {
+		if uses[0].Started.After(c.Started.Add(clockSlack)) {
 			return "", "", nil
 		}
 		return uses[0].CallID, tieID, nil
 	}
-	if uses, err = genai.ToolUses(ctx, m.db, c.ToolUseID, until); err != nil {
-		return "", "", err
-	}
-	for _, u := range uses {
-		if isNameOf(u.Name, c.Name) && c.Started.Sub(u.Ended) <= guessFor {
-			return u.CallID, tieGuess, nil
+	// An answer begun after the call is taken only when there is none before it.
+	for _, until := range []time.Time{c.Started, c.Started.Add(clockSlack)} {
+		if uses, err = genai.ToolUses(ctx, m.db, c.ToolUseID, until); err != nil {
+			return "", "", err
+		}
+		for _, u := range uses {
+			if isNameOf(u.Name, c.Name) && c.Started.Sub(u.Ended) <= guessFor {
+				return u.CallID, tieGuess, nil
+			}
 		}
 	}
 	return "", "", nil

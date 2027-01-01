@@ -524,6 +524,9 @@ func (m *Module) restoreRuns(ctx context.Context) error {
 		if err := names.Err(); err != nil {
 			return err
 		}
+		if r.By == "model" && r.Title != runTitle(r.names) {
+			r.question = r.Title
+		}
 		if err := m.loadShares(ctx, r); err != nil {
 			return err
 		}
