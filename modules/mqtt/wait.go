@@ -261,19 +261,34 @@ type waitInput struct {
 // cursorMark begins a cursor: a bare number would be a time.
 const cursorMark = "message-"
 
-func messageCursor(id int64) string { return cursorMark + strconv.FormatInt(id, 10) }
+func (m *Module) cursor(id int64) string {
+	return cursorMark + m.mark + "-" + strconv.FormatInt(id, 10)
+}
+
+// afterCursor is the id in a cursor. One of a database that is gone would wait
+// for ids that come much later, or miss what has come.
+func (m *Module) afterCursor(s string) (int64, error) {
+	mark, text, _ := strings.Cut(strings.TrimPrefix(s, cursorMark), "-")
+	id, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || id < 0 {
+		return 0, fmt.Errorf("since: not a cursor: %q", s)
+	}
+	if last, _ := m.arrivals.last(); mark != m.mark || id > last {
+		return 0, fmt.Errorf("since: the cursor %q is of before a restart of Buggregator, and the messages of then are gone; take a new one from mqtt_messages, or leave since out", s)
+	}
+	return id, nil
+}
 
 func (m *Module) agentWait(ctx context.Context, in waitInput) (map[string]any, error) {
 	f := waitFilter{topic: in.Topic, client: in.Client, contains: in.Contains, project: in.Project}
 	if err := f.check(); err != nil {
 		return nil, err
 	}
-	if id, ok := strings.CutPrefix(in.Since, cursorMark); ok {
-		n, err := strconv.ParseInt(id, 10, 64)
-		if err != nil || n < 0 {
-			return nil, fmt.Errorf("since: not a cursor: %q", in.Since)
+	if strings.HasPrefix(in.Since, cursorMark) {
+		var err error
+		if f.after, err = m.afterCursor(in.Since); err != nil {
+			return nil, err
 		}
-		f.after = n
 	} else if in.Since != "" {
 		t, ok := mcptool.ParseTime(in.Since)
 		if !ok {
@@ -295,7 +310,7 @@ func (m *Module) agentWait(ctx context.Context, in waitInput) (map[string]any, e
 		}
 		out := map[string]any{"timed_out": true, "cursor": in.Since}
 		if in.Since == "" {
-			out["cursor"] = messageCursor(f.after)
+			out["cursor"] = m.cursor(f.after)
 		}
 		out["port"], err = m.port(ctx)
 		return out, err
@@ -304,6 +319,6 @@ func (m *Module) agentWait(ctx context.Context, in waitInput) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	out["timed_out"], out["cursor"] = false, messageCursor(ids[0])
+	out["timed_out"], out["cursor"] = false, m.cursor(ids[0])
 	return out, nil
 }

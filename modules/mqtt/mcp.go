@@ -27,6 +27,7 @@ const (
 	agentClients  = 20              // of one topic or message
 	agentOwnSubs  = 200             // of a client asked for by its name
 	agentSubs     = 10_000          // that are looked through
+	subRows       = 2000            // subscriptions that are read at once
 	agentFindTime = 3 * time.Second // for going through messages, or subscriptions
 )
 
@@ -297,11 +298,19 @@ func (m *Module) subscriptions(ctx context.Context, client int64, most int, fits
 		for i, c := range some {
 			of[c.client], ids[i] = c, c.client
 		}
-		links, newest, done := map[int64][]any{}, map[int64]int64{}, map[int64]bool{}
+		links, newest, done, client := map[int64][]int64{}, map[int64]int64{}, map[int64]bool{}, map[int64]int64{}
 		if err := m.query(ctx, func(rows *sql.Rows) error {
 			var c, id int64
 			var goesOn sql.NullBool
-			err := rows.Scan(&c, &id, &goesOn)
+			var open bool
+			err := rows.Scan(&c, &id, &goesOn, &open)
+			client[id] = c
+			if of[c].apart() {
+				if open && goesOn.Valid {
+					links[c] = append(links[c], id)
+				}
+				return err
+			}
 			if newest[c] == 0 {
 				newest[c] = id
 			}
@@ -309,41 +318,49 @@ func (m *Module) subscriptions(ctx context.Context, client int64, most int, fits
 				links[c], done[c] = append(links[c], id), !goesOn.Bool
 			}
 			return err
-		}, `SELECT client_id, id, session FROM mqtt_links WHERE client_id IN `+marks(len(ids))+` ORDER BY client_id, id DESC`, ids...); err != nil {
+		}, `SELECT client_id, id, session, ended_at IS NULL FROM mqtt_links WHERE client_id IN `+marks(len(ids))+` ORDER BY client_id, id DESC`, ids...); err != nil {
 			return nil, false, err
 		}
-		order := []any{}
+		order := []int64{}
 		for _, c := range some {
 			order = append(order, links[c.client]...)
 		}
 		for size := 10; len(order) > 0; { // of a slice, larger while they have few subscriptions
 			part := order[:min(size, len(order))]
 			order = order[len(part):]
-			read := 0
 			if len(list) >= most || time.Now().After(end) {
 				return list, false, nil
 			}
-			found := map[any][]subscriber{}
-			if err := m.query(ctx, func(rows *sql.Rows) error {
-				read++
-				var link, c int64
-				var filter string
-				var qos int
-				var granted sql.NullInt64
-				var at int64
-				err := rows.Scan(&link, &c, &filter, &qos, &granted, &at)
-				if !fits(filter) {
-					return err
+			found := map[int64][]subscriber{}
+			rest := slices.Sorted(slices.Values(part))
+			link, filter, pages := rest[0]-1, "", 0
+			for more := true; more; pages++ { // who writes waits for one page, not for the slice
+				if pages > 0 && time.Now().After(end) {
+					return list, false, nil
 				}
-				s := of[c]
-				s.filter, s.qos, s.granted, s.at, s.earlier = filter, qos, granted, at, link != newest[c]
-				found[link] = append(found[link], s)
-				return err
-			}, `SELECT s.link_id, l.client_id, s.filter, s.qos, s.granted, s.at FROM mqtt_subs s JOIN mqtt_links l ON l.id = s.link_id
-				WHERE s.link_id IN `+marks(len(part))+` ORDER BY s.link_id, s.filter`, part...); err != nil {
-				return nil, false, err
+				read := 0
+				if err := m.query(ctx, func(rows *sql.Rows) error {
+					read++
+					var qos int
+					var granted sql.NullInt64
+					var at int64
+					err := rows.Scan(&link, &filter, &qos, &granted, &at)
+					if !fits(filter) {
+						return err
+					}
+					s := of[client[link]]
+					s.filter, s.qos, s.granted, s.at, s.earlier = filter, qos, granted, at, !s.apart() && link != newest[s.client]
+					found[link] = append(found[link], s)
+					return err
+				}, `SELECT link_id, filter, qos, granted, at FROM mqtt_subs WHERE link_id IN `+marks(len(rest))+` AND (link_id > ? OR filter > ?)
+					ORDER BY link_id, filter LIMIT ?`, append(anys(rest), link, filter, subRows)...); err != nil {
+					return nil, false, err
+				}
+				if more = read == subRows; more {
+					rest = rest[slices.Index(rest, link):]
+				}
 			}
-			if size = 10; read < 1000 {
+			if size = 10; pages == 1 {
 				size = min(2*len(part), 200)
 			}
 			for _, link := range part { // the newest of a client first
@@ -358,6 +375,9 @@ func (m *Module) subscriptions(ctx context.Context, client int64, most int, fits
 	}
 	return list, true, nil
 }
+
+// apart tells whether each connection is a client of its own: they gave no name.
+func (s subscriber) apart() bool { return s.online && strings.HasPrefix(s.name, noName) }
 
 // sessions are the clients without their subscriptions, in the order of
 // subscribers.
@@ -503,7 +523,7 @@ func (m *Module) agentMessages(ctx context.Context, in messagesInput) (map[strin
 	ids := []int64{in.ID}
 	if in.ID == 0 {
 		last, _ := m.arrivals.last() // before the look: what it does not find comes after
-		out["cursor"] = messageCursor(last)
+		out["cursor"] = m.cursor(last)
 	}
 	if in.ID == 0 {
 		found, more, complete, err := m.findMessages(ctx, in)

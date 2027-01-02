@@ -17,7 +17,7 @@ const maxWild = 10_000
 // are connected, and of those whose session the broker keeps. A clearing does
 // not touch it, the broker knows nothing of that.
 type listeners struct {
-	clients map[string]*hearing // by name
+	clients map[string]*hearing // by name, see link.ear
 	exact   map[string]*ears    // by topic
 	wild    map[string]*ears    // by filter
 	version int                 // of wild, for what a topic remembers
@@ -88,7 +88,7 @@ func (n *listeners) set(name string, change func(*hearing)) {
 
 // taken: the broker has signed a client in, and goes on with its session or not.
 func (n *listeners) taken(l *link) {
-	n.set(l.client.name, func(h *hearing) {
+	n.set(l.ear, func(h *hearing) {
 		if !l.session {
 			h.filters = map[string]bool{}
 		} else if h.live == 0 && !h.kept {
@@ -102,21 +102,21 @@ func (n *listeners) taken(l *link) {
 }
 
 func (n *listeners) ended(l *link) {
-	n.set(l.client.name, func(h *hearing) {
+	n.set(l.ear, func(h *hearing) {
 		h.live = max(h.live-1, 0)
 		h.kept = l.sticky
 	})
 }
 
 func (n *listeners) add(l *link, filter string) {
-	if h := n.clients[l.client.name]; h != nil && h.live > 0 && !h.filters[filter] && len(h.filters) < maxSubs {
+	if h := n.clients[l.ear]; h != nil && h.live > 0 && !h.filters[filter] && len(h.filters) < maxSubs {
 		h.filters[filter] = true
 		n.count(h, filter, 1)
 	}
 }
 
 func (n *listeners) remove(l *link, filter string) {
-	if h := n.clients[l.client.name]; h != nil && h.filters[filter] {
+	if h := n.clients[l.ear]; h != nil && h.filters[filter] {
 		n.count(h, filter, -1)
 		delete(h.filters, filter)
 	}

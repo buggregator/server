@@ -51,16 +51,15 @@ func (m *Module) write(frames []frame) {
 	ctx := context.Background()
 	err := func() error {
 		tx, err := m.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		m.rec.tx = tx
-		if m.rec.stale {
-			if err := m.rec.loadBoard(ctx, tx); err != nil {
-				return err
+		if err == nil {
+			defer tx.Rollback()
+			m.rec.tx = tx
+			if m.rec.stale {
+				err = m.rec.loadBoard(ctx, tx)
 			}
 		}
+		// The recorder takes them also when nothing can be stored: without an
+		// answer or a subscription it would miss them later.
 		for _, f := range frames {
 			if f.clear != nil {
 				m.rec.clear(f.clear.project)
@@ -77,8 +76,10 @@ func (m *Module) write(frames []frame) {
 				continue
 			}
 			if f.board != nil {
-				if f.board.err = f.board.do(m.rec); f.board.err != nil && !forPerson(f.board.err) {
-					return f.board.err
+				if err != nil {
+					f.board.err = err
+				} else if f.board.err = f.board.do(m.rec); f.board.err != nil && !forPerson(f.board.err) {
+					err = f.board.err
 				}
 				continue
 			}
@@ -86,6 +87,9 @@ func (m *Module) write(frames []frame) {
 		}
 		m.rec.forget(frames[len(frames)-1].at)
 		m.rec.findLate(frames[len(frames)-1].at)
+		if err != nil {
+			return err
+		}
 		if err := m.rec.save(ctx, tx); err != nil {
 			return err
 		}
@@ -354,6 +358,10 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 			continue
 		}
 		if b.gone {
+			if b.link.nameless {
+				s.exec(`DELETE FROM mqtt_subs WHERE filter = ? AND link_id = ?`, b.filter, b.link.id)
+				continue
+			}
 			// Of the links before too: the session may go on since then.
 			s.exec(`DELETE FROM mqtt_subs WHERE filter = ? AND link_id IN (SELECT id FROM mqtt_links WHERE client_id = ?)`, b.filter, b.link.client.id)
 			continue

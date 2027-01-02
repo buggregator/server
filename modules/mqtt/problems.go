@@ -31,10 +31,13 @@ var problemKinds = []string{kindRefused, kindLoop, kindTwins, kindWill, kindNobo
 
 const (
 	maxProblems = 100 // of one kind, so that a loud one does not push out the others
-	maxAwaited  = 50_000
-	lateAfter   = 5 * time.Second // without an answer
-	loopLinks   = 5               // that break within loopTime
-	twinTime    = time.Second     // for the broker to end the older connection
+	// stayTime is how long a problem was not seen before a new one may take its
+	// place: with more than there is room for they would push each other out.
+	stayTime   = time.Minute
+	maxAwaited = 50_000
+	lateAfter  = 5 * time.Second // without an answer
+	loopLinks  = 5               // that break within loopTime
+	twinTime   = time.Second     // for the broker to end the older connection
 	// settleTime is how long after a start nobody is missed: the apps are on
 	// their way back.
 	settleTime = 10 * time.Second
@@ -84,7 +87,7 @@ func problemKey(kind string, of ...string) string {
 	return kind + ":" + hex.EncodeToString(sum[:8])
 }
 
-// spot notes a problem of an app, nil: it is not an app. The names in also tell
+// spot notes a problem of an app, nil: it is not an app, or there is no room. The names in also tell
 // it from others with the same client and topic.
 func (r *recorder) spot(kind string, row *packet, at time.Time, topic string, sure bool, facts map[string]any, also ...string) *problem {
 	l := row.link
@@ -94,7 +97,9 @@ func (r *recorder) spot(kind string, row *packet, at time.Time, topic string, su
 	key := problemKey(kind, append([]string{r.project, l.client.name, topic}, also...)...)
 	p := r.found[key]
 	if p == nil {
-		r.makeRoom(kind)
+		if !r.makeRoom(kind, l.client.name, at) {
+			return nil
+		}
 		p = &problem{key: key, kind: kind, client: l.client.name, topic: topic, first: at}
 		r.found[key], r.problemNews = p, true
 	}
@@ -111,10 +116,12 @@ func (r *recorder) spot(kind string, row *packet, at time.Time, topic string, su
 	return p
 }
 
-// makeRoom drops the problem of a kind that was not seen for the longest time.
-func (r *recorder) makeRoom(kind string) {
+// makeRoom tells whether there is room for one more problem of a client. When
+// not, the client with the most gives way to one with fewer, else what was not
+// seen for a while.
+func (r *recorder) makeRoom(kind, client string, at time.Time) bool {
 	var old *problem
-	n := 0
+	n, of, most := 0, map[string]int{}, 0
 	for _, p := range r.found {
 		if p.kind != kind {
 			continue
@@ -122,10 +129,24 @@ func (r *recorder) makeRoom(kind string) {
 		if n++; old == nil || p.last.Before(old.last) {
 			old = p
 		}
+		of[p.client]++
+		most = max(most, of[p.client])
 	}
-	if n >= maxProblems {
-		r.dropProblem(old)
+	switch {
+	case n < maxProblems:
+		return true
+	case of[client]+1 < most:
+		old = nil
+		for _, p := range r.found {
+			if p.kind == kind && of[p.client] == most && (old == nil || p.last.Before(old.last)) {
+				old = p
+			}
+		}
+	case at.Sub(old.last) < stayTime:
+		return false
 	}
+	r.dropProblem(old)
+	return true
 }
 
 func (r *recorder) dropProblem(p *problem) {
