@@ -1,6 +1,6 @@
 // Package mqtt shows what apps and an MQTT broker say to each other. Apps
-// connect to Buggregator, which passes their bytes on to the broker as they are
-// and keeps clients, links, packets, topics and messages.
+// connect to Buggregator, which passes their bytes on as they are, to the
+// person's broker or to its own, and keeps clients, links, packets, topics and messages.
 package mqtt
 
 import (
@@ -26,7 +26,9 @@ var migrations embed.FS
 // Config is the section mqtt of buggregator.yaml.
 type Config struct {
 	Addr        string // where apps connect, "": nowhere
-	Upstream    string // the broker: host, host:port or mqtt://host:port
+	Upstream    string // the broker: host, host:port or mqtt://host:port; "": Buggregator is
+	Username    string // what apps must give to Buggregator as the broker, "": any name
+	Password    string
 	Project     string
 	MaxMessages int // kept of one topic
 	MaxSizeMB   int // of messages and packets together, 0: any size
@@ -38,13 +40,13 @@ type Module struct {
 	module.BaseModule
 	cfg    Config
 	front  *front // nil: the port stays closed
-	why    string // it does, for the API; "": there is no upstream
+	why    string // it does, for the API
 	db     *sql.DB
 	rec    *recorder
 	queue  *batch.Queue[frame]
 	goesOn atomic.Bool // the next slice to delete is on its way
 
-	upstream    *upstream // nil: none
+	upstream    *upstream // nil: Buggregator is the broker, or there is none
 	live        *live
 	feed        *feed
 	broadcaster module.Broadcaster
@@ -57,8 +59,9 @@ var (
 	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
 )
 
-// New creates the module. Without a broker to pass the talk on to, the port
-// stays closed.
+// New creates the module. Without an upstream Buggregator is the broker. With
+// one that cannot be used the port stays closed: an app must not end up at
+// another broker than the one meant.
 func New(cfg Config) *Module {
 	if cfg.Project == "" {
 		cfg.Project = "default"
@@ -72,7 +75,9 @@ func New(cfg Config) *Module {
 	if strings.TrimSpace(cfg.Upstream) == "" {
 		if cfg.Addr == "" {
 			m.why = "off"
+			return m
 		}
+		m.front = &front{addr: cfg.Addr, username: cfg.Username, password: cfg.Password, record: m.record}
 		return m
 	}
 	addr, err := mqttwire.Upstream(cfg.Upstream)

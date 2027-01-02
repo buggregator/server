@@ -302,18 +302,24 @@ otlp:
 # BUGGREGATOR_URL (or -to) is the address of Buggregator, http://127.0.0.1:8000 if
 # not set; MCP_TAP_CONTENT=names (or -content names) keeps the contents there.
 
-# MQTT (module mqtt): apps connect to Buggregator instead of their broker, and
-# every packet is passed on as it came and kept. Each app signs in at the broker
-# with its own login; passwords are not kept. Without an upstream the port stays
-# closed. A port taken by another program is logged and left off.
+# MQTT (module mqtt): without an upstream Buggregator is the broker, and no other
+# is needed. With one, every packet is passed on to your broker as it came, and
+# each app signs in there with its own login. Either way all of it is kept but
+# the passwords. A port taken by another program is logged and left off.
+# Like the other ports it is open to your network, and asks for no login unless
+# you set one; "127.0.0.1:1883" is for this machine only.
 # mqtt:
 #   addr: ${MQTT_ADDR::1883}        # "off": no port
-#   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883 or mqtt://host:port
+#   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883 or mqtt://host:port; empty: Buggregator is the broker
+#   username: ${MQTT_USERNAME:}     # what apps must give to Buggregator as the broker; empty: anybody gets in
+#   password: ${MQTT_PASSWORD:}
 #   project: default
 #   max_messages: 1000              # kept of one topic
 #   max_size_mb: 128                # messages and packets of all together, the oldest go first; 0 = no limit
 # In the app, replace the broker's address with Buggregator's: 127.0.0.1:1883, or
-# from a container host.docker.internal:1883. The login stays the broker's.
+# from a container host.docker.internal:1883. With an upstream the login stays the
+# broker's. What Buggregator has as the broker is in memory: retained messages and
+# the sessions of apps are gone after a restart.
 # retention.max_age deletes old messages, packets and connections too.
 
 # Enable/disable modules. All enabled by default.

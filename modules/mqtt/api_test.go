@@ -265,7 +265,8 @@ func TestAPI_Status(t *testing.T) {
 		cfg      Config
 		way, why string
 	}{
-		"no broker":  {Config{Addr: "127.0.0.1:0"}, `"none"`, `null`},
+		"own, taken": {Config{Addr: s.addr}, `"broker"`, `"port_taken"`},
+		"own, off":   {Config{}, `"none"`, `"off"`},
 		"off":        {Config{Upstream: "127.0.0.1:1"}, `"proxy"`, `"off"`},
 		"bad broker": {Config{Addr: "127.0.0.1:0", Upstream: "ws://user:geheim@b"}, `"none"`, `"bad_upstream"`},
 		"port taken": {Config{Addr: s.addr, Upstream: "127.0.0.1:1"}, `"proxy"`, `"port_taken"`},

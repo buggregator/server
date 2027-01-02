@@ -302,13 +302,16 @@ func TestMCP_NoSecrets(t *testing.T) {
 	}
 }
 
-// Without a broker the answer says what to do.
+// With a port that stays closed the answer says what to do.
 func TestMCP_NoBroker(t *testing.T) {
-	m := New(Config{Addr: ":1883"})
+	m := New(Config{Addr: ":1883", Upstream: "mqtts://b"})
 	if err := m.OnInit(openDB(t)); err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	if way := at(ownStand(t).ask("mqtt_connections", nil), "port", "way"); way != "broker" {
+		t.Errorf("the way is %v", way)
+	}
 	s := &stand{t: t, m: m, db: m.db}
 	for _, tool := range []string{"mqtt_messages", "mqtt_topics", "mqtt_connections"} {
 		v := s.ask(tool, nil)

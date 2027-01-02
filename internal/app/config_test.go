@@ -252,7 +252,7 @@ editor: {name: vscode}
 plugins: {dir: ./plugins}
 otlp: {grpc_addr: "127.0.0.1:14317", http_addr: "off"}
 mcp_debug: {content: odd, repeat: off, max_calls: 0, servers: [{name: shop, url: "http://127.0.0.1:3000/mcp"}, {name: crm, url: "https://crm.example.com/mcp", content: keep}]}
-mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
+mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 ", username: shop, password: pw}
 `), 0o600)
 	args, flags := os.Args, flag.CommandLine
 	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
@@ -277,14 +277,18 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || *c.Repeat || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
-	if c := cfg.MQTT; c.Addr != "127.0.0.1:18830" || c.Upstream != "mosquitto:1883" || c.Project != "default" || c.MaxMessages != 1000 || *c.MaxSizeMB != 128 || cfg.ListenPorts()["mqtt"] != 18830 {
+	if c := cfg.MQTT; c.Addr != "127.0.0.1:18830" || c.Upstream != "mosquitto:1883" || c.Username != "shop" || c.Password != "pw" || c.Project != "default" || c.MaxMessages != 1000 || *c.MaxSizeMB != 128 || cfg.ListenPorts()["mqtt"] != 18830 {
 		t.Errorf("mqtt = %+v, ports %v", cfg.MQTT, cfg.ListenPorts())
 	}
-	// The port is not offered when nothing can be passed on.
-	for upstream, on := range map[string]bool{"": false, "mosquitto": true, "mqtt://mosquitto:1883": true, "mqtts://mosquitto:8883": false} {
+	// Without an upstream Buggregator is the broker; with one that cannot be used
+	// the port is not offered.
+	for upstream, on := range map[string]bool{"": true, "mosquitto": true, "mqtt://mosquitto:1883": true, "mqtts://mosquitto:8883": false} {
 		if c := (MQTTConfig{Addr: ":1883", Upstream: upstream}); c.On() != on {
 			t.Errorf("mqtt.upstream %q: on is %v", upstream, !on)
 		}
+	}
+	if (MQTTConfig{}).On() {
+		t.Error("mqtt is on without an address")
 	}
 	if p := cfg.GenAI.Prices; len(p) != 1 || p[0].Model != "my-model*" || p[0].Output != 1.5 || p[0].CacheRead == nil || p[0].CacheWrite != nil {
 		t.Errorf("genai.prices = %+v", p)

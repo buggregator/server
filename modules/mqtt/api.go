@@ -191,8 +191,11 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		return nil, err
 	}
 	way := "none"
-	if m.upstream != nil {
+	switch {
+	case m.upstream != nil:
 		way = "proxy"
+	case m.front != nil:
+		way = "broker"
 	}
 	listening, port, why := m.listening()
 	open := listening
@@ -203,7 +206,7 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 	return map[string]any{
 		"enabled": true, "way": way, "listening": listening, "why_not": why,
 		"address":  map[string]any{"port": port, "tls_port": nil, "ws_path": nil},
-		"upstream": m.upstream.json(), "password": false, "open_to_network": open,
+		"upstream": m.upstream.json(), "password": way == "broker" && m.cfg.Username+m.cfg.Password != "", "open_to_network": open,
 		"clients": clients, "online": online, "topics": topics, "messages": messages, "dropped": m.queue.Dropped(),
 		"publish": false, "rules_on": 0, "problems": 0, // not built yet
 		"max_messages": m.cfg.MaxMessages, "max_size_mb": m.cfg.MaxSizeMB, "stored_bytes": stored,

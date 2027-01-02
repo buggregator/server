@@ -109,7 +109,7 @@
     Write-Host "  & '$q'"
     Write-Host ''
     Write-Host 'Only on this machine (no other hosts on the network):'
-    Write-Host "  `$env:HTTP_ADDR='127.0.0.1:8000'; `$env:SMTP_ADDR='127.0.0.1:1025'; `$env:MONOLOG_ADDR='127.0.0.1:9913'; `$env:PROXY_ADDR='127.0.0.1:8080'; `$env:OTLP_GRPC_ADDR='127.0.0.1:4317'; `$env:OTLP_HTTP_ADDR='127.0.0.1:4318'; & '$q'"
+    Write-Host "  `$env:HTTP_ADDR='127.0.0.1:8000'; `$env:SMTP_ADDR='127.0.0.1:1025'; `$env:MONOLOG_ADDR='127.0.0.1:9913'; `$env:PROXY_ADDR='127.0.0.1:8080'; `$env:OTLP_GRPC_ADDR='127.0.0.1:4317'; `$env:OTLP_HTTP_ADDR='127.0.0.1:4318'; `$env:MQTT_ADDR='127.0.0.1:1883'; & '$q'"
     Write-Host ''
     Write-Host 'Connect Claude Code while it runs, then start a new session:'
     Write-Host '  claude mcp add --transport http buggregator http://localhost:8000/mcp'

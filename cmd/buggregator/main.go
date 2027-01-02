@@ -299,9 +299,10 @@ func run() bool {
 		}
 		registry.Register(mcpDebugMod)
 	}
-	// MQTT: apps reach their broker through us.
+	// MQTT: apps reach their broker through us, or we are the broker.
 	if enabled.IsEnabled("mqtt") {
-		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages, MaxSizeMB: *cfg.MQTT.MaxSizeMB})
+		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Username: cfg.MQTT.Username, Password: cfg.MQTT.Password,
+			Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages, MaxSizeMB: *cfg.MQTT.MaxSizeMB})
 		defer mqttMod.Close()
 		registry.Register(mqttMod)
 	}

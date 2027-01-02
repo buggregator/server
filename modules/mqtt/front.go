@@ -56,7 +56,9 @@ type ending struct {
 // It implements tcp.Starter.
 type front struct {
 	addr     string
-	upstream string           // host:port
+	upstream string // host:port, "": Buggregator is the broker
+	username string // that it asks for then, and the password
+	password string
 	record   func(frame) bool // false: dropped
 	reached  func(error)      // whether the broker was, nil: yes
 
@@ -65,6 +67,7 @@ type front struct {
 	whyNot string // for the API, "": it listens, or was not started
 
 	ln    net.Listener
+	own   *ownBroker      // nil with an upstream
 	ctx   context.Context // done: stop
 	stop  context.CancelFunc
 	links sync.WaitGroup
@@ -77,15 +80,23 @@ func (f *front) Start(ctx context.Context) error {
 		if errors.Is(err, os.ErrPermission) {
 			f.listens(0, "not_allowed")
 		}
-		return fmt.Errorf("mqtt: %w", err)
+		// The only line in the log: the port opens by itself, so many meet it unasked.
+		return fmt.Errorf("mqtt: %w; this port is new since v2.25.0: set MQTT_ADDR to another one, like :1884, or MQTT_ADDR=off for none", err)
 	}
-	if isSelf(ctx, f.upstream, ln.Addr().(*net.TCPAddr)) {
+	f.ctx, f.stop = context.WithCancel(ctx)
+	if f.upstream == "" {
+		if f.own, err = newOwnBroker(f.ctx, f.username, f.password); err != nil {
+			f.stop()
+			ln.Close()
+			return fmt.Errorf("mqtt: %w", err)
+		}
+	} else if isSelf(ctx, f.upstream, ln.Addr().(*net.TCPAddr)) {
+		f.stop()
 		ln.Close()
 		f.listens(0, "upstream_is_buggregator")
 		return errors.New("mqtt: the upstream is Buggregator itself")
 	}
 	f.ln = ln
-	f.ctx, f.stop = context.WithCancel(ctx)
 	context.AfterFunc(f.ctx, func() { ln.Close() })
 	f.links.Go(f.accept)
 	f.listens(ln.Addr().(*net.TCPAddr).Port, "")
@@ -104,6 +115,10 @@ func (f *front) Stop() error {
 		f.stop()
 	}
 	f.links.Wait()
+	if f.own != nil {
+		f.own.close()
+		f.own = nil
+	}
 	return nil
 }
 
@@ -139,11 +154,7 @@ func (f *front) serve(app net.Conn) {
 	defer stopApp()
 	l := &link{addr: app.RemoteAddr().String(), at: time.Now()}
 
-	dialer := net.Dialer{Timeout: dialTimeout}
-	broker, err := dialer.DialContext(f.ctx, "tcp", f.upstream)
-	if f.ctx.Err() == nil {
-		f.reached(err)
-	}
+	broker, err := f.dial()
 	if err != nil {
 		f.unreachable(l, app, err)
 		return
@@ -204,6 +215,19 @@ func (f *front) serve(app net.Conn) {
 	sides.Wait()
 }
 
+// dial opens a connection to the broker.
+func (f *front) dial() (net.Conn, error) {
+	if f.own != nil {
+		return f.own.connect(), nil
+	}
+	dialer := net.Dialer{Timeout: dialTimeout}
+	c, err := dialer.DialContext(f.ctx, "tcp", f.upstream)
+	if f.ctx.Err() == nil {
+		f.reached(err)
+	}
+	return c, err
+}
+
 // put records without ever failing the connection.
 func (f *front) put(fr frame) (taken bool) {
 	defer func() {
@@ -260,7 +284,7 @@ func dialState(err error) string {
 }
 
 func closeWrite(c net.Conn) {
-	if t, ok := c.(*net.TCPConn); ok {
+	if t, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = t.CloseWrite()
 		return
 	}
