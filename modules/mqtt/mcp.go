@@ -187,11 +187,11 @@ func (m *Module) port(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	s, out := v.(map[string]any), map[string]any{}
-	for _, k := range []string{"listening", "why_not", "address", "upstream", "dropped"} {
+	for _, k := range []string{"way", "listening", "why_not", "address", "upstream", "dropped"} {
 		out[k] = s[k]
 	}
 	if s["way"] == "none" {
-		out["hint"] = "No broker is configured: set MQTT_UPSTREAM (mqtt.upstream) to its address and let the app connect to Buggregator instead."
+		out["hint"] = "Apps cannot connect over MQTT: why_not is off (MQTT_ADDR) or bad_upstream (MQTT_UPSTREAM cannot be used; without it Buggregator is the broker itself)."
 	}
 	return out, nil
 }

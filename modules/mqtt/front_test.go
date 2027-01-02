@@ -233,8 +233,8 @@ func TestStart(t *testing.T) {
 			t.Error("a login is in the error")
 		}
 	}
-	if m := New(Config{Addr: ":1883"}); m.TCPServers() != nil {
-		t.Error("without a broker the port must stay closed")
+	if m := New(Config{Addr: ":1883", Upstream: "mqtts://broker"}); m.TCPServers() != nil {
+		t.Error("with an upstream that cannot be used the port must stay closed")
 	}
 }
 

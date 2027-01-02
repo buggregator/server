@@ -121,8 +121,8 @@ type Config struct {
 	// MCPDebug are the MCP servers behind /mcp/{name} and what is kept of the
 	// talks with them (module mcp-debug).
 	MCPDebug MCPDebugConfig `yaml:"mcp_debug"`
-	// MQTT is the port MQTT apps connect to, and the broker behind it (module
-	// mqtt).
+	// MQTT is the port MQTT apps connect to, and the broker behind it if
+	// Buggregator is not to be the broker itself (module mqtt).
 	MQTT    MQTTConfig `yaml:"mqtt"`
 	Version string     `yaml:"-"`
 
@@ -150,8 +150,12 @@ type MQTTConfig struct {
 	// after LoadConfig).
 	Addr string `yaml:"addr"`
 	// Upstream: the broker everything is passed on to, host:port or
-	// mqtt://host:port. The port stays closed without it.
-	Upstream    string `yaml:"upstream"`
+	// mqtt://host:port. Without it Buggregator is the broker.
+	Upstream string `yaml:"upstream"`
+	// Username and Password: what apps must give to Buggregator as the broker.
+	// Without them it asks nobody.
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
 	Project     string `yaml:"project"`      // default: "default"
 	MaxMessages int    `yaml:"max_messages"` // kept of one topic, default 1000
 	// MaxSizeMB: messages and packets together take this much at most, the
@@ -162,8 +166,11 @@ type MQTTConfig struct {
 // On reports whether the port is listened on: an upstream that cannot be used
 // leaves it closed.
 func (c MQTTConfig) On() bool {
+	if c.Addr == "" || c.Upstream == "" {
+		return c.Addr != ""
+	}
 	_, err := mqttwire.Upstream(c.Upstream)
-	return c.Addr != "" && err == nil
+	return err == nil
 }
 
 // MCPDebugConfig configures the debugger of MCP servers.
@@ -890,6 +897,8 @@ func LoadConfig() Config {
 	cfg.MQTT = fileCfg.MQTT
 	cfg.MQTT.Addr = addrOrOff(coalesce(os.Getenv("MQTT_ADDR"), fileCfg.MQTT.Addr, ":1883"))
 	cfg.MQTT.Upstream = strings.TrimSpace(coalesce(os.Getenv("MQTT_UPSTREAM"), fileCfg.MQTT.Upstream))
+	cfg.MQTT.Username = coalesce(os.Getenv("MQTT_USERNAME"), fileCfg.MQTT.Username)
+	cfg.MQTT.Password = coalesce(os.Getenv("MQTT_PASSWORD"), fileCfg.MQTT.Password)
 	cfg.MQTT.Project = coalesce(cfg.MQTT.Project, "default")
 	if cfg.MQTT.MaxMessages <= 0 {
 		cfg.MQTT.MaxMessages = 1000
