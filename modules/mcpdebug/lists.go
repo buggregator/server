@@ -425,7 +425,7 @@ func (u *usage) median() any {
 }
 
 func (m *Module) usage(ctx context.Context, server, method string) (map[string]*usage, error) {
-	rows, err := m.db.QueryContext(ctx, `SELECT name, state, duration_ms FROM mcp_calls
+	rows, err := m.db.QueryContext(ctx, `SELECT name, state, duration_ms, changed != '' FROM mcp_calls
 		WHERE server_id = ? AND service = 0 AND method = ? AND source = 'agent' ORDER BY name, duration_ms`, server, method)
 	if err != nil {
 		return nil, err
@@ -435,7 +435,8 @@ func (m *Module) usage(ctx context.Context, server, method string) (map[string]*
 	for rows.Next() {
 		var name, state string
 		var took sql.NullInt64
-		if err := rows.Scan(&name, &state, &took); err != nil {
+		var changed bool
+		if err := rows.Scan(&name, &state, &took, &changed); err != nil {
 			return nil, err
 		}
 		u := all[name]
@@ -443,7 +444,9 @@ func (m *Module) usage(ctx context.Context, server, method string) (map[string]*
 			u = &usage{}
 			all[name] = u
 		}
-		u.calls++
+		if u.calls++; changed {
+			continue // the fault and the time are those of a rule
+		}
 		if isFailed(state) {
 			u.failed++
 		}

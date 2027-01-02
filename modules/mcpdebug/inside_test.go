@@ -378,7 +378,7 @@ func TestTimeline(t *testing.T) {
 	}
 	check(t, rows, map[string]any{"id": "call:" + id, "parent": nil, "kind": "call", "title": "pay", "sub": "shop", "start_ms": 0, "duration_ms": 100,
 		"is_error": false, "word": nil, "tie": nil, "call_id": id, "event": nil,
-		"genai_call_id": nil, "model": nil, "tokens": nil, "asked_by": nil}, 0)
+		"genai_call_id": nil, "model": nil, "tokens": nil, "asked_by": nil, "changed": nil}, 0)
 	check(t, rows, "in:request", 1, "id")
 	check(t, rows, "call:"+id, 1, "parent")
 	check(t, rows, "inside", 1, "kind")

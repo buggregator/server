@@ -136,8 +136,9 @@ type callRow struct {
 	ToolUseID, ArgsHash                string
 	Content                            bool
 	ArgsStart, AnswerStart             string
-	AnswerChars                        *int  // what a model reads of it, nil: not known
-	AnswerTwice                        *bool // see twice
+	AnswerChars                        *int   // what a model reads of it, nil: not known
+	AnswerTwice                        *bool  // see twice
+	Changed                            string // what a rule did to it, a change as JSON
 }
 
 // write is one step for the writer: rows as they are now, and new parts.
@@ -154,7 +155,8 @@ type write struct {
 	clear  *string
 	drop   *serverRow // delete it with its calls
 	moved  *moved
-	card   *card // of the feed
+	card   *card  // of the feed
+	hit    string // a rule that did something
 }
 
 // roundTrace is the trace context a later round of a call came with.
@@ -297,6 +299,9 @@ type link struct {
 	target  string // the address of the server, secrets hidden; "" for a program
 	// stripped: the tap left the contents out, their size is not known.
 	stripped bool
+	changed  *change                      // what a rule does to its call from the start, set before the record begins
+	unasked  bool                         // a rule answered: this says nothing about the server
+	whole    []json.RawMessage            // the list of tools before a rule hid some
 	keys     atomic.Pointer[secrets.Keys] // the person's for the server, which may repeat them
 }
 
@@ -505,6 +510,7 @@ func (l *link) request(m *message, p *params) {
 		if old != nil {
 			old.on.drop(old) // that exchange may not be over yet
 			old.goOn(c)
+			l.marked(old, l.changed)
 			if l.keep && old.Content {
 				body := l.repliesOf(p.InputResponses)
 				old.save([]part{old.round("reply", len(p.InputResponses), body)}, true)
@@ -524,6 +530,7 @@ func (l *link) request(m *message, p *params) {
 		r.assignRun(c)
 	}
 	l.add(c)
+	l.marked(c, l.changed)
 	c.save(parts, true)
 }
 
@@ -845,9 +852,11 @@ func (l *link) head(status int, h http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l.status = status
-	if status == http.StatusUnauthorized {
+	switch {
+	case l.unasked:
+	case status == http.StatusUnauthorized:
 		r.seen(l.srv, serverNeedsKey, l.asked())
-	} else {
+	default:
 		r.seen(l.srv, serverAnswers, "")
 	}
 	if s := h.Get("Mcp-Session-Id"); s != "" {
@@ -1053,7 +1062,11 @@ func (l *link) answer(c *call, m *message) {
 	list := listKindOf(c.Method)
 	var items []listItem
 	if list != nil && state == stateOK && list.in(&res) != nil {
-		items = list.readItems(list.in(&res), c.Content, !l.stripped, l.keys.Load())
+		page := list.in(&res)
+		if l.whole != nil {
+			page = l.whole
+		}
+		items = list.readItems(page, c.Content, !l.stripped, l.keys.Load())
 	}
 	kind := "answer"
 	if c.Content {
@@ -1231,6 +1244,9 @@ func (c *call) end(state string) {
 
 // learn keeps what an answer says about the server and the session.
 func (l *link) learn(c *call, res *result) {
+	if l.unasked {
+		return
+	}
 	row, known := &c.srv.row, l.keys.Load()
 	info := res.ServerInfo
 	if info == nil {
@@ -1374,7 +1390,7 @@ func (l *link) end(by ending, why string) {
 	if l.stream != nil && !l.stream.over && l.status >= 200 && l.status < 300 {
 		return // the answers come on the stream
 	}
-	if by == byServer && l.status == 0 && !l.shared {
+	if by == byServer && l.status == 0 && !l.shared && !l.unasked {
 		r.seen(l.srv, serverUnreachable, l.asked())
 	}
 	for _, c := range l.calls {

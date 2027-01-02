@@ -212,6 +212,6 @@ func (m *Module) ended(ctx context.Context, c *callRow) (map[string]any, error) 
 	return map[string]any{
 		"id": c.ID, "server": c.ServerName, "method": c.Method, "tool": c.Name, "project": c.Project, "source": c.Source,
 		"state": c.State, "is_error": isFailed(c.State), "error_code": code, "duration_ms": c.DurationMs, "ended_at": stamp(c.Ended),
-		"arguments": arguments, "answer": answer, "structured": structured, "truncated": cut,
+		"arguments": arguments, "answer": answer, "structured": structured, "truncated": cut, "changed": raw(c.Changed),
 	}, nil
 }
