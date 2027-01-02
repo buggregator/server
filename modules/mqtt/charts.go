@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -471,9 +472,18 @@ const (
 	fillSlice  = 5 * time.Minute
 )
 
-// histories reads what the kept messages have for a chart, up to those that the
-// writer had when it was pinned at now: later ones are on it already.
-func (m *Module) histories(ctx context.Context, d chartDef, lastMessage, lastPacket int64, now time.Time) ([]*history, error) {
+// pinning is where the writer was when it pinned a chart: what comes later is
+// on it already.
+type pinning struct {
+	lastMessage, lastPacket int64
+	now                     time.Time
+	clears                  int
+	caps                    caps
+}
+
+// histories reads what the kept messages have for a chart.
+func (m *Module) histories(ctx context.Context, d chartDef, pin pinning) ([]*history, error) {
+	now := pin.now
 	since := now.Add(-wideTime)
 	party := int64(0)
 	if d.party != "" {
@@ -486,7 +496,7 @@ func (m *Module) histories(ctx context.Context, d chartDef, lastMessage, lastPac
 		}
 	}
 	if d.kind != chartValue && d.topic == "" {
-		h, err := m.historyOfAll(ctx, d.kind, party, lastMessage, lastPacket, since, now)
+		h, err := m.historyOfAll(ctx, d.kind, party, pin)
 		if err != nil || len(h.points) == 0 {
 			return nil, err
 		}
@@ -511,20 +521,27 @@ func (m *Module) histories(ctx context.Context, d chartDef, lastMessage, lastPac
 	var list []*history
 	bytes := 0
 	for _, t := range topics[:min(len(topics), fillTopics)] {
-		if len(list) == maxLines || bytes > fillBytes {
+		if bytes > fillBytes {
 			break
 		}
 		h := &history{topic: t.name, fine: now.Add(-fineTime).Unix(), points: map[step]*point{}}
 		var err error
 		if d.kind == chartRate {
 			err = m.counts(ctx, h, chartRate, `SELECT at / 1000, 0, 0, 0, COUNT(*) FROM mqtt_messages
-				WHERE topic_id = ? AND n > 0 AND id <= ? AND at >= ? AND ? IN (0, client_id) GROUP BY 1 ORDER BY 1`, t.id, lastMessage, since.UnixMilli(), party)
+				WHERE topic_id = ? AND n > 0 AND id <= ? AND at >= ? AND ? IN (0, client_id) GROUP BY 1 ORDER BY 1`, t.id, pin.lastMessage, since.UnixMilli(), party)
+			if err == nil {
+				err = m.cutPart(ctx, h, kindMessages, t.id)
+			}
 		} else {
 			c := chart{field: d.field, from: since.UnixMilli(), step: fineStep}
-			err = m.walk(ctx, t.id, maxN, false, sliceRows, func(lo, hi int64) (bool, error) {
+			most, full := sliceRows, len(list) >= maxLines
+			if full { // it is only counted as one without a line
+				most = namedOf
+			}
+			err = m.walk(ctx, t.id, maxN, false, most, func(lo, hi int64) (bool, error) {
 				part, err := m.contents(ctx, t.id, lo, hi)
-				part = slices.DeleteFunc(part, func(k kept) bool { return k.id > lastMessage || party != 0 && k.client != party })
-				return c.add(part), err
+				part = slices.DeleteFunc(part, func(k kept) bool { return k.id > pin.lastMessage || party != 0 && k.client != party })
+				return c.add(part) && !full, err
 			})
 			bytes += c.bytes
 			if c.edge != nil {
@@ -548,31 +565,86 @@ func (m *Module) histories(ctx context.Context, d chartDef, lastMessage, lastPac
 
 // historyOfAll counts messages, or the delays of their answers, of all topics
 // together. All clients are read in slices of time: who writes waits for each.
-func (m *Module) historyOfAll(ctx context.Context, kind string, party, lastMessage, lastPacket int64, since, now time.Time) (*history, error) {
+func (m *Module) historyOfAll(ctx context.Context, kind string, party int64, pin pinning) (*history, error) {
+	now, lastMessage, lastPacket := pin.now, pin.lastMessage, pin.lastPacket
+	since := now.Add(-wideTime)
 	h := &history{fine: now.Add(-fineTime).Unix(), points: map[step]*point{}}
 	const delays = `SELECT (at * 1000 + ack_us) / 1000000, AVG(ack_us) / 1000.0, MIN(ack_us) / 1000.0, MAX(ack_us) / 1000.0, COUNT(*) FROM mqtt_packets
 		WHERE dir = 'up' AND ack_us IS NOT NULL AND id <= ? AND at * 1000 + ack_us <= ?`
 	const order = ` GROUP BY 1 ORDER BY 1`
 	if party != 0 {
 		if kind == chartRate {
-			return h, m.counts(ctx, h, kind, `SELECT at / 1000, 0, 0, 0, COUNT(DISTINCT message_id) FROM mqtt_packets
-				WHERE client_id = ? AND n > 0 AND type = 'PUBLISH' AND dir = 'up' AND message_id IS NOT NULL AND again = 0 AND id <= ? AND +at >= ?`+order, party, lastPacket, since.UnixMilli())
+			if err := m.counts(ctx, h, kind, `SELECT at / 1000, 0, 0, 0, COUNT(DISTINCT message_id) FROM mqtt_packets
+				WHERE client_id = ? AND n > 0 AND type = 'PUBLISH' AND dir = 'up' AND message_id IS NOT NULL AND again = 0 AND id <= ? AND +at >= ?`+order, party, lastPacket, since.UnixMilli()); err != nil {
+				return nil, err
+			}
+			return h, m.cutPart(ctx, h, kindPackets, party)
 		}
 		return h, m.counts(ctx, h, kind, delays+` AND client_id = ? AND n > 0 AND +at >= ?`+order, lastPacket, now.UnixMicro(), party, since.UnixMilli())
 	}
-	for from := since; from.Before(now); from = from.Add(fillSlice) {
-		to := min(from.Add(fillSlice).UnixMilli(), now.UnixMilli()+1)
+	// A slice more than up to now: what came while the writer was busy is told by its id.
+	for from := since; !from.After(now); from = from.Add(fillSlice) {
+		to := from.Add(fillSlice).UnixMilli()
 		var err error
 		if kind == chartRate {
-			err = m.counts(ctx, h, kind, `SELECT at / 1000, 0, 0, 0, COUNT(*) FROM mqtt_messages WHERE at >= ? AND at < ? AND id <= ?`+order, from.UnixMilli(), to, lastMessage)
+			err = m.counts(ctx, h, kind, `SELECT at / 1000, 0, 0, 0, COUNT(*) FROM mqtt_messages WHERE at >= ? AND at < ? AND id <= ?
+				AND +topic_id IN (SELECT id FROM mqtt_topics)`+order, from.UnixMilli(), to, lastMessage)
 		} else {
-			err = m.counts(ctx, h, kind, delays+` AND at >= ? AND at < ?`+order, lastPacket, now.UnixMicro(), from.UnixMilli(), to)
+			err = m.counts(ctx, h, kind, delays+` AND at >= ? AND at < ? AND +client_id IN (SELECT id FROM mqtt_clients)`+order, lastPacket, now.UnixMicro(), from.UnixMilli(), to)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	return h, nil
+	if kind == chartRate {
+		return h, m.cutUneven(ctx, h, kindMessages, pin.caps.topics)
+	}
+	return h, m.cutUneven(ctx, h, kindPackets, pin.caps.clients)
+}
+
+// wholeSteps is how far a history that lacks its beginning is cut: to the start
+// of a step of any size.
+const wholeSteps = secondly * wideStep
+
+// cut drops what is before a time, in ms, and the step that it is in.
+func (h *history) cut(before int64) {
+	if before == 0 {
+		return
+	}
+	from := (before/1000/wholeSteps + 1) * wholeSteps
+	maps.DeleteFunc(h.points, func(s step, _ *point) bool { return s.at < from })
+}
+
+// cutPart leaves out the step in which the rows of a topic or a client begin,
+// when older ones are deleted.
+func (m *Module) cutPart(ctx context.Context, h *history, k kind, owner int64) error {
+	var n, at int64
+	err := m.db.QueryRowContext(ctx, `SELECT n, at FROM `+tables[k].name+` WHERE `+tables[k].owner+` = ? ORDER BY n LIMIT 1`, owner).Scan(&n, &at)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && n == 1 {
+		return nil
+	}
+	h.cut(at)
+	return err
+}
+
+// cutUneven has a history of all begin where the rows of every topic, or client,
+// are still there: a busy one keeps its newest only, a quiet one all. It is asked
+// after the rows were read, since more may have gone meanwhile. With as many
+// owners as are kept, others went with all their rows, the longest silent first.
+func (m *Module) cutUneven(ctx context.Context, h *history, k kind, most int) error {
+	owners, used := "mqtt_clients", "last_at"
+	if k == kindMessages {
+		owners, used = "mqtt_topics", "used_at"
+	}
+	var begins, silent sql.NullInt64
+	var count int
+	err := m.db.QueryRowContext(ctx, `SELECT MAX((SELECT CASE WHEN n > 1 THEN at ELSE 0 END FROM `+tables[k].name+` WHERE `+tables[k].owner+` = o.id ORDER BY n LIMIT 1)),
+		COUNT(*), MIN(o.`+used+`) FROM `+owners+` o`).Scan(&begins, &count, &silent)
+	h.cut(begins.Int64)
+	if count >= most {
+		h.cut(silent.Int64)
+	}
+	return err
 }
 
 // counts adds rows of a second, its average, smallest and largest, and how many.

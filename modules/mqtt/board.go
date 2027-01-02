@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -128,17 +129,15 @@ func (m *Module) setChart(r *http.Request, id int64) (any, error) {
 	if err := readBody(r, &in); err != nil {
 		return nil, err
 	}
+	m.filling.Lock() // one at a time: it takes memory
+	defer m.filling.Unlock()
 	// Who asked may leave: what is stored is filled all the same.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), fillTime)
 	defer cancel()
-	m.filling.Lock() // one at a time: it takes memory
-	defer m.filling.Unlock()
 
 	var p *pinned // nil: its numbers are the same
 	var def chartDef
-	var lastMessage, lastPacket int64
-	var now time.Time
-	var clears int
+	pin := pinning{now: time.Now()} // answers that wait for the writer are later than that, and not read
 	if err := m.change(func(r *recorder) error {
 		def = chartDef{kind: chartValue, mode: "auto"}
 		was := r.chart(id)
@@ -170,23 +169,24 @@ func (m *Module) setChart(r *http.Request, id int64) (any, error) {
 			was.chartDef = def
 			return nil
 		}
-		p, lastMessage, lastPacket, now, clears = r.pin(def, was), r.lastMessage, r.lastPacket, time.Now(), r.clears
+		p = r.pin(def, was)
+		pin.lastMessage, pin.lastPacket, pin.clears, pin.caps = r.lastMessage, r.lastPacket, r.clears, r.caps
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	if p != nil {
-		list, err := m.histories(ctx, def, lastMessage, lastPacket, now)
+		list, err := m.histories(ctx, def, pin)
 		if err == nil && len(list) > 0 {
 			err = m.change(func(r *recorder) error {
-				if r.clears == clears { // else the messages are deleted by now
+				if r.clears == pin.clears { // else the messages are deleted by now
 					r.fill(p, list)
 				}
 				return nil
 			})
 		}
-		if err != nil {
-			return nil, err
+		if err != nil { // it is on the board, and goes on with what comes
+			slog.Warn("mqtt: a chart is not filled from the kept messages", "chart", def.id, "err", err)
 		}
 	}
 	m.live.boardChanged()
@@ -366,7 +366,10 @@ func (m *Module) points(ctx context.Context, line int64, kind string, s span) (l
 		if err := m.db.QueryRowContext(ctx, `SELECT MIN(at) FROM mqtt_points WHERE line_id = ? AND step = ?`, line, wideStep).Scan(&known); err != nil || !known.Valid {
 			return list, false, err
 		}
-		if known.Int64 >= first && len(starts) > 0 {
+		if known.Int64 >= first {
+			if len(starts) == 0 {
+				return list, false, nil
+			}
 			first = starts[0]
 		}
 		for at := first; at+size <= s.settled; at += size {

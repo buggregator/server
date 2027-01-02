@@ -319,7 +319,8 @@ func TestCharts_Plans(t *testing.T) {
 		`SELECT at FROM mqtt_points WHERE line_id = 1 AND step = 1 AND at BETWEEN 1 AND 2 ORDER BY at`,
 		`SELECT MIN(at) FROM mqtt_points WHERE line_id = 1 AND step = 6`,
 		`DELETE FROM mqtt_points WHERE line_id = 1 AND step = 1 AND at < 5`,
-		`SELECT at / 1000, COUNT(*) FROM mqtt_messages WHERE at >= 1 AND at < 2 AND id <= 5 GROUP BY 1 ORDER BY 1`,
+		`SELECT at / 1000, COUNT(*) FROM mqtt_messages WHERE at >= 1 AND at < 2 AND id <= 5 AND +topic_id IN (SELECT id FROM mqtt_topics) GROUP BY 1 ORDER BY 1`,
+		`SELECT at / 1000, AVG(ack_us) FROM mqtt_packets WHERE dir = 'up' AND ack_us IS NOT NULL AND id <= 1 AND at >= 1 AND at < 2 AND +client_id IN (SELECT id FROM mqtt_clients) GROUP BY 1`,
 		`SELECT at / 1000, COUNT(*) FROM mqtt_messages WHERE topic_id = 1 AND n > 0 AND id <= 1 AND at >= 1 GROUP BY 1 ORDER BY 1`,
 		`SELECT at / 1000, COUNT(*) FROM mqtt_packets WHERE client_id = 1 AND n > 0 AND id <= 1 AND +at >= 1 GROUP BY 1 ORDER BY 1`,
 	} {
@@ -338,5 +339,85 @@ func TestCharts_Plans(t *testing.T) {
 			}
 		}
 		rows.Close()
+	}
+}
+
+// A rate of all topics must not be lower than it was: a busy topic keeps only
+// its newest messages, a quiet one all of them.
+func TestCharts_NewRateOfAllOverTheCap(t *testing.T) {
+	s := newChartStand(t)
+	if err := s.m.change(func(r *recorder) error { r.caps.messages = 20; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 300 { // 10 a second and 1 a second, for 30 s
+		s.say("a", "busy", -30+float64(i)/10, fmt.Sprint(i))
+		if i%10 == 0 {
+			s.say("a", "quiet", -30+float64(i)/10, fmt.Sprint(i))
+		}
+	}
+	s.m.queue.Flush()
+	id := s.pin(`{"kind":"rate"}`)
+	points := func(id string) map[any]any {
+		list := map[any]any{}
+		lines := at(s.api("GET", "charts/data?ids="+id+"&range=1m&until="+time.Unix(s.now, 0).UTC().Format(time.RFC3339), 200), "data", 0, "lines").([]any)
+		for _, l := range lines {
+			for _, p := range at(l, "points").([]any) {
+				list[at(p, 0)] = at(p, 1)
+			}
+		}
+		return list
+	}
+	all := points("1") // there from the start
+	if len(all) != 6 {
+		t.Fatalf("the chart of the start has %v", all)
+	}
+	for second, v := range points(id) {
+		if v != all[second] {
+			t.Errorf("at %v: %v a second, it was %v", second, v, all[second])
+		}
+	}
+}
+
+// What was cleared does not come back: its rows are still there for a while.
+func TestCharts_PinnedAfterClearing(t *testing.T) {
+	s := newChartStand(t)
+	for i := range 9000 {
+		s.say("a", fmt.Sprint("t/", i%30), -30+float64(i)/300, strings.Repeat("x", 3000)+fmt.Sprint(i))
+		if i%500 == 0 {
+			s.m.queue.Flush()
+		}
+	}
+	s.api("DELETE", "messages", 200)
+	s.want(s.pin(`{"kind":"rate"}`), "1m", 0, `line 5`)
+}
+
+// Silence is 0 only since something is known.
+func TestCharts_PauseBeforeTheFirstMessage(t *testing.T) {
+	s := newChartStand(t)
+	s.say("a", "x", -10, "1")
+	s.want("1", "1m", -60, `line 5 <nil>[]`)
+}
+
+// The same number of topics without a line, whenever the chart was pinned.
+func TestCharts_MoreOfANewChart(t *testing.T) {
+	s := newChartStand(t)
+	for i := range 40 {
+		s.say("a", fmt.Sprintf("t/%02d", i), -20, "1")
+	}
+	s.m.queue.Flush()
+	is(t, s.api("GET", "charts/data?ids="+s.pin(`{"topic":"#"}`), 200), "30", "data", 0, "lines_more")
+}
+
+// A chart that could not be filled is on the board, and the answer says so.
+func TestCharts_NotFilled(t *testing.T) {
+	s := newChartStand(t)
+	s.say("x", "a", -10, "1")
+	s.m.queue.Flush()
+	if _, err := s.db.Exec(`ALTER TABLE mqtt_topics RENAME COLUMN last_at TO gone_at`); err != nil {
+		t.Fatal(err)
+	}
+	id := s.pin(`{"topic":"#"}`)
+	if got := names(s.api("GET", "charts", 200), "id"); got != "1 2 "+id {
+		t.Errorf("charts: %s", got)
 	}
 }

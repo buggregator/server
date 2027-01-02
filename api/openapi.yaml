@@ -17265,7 +17265,7 @@ components:
                 - step
               lines_more:
                 type: integer
-                description: "Topics without a line: a chart has 10 at most. One that is silent for two hours makes room. Counted up to 1000, anew after a restart."
+                description: "Topics without a line: a chart has 10 at most. One that is silent for two hours makes room. Counted up to 1000, anew after a restart; a new chart looks at the 200 topics heard last."
               lines:
                 type: array
                 items:
