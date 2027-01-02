@@ -110,7 +110,10 @@ func TestReplay_RepeatsAProxiedRequest(t *testing.T) {
 // replay's own dump must not hold it either.
 func TestReplay_MasksTheKeyGivenAgain(t *testing.T) {
 	const key = "sk-proj-abcdefghijklmnopqrstuvwxyz"
-	env, up := newMockEnv(t, nil), echo(t)
+	env := newMockEnv(t, nil)
+	var sent string // the answer that is given back hides the key
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sent = r.Header.Get("Authorization") }))
+	defer up.Close()
 	stored := func(uuid string) (payload string) {
 		t.Helper()
 		if err := env.mod.db.QueryRow(`SELECT json_extract(payload, '$.request', '$.url') FROM events WHERE uuid = ?`, uuid).Scan(&payload); err != nil {
@@ -121,9 +124,9 @@ func TestReplay_MasksTheKeyGivenAgain(t *testing.T) {
 	give := `{"headers":{"Authorization":"Bearer ` + key + `"}}`
 
 	masked := proxied(t, env, "POST", up.URL+"/v1/chat/completions", http.Header{"Authorization": {"Bearer ***wxyz"}}, "{}")
-	res, got := replay(t, env, masked, give)
-	if got.Headers.Get("Authorization") != "Bearer "+key {
-		t.Errorf("sent %v", got.Headers)
+	res, _ := replay(t, env, masked, give)
+	if sent != "Bearer "+key {
+		t.Errorf("sent %q", sent)
 	}
 	if p := stored(res.UUID); strings.Contains(p, key) || !strings.Contains(p, "***wxyz") {
 		t.Errorf("stored %s", p)
