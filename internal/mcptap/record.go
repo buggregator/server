@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
@@ -34,11 +35,11 @@ var retryFirst, retryMost = time.Second, 30 * time.Second
 
 // item is a line that passed, before its secrets are hidden.
 type item struct {
-	kind   string // mcpwire.In, Out or Stderr
-	at     time.Time
-	line   []byte
-	size   int
-	traced bool
+	kind string // mcpwire.In, Out or Stderr
+	at   time.Time
+	line []byte
+	size int
+	passed
 }
 
 // recorder sends what passed to Buggregator. add never waits: with Buggregator
@@ -62,6 +63,9 @@ type recorder struct {
 	log     tail // stderr: only its end is kept, so a flood of it takes no room from the messages
 	last    *mcpwire.Frame
 
+	ruled atomic.Pointer[mcpwire.Rules] // see watchRules
+	there chan struct{}                 // a Buggregator that knows of rules took a batch
+
 	wake    chan struct{}
 	closing chan struct{}
 	done    chan struct{}
@@ -74,7 +78,7 @@ type recorder struct {
 
 func newRecorder(o *options, started time.Time, environ []string, stderr io.Writer) *recorder {
 	r := &recorder{o: o, hide: newHider(environ, o.names), stderr: stderr, off: o.to == "", seq: 1, said: map[string]bool{}, first: retryFirst, most: retryMost,
-		wake: make(chan struct{}, 1), closing: make(chan struct{}), done: make(chan struct{}),
+		wake: make(chan struct{}, 1), there: make(chan struct{}, 1), closing: make(chan struct{}), done: make(chan struct{}),
 		client: &http.Client{
 			Transport:     &http.Transport{}, // no proxy: that may be Buggregator itself
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -92,6 +96,7 @@ func newRecorder(o *options, started time.Time, environ []string, stderr io.Writ
 			r.run()
 		})
 	}()
+	go r.watchRules()
 	return r
 }
 
@@ -118,6 +123,7 @@ func (r *recorder) stop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.off, r.items, r.bytes, r.log = true, nil, 0, tail{}
+	r.ruled.Store(nil)
 }
 
 func (r *recorder) add(i item) {
@@ -349,11 +355,18 @@ func (r *recorder) send(batch []byte) error {
 	}
 	var answer struct {
 		OK      bool   `json:"ok"`
+		Rules   bool   `json:"rules"`
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(raw, &answer)
 	switch {
 	case resp.StatusCode == http.StatusOK && answer.OK:
+		if answer.Rules {
+			select {
+			case r.there <- struct{}{}:
+			default:
+			}
+		}
 		return nil
 	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge:
 		return refusedError(resp.Status + " " + answer.Message)

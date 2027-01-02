@@ -1,7 +1,6 @@
 package mcptap
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -14,14 +13,29 @@ import (
 // copier passes one direction of the talk on: each chunk goes on first, then
 // to the record.
 type copier struct {
-	dst    io.Writer
-	src    io.Reader
-	seen   *lines
-	change func(line []byte) (out []byte, changed bool) // nil: bytes pass as they come
+	dst  io.Writer
+	src  io.Reader
+	seen *lines
+	// wants: the next line is to be read whole, by line, before it passes. nil:
+	// never, bytes pass as they come.
+	wants func() bool
+	line  func(line []byte) (out []byte, how passed) // out nil: nothing passes, and line has recorded it
+	held  []byte                                     // the beginning of such a line
+	mid   bool                                       // what passed last was no whole line
 
 	writing atomic.Bool
 	last    atomic.Int64 // when something passed, unix nanoseconds
 	done    chan struct{}
+}
+
+// passed is how a line passed, when not as it came.
+type passed struct {
+	traced bool
+	did    *mcpwire.Change // by a rule
+	hidden []string        // tools a rule took off this list
+	line   []byte          // for the record, when that is not what passed
+	size   int             // of what passed then
+	own    bool            // the answer is ours
 }
 
 func newCopier(dst io.Writer, src io.Reader, seen *lines) *copier {
@@ -33,45 +47,72 @@ func newCopier(dst io.Writer, src io.Reader, seen *lines) *copier {
 func (c *copier) run() error {
 	defer close(c.done)
 	defer c.seen.flush()
-	if c.change != nil {
-		return c.runLines()
-	}
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := c.src.Read(buf)
-		if n > 0 {
-			if err := c.pass(buf[:n]); err != nil {
+		if err := c.take(buf[:n]); err != nil {
+			return err
+		}
+		if err == nil {
+			continue
+		}
+		if len(c.held) > 0 { // no end of line came
+			if err := c.one(c.held); err != nil {
 				return err
 			}
-			c.seen.write(buf[:n], false)
 		}
 		if err == io.EOF {
 			return nil
 		}
-		if err != nil {
-			return err
-		}
+		return err
 	}
 }
 
-func (c *copier) runLines() error {
-	r := bufio.NewReader(c.src)
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			line, changed := c.change(line)
-			if err := c.pass(line); err != nil {
+func (c *copier) take(chunk []byte) error {
+	for len(chunk) > 0 {
+		wanted := len(c.held) > 0 || c.wants != nil && c.wants()
+		end := bytes.IndexByte(chunk, '\n') + 1
+		now := chunk
+		switch {
+		case !wanted || c.mid && end == 0:
+		case c.mid: // the rest of a line that began to pass before
+			now = chunk[:end]
+		case end > 0:
+			line := append(c.held, chunk[:end]...)
+			c.held, chunk = nil, chunk[end:]
+			if err := c.one(line); err != nil {
 				return err
 			}
-			c.seen.write(line, changed)
+			continue
+		default:
+			c.held = append(c.held, chunk...)
+			if len(c.held) <= mcpwire.MaxLine {
+				return nil
+			}
+			now, chunk, c.held = c.held, c.held, nil // too long to be held
 		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
+		if err := c.pass(now); err != nil {
 			return err
 		}
+		c.seen.write(now, passed{})
+		c.mid, chunk = now[len(now)-1] != '\n', chunk[len(now):]
 	}
+	return nil
+}
+
+func (c *copier) one(line []byte) error {
+	out, how := c.line(line)
+	if out == nil {
+		return nil
+	}
+	if err := c.pass(out); err != nil {
+		return err
+	}
+	if how.line != nil {
+		out = how.line
+	}
+	c.seen.write(out, how)
+	return nil
 }
 
 func (c *copier) pass(b []byte) error {
@@ -123,14 +164,14 @@ func (c *copier) settled(ended time.Time, quiet time.Duration) bool {
 
 // lines cuts what passes into lines for the record.
 type lines struct {
-	each func(line []byte, size int, traced bool)
+	each func(line []byte, size int, how passed)
 	most int // bytes kept of a line
 
 	line []byte
 	size int
 }
 
-func (l *lines) write(chunk []byte, traced bool) {
+func (l *lines) write(chunk []byte, how passed) {
 	for len(chunk) > 0 {
 		end := bytes.IndexByte(chunk, '\n')
 		if end < 0 {
@@ -139,7 +180,7 @@ func (l *lines) write(chunk []byte, traced bool) {
 		}
 		l.add(chunk[:end])
 		chunk = chunk[end+1:]
-		l.over(traced)
+		l.over(how)
 	}
 }
 
@@ -150,16 +191,16 @@ func (l *lines) add(b []byte) {
 	}
 }
 
-func (l *lines) over(traced bool) {
+func (l *lines) over(how passed) {
 	line, size := l.line, l.size
 	l.line, l.size = nil, 0
-	l.each(line, size, traced)
+	l.each(line, size, how)
 }
 
 // flush takes what came without a line end for a line.
 func (l *lines) flush() {
 	if l.size > 0 {
-		l.over(false)
+		l.over(passed{})
 	}
 }
 
@@ -168,10 +209,13 @@ func (r *recorder) lines(kind string) *lines {
 	if kind == mcpwire.Stderr {
 		most = maxStderr
 	}
-	return &lines{most: most, each: func(line []byte, size int, traced bool) {
+	return &lines{most: most, each: func(line []byte, size int, how passed) {
+		if how.size > 0 {
+			size = how.size
+		}
 		if kind == mcpwire.Stderr && size > len(line) { // half a key at the cut would not be known for one
 			line = fmt.Appendf(nil, "(a line of %d bytes, too long to be kept)", size)
 		}
-		r.add(item{kind: kind, at: time.Now(), line: line, size: size, traced: traced})
+		r.add(item{kind: kind, at: time.Now(), line: line, size: size, passed: how})
 	}}
 }

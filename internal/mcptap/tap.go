@@ -53,6 +53,10 @@ var (
 // holds its pipes.
 const lastQuiet = 100 * time.Millisecond
 
+// cutGrace is how long a program may take to end when a rule cut its
+// connection, as with Claude Code.
+const cutGrace = 400 * time.Millisecond
+
 // notStarted is the exit code of a program that could not be started, as in a
 // shell.
 const notStarted = 127
@@ -189,17 +193,28 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	toProgram := newCopier(in, stdin, rec.lines(mcpwire.In))
-	if o.trace {
-		toProgram.change = addTrace
+	t := &talk{rec: rec, trace: o.trace, toProgram: &outlet{w: in}, toAgent: &outlet{w: stdout}, seen: rec.lines(mcpwire.In),
+		waiting: map[string]*mcpwire.Spoil{}, held: map[string]*time.Timer{}}
+	t.cut = func() {
+		t.toAgent.close()
+		t.agentLeft()
+		_ = in.Close()
+		if cmd.Process.Signal(syscall.SIGTERM) != nil { // there is none on Windows
+			_ = cmd.Process.Kill()
+		}
+		time.AfterFunc(cutGrace, func() { _ = cmd.Process.Kill() })
 	}
+	toProgram := newCopier(t.toProgram, stdin, t.seen)
+	toProgram.wants, toProgram.line = t.agentLines, t.fromAgent
 	go func() {
 		if toProgram.run() == nil {
 			hurry.Store(true) // the agent closed our stdin, on Windows its word to stop
 		}
+		t.agentLeft()
 		_ = in.Close()
 	}()
-	fromProgram := newCopier(stdout, outR, rec.lines(mcpwire.Out))
+	fromProgram := newCopier(t.toAgent, outR, rec.lines(mcpwire.Out))
+	fromProgram.wants, fromProgram.line = t.programLines, t.fromProgram
 	log := newCopier(stderr, errR, rec.lines(mcpwire.Stderr))
 	go func() { _ = fromProgram.run() }()
 	go func() { _ = log.run() }()

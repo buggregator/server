@@ -114,8 +114,8 @@ type line struct {
 // message is the frame of a line of stdin or stdout, nil for one that is not
 // recorded.
 func (h *hider) message(i item) *mcpwire.Frame {
-	f := &mcpwire.Frame{At: i.at, Kind: mcpwire.Message, Dir: i.kind, Size: i.size, Traced: i.traced}
-	if i.size > len(i.line) {
+	f := &mcpwire.Frame{At: i.at, Kind: mcpwire.Message, Dir: i.kind, Size: i.size, Traced: i.traced, Did: i.did, Hidden: i.hidden, Own: i.own}
+	if i.size > len(i.line) && i.did == nil {
 		return f
 	}
 	raw := bytes.TrimSpace(i.line)

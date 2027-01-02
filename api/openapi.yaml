@@ -2707,10 +2707,10 @@ paths:
       operationId: addMCPRule
       summary: Spoil the answers of a server or of one tool, to see what the agent does.
       description: >-
-        For servers over HTTP. A rule acts on `tools/call`, `resources/read` and `prompts/get` of agents and of persons, one for a tool on
+        For servers over HTTP and for programs behind `buggregator mcp-tap`, which get a change of the rules at once, without a restart. A rule acts on `tools/call`, `resources/read` and `prompts/get` of agents and of persons, one for a tool on
         `tools/call` only; `hide` also takes the tool off `tools/list`. One rule acts on a call. `hide` comes first, then a rule for the tool, then one
         for the server, of equal ones the older. Batches, and an answer that comes on a resumed `GET` stream, are not touched. The call is marked in `changed`, and `GET /api/mcp/problems` leaves it out. Every change is sent as `mcp.rules`
-        with the number of rules that are on. 409 with a `reason` (`program`, `old_sse`, `not_connected`, `forward_off`) for a server where rules do not work, and over 200 rules.
+        with the number of rules that are on. 409 with a `reason` (`old_sse`, `not_connected`, `forward_off`) for a server where rules do not work, and over 200 rules.
       security:
       - authToken: []
       requestBody:
@@ -12185,7 +12185,7 @@ components:
           - cut
           - drop
           - hide
-          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left, `structuredContent` goes. `drop`: the connection breaks without an answer. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
+          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left, `structuredContent` goes. `drop`: the connection breaks without an answer; a program is stopped, so all its open calls end with it, until the agent starts it again. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
         delay_ms:
           type: integer
           minimum: 0
@@ -12245,7 +12245,7 @@ components:
           type:
           - string
           - 'null'
-          description: "Why it cannot act now, whether it is on or not: `program`, `old_sse`, `not_connected` or `forward_off`. Null: it can."
+          description: "Why it cannot act now, whether it is on or not: `old_sse`, `not_connected` or `forward_off`. Null: it can."
         hits:
           type: integer
           description: How often it acted.
