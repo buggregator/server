@@ -46,15 +46,19 @@ func TestCopilot_LeavesAlone(t *testing.T) {
 	open := mcpServer(t, 200)
 	b.copilotFile(`{"mcpServers": {"both": {"command": "both"}, "gh": {"command": "gh"}, "fine": {"command": "fine"},
 		"signed": {"type": "http", "url": "` + open + `", "oauthClientId": "x"}, "token": {"type": "http", "url": "` + open + `", "oidc": true},
-		"browser": {"type": "http", "url": "` + mcpServer(t, 401) + `"}, "var": {"type": "http", "url": "` + open + `/${X}"}}}`)
+		"browser": {"type": "http", "url": "` + mcpServer(t, 401) + `"}, "var": {"type": "http", "url": "` + open + `/${X}"},
+		"dollar": {"type": "http", "url": "` + open + `/$TEAM"}, "token2": {"type": "http", "url": "` + open + `", "oidc": {"redirectPort": 1}},
+		"auth": {"type": "http", "url": "` + open + `", "auth": {"redirectPort": 1}}, "off": {"type": "http", "url": "` + open + `/off", "oidc": false, "auth": false}, "bom": {"command": "bom"}}}`)
+
 	// With mcpServers or without it; what Copilot cannot read has no servers.
-	project := b.put(filepath.Join(b.dir, ".mcp.json"), `{"both": {"command": "theirs"}, /* c */ "inputs": [],}`)
+	project := b.put(filepath.Join(b.dir, ".mcp.json"), "\xef\xbb\xbf"+`{"both": {"command": "theirs"}, "bom": {"command": "b"}, /* c */ "inputs": [],}`)
 	github := b.put(filepath.Join(b.dir, ".github", "mcp.json"), `{"mcpServers": {"gh": {"type": "local", "command": "g"}, "both": {"command": "later"}}}`)
 	said := b.must("", "attach", "copilot", "-yes")
 	b.has(said, "both: left as it is, it stands in "+project, "gh: left as it is, it stands in "+github, "signed: left as it is, it wants a sign-in",
-		"token: left as it is, Copilot signs in to it", "browser: left as it is, it wants a sign-in", "var: left as it is, its address has a variable", "1 of 1 changed")
+		"token: left as it is, Copilot signs in to it", "browser: left as it is, it wants a sign-in", "var: left as it is, its address has a variable", "dollar: left as it is, its address has a variable",
+		"token2: left as it is, Copilot signs in to it", "auth: left as it is, it wants a sign-in", "2 of 2 changed")
 	b.write(project, "{broken")
-	b.has(b.must("", "detach", "copilot"), "Put back: 1")
+	b.has(b.must("", "detach", "copilot"), "Put back: 2")
 }
 
 func TestCopilot_Home(t *testing.T) {

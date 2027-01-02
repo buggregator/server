@@ -1,9 +1,11 @@
 package mcpcli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 // copilot is GitHub Copilot in the terminal; VS Code reads its file too.
@@ -62,6 +64,7 @@ func projectServers(path string) map[string]entry {
 	if err != nil {
 		return nil
 	}
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")) // Copilot reads such a file
 	var top map[string]json.RawMessage
 	if json.Unmarshal(plainJSON(raw), &top) != nil {
 		return nil
@@ -84,18 +87,32 @@ func projectServers(path string) map[string]entry {
 // they have with Claude Code.
 func copilotEntry(e entry) entry {
 	e = remoteEntry(e, "oauthClientId")
+	if e["url"] != nil && set(e["auth"]) {
+		e = e.with(map[string]any{"oauth": "set"})
+	}
 	if e.text("type") == "local" {
 		e = e.with(map[string]any{"type": "stdio"})
 	}
 	return e
 }
 
+// set reports whether a field that is true, or has settings of its own, is on.
+func set(raw json.RawMessage) bool {
+	return raw != nil && string(raw) != "false" && string(raw) != "null"
+}
+
+// dollar is a variable without brackets, which Copilot puts in too, also in an
+// address (seen with 1.0.129).
+var dollar = regexp.MustCompile(`\$[A-Za-z_]`)
+
 func (x *copilot) refuses(s *settings, name string, e entry, from string) (why string) {
 	switch {
 	case from == fromProject:
 		return "it stands in " + s.over[name] + ", which goes before your own settings and is usually shared with others"
-	case e["url"] != nil && string(e["oidc"]) == "true":
+	case e["url"] != nil && set(e["oidc"]):
 		return "Copilot signs in to it with a token of its own, which would go to Buggregator"
+	case dollar.MatchString(e.text("url")):
+		return "its address has a variable in it"
 	}
 	return x.textAgent.refuses(s, name, e, from)
 }
