@@ -59,7 +59,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 		}))
 	}
 	mux.Handle("GET /api/mqtt/status", answer(m.status))
-	mux.Handle("GET /api/mqtt/clients", answer(m.listClients, "project", "q", "state", "limit", "before"))
+	mux.Handle("GET /api/mqtt/clients", answer(m.listClients, "project", "q", "state", "order", "limit", "before"))
 	mux.Handle("GET /api/mqtt/clients/{id}", answer(m.getClient))
 	mux.Handle("GET /api/mqtt/clients/{id}/packets", answer(m.listPackets, "show", "q", "limit", "before", "after"))
 	mux.Handle("GET /api/mqtt/packets/{id}", answer(m.getPacket))
@@ -68,6 +68,8 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	mux.Handle("GET /api/mqtt/topics/{id}/messages", answer(m.listMessages, "q", "limit", "before", "after"))
 	mux.Handle("GET /api/mqtt/topics/{id}/numbers", answer(m.listNumbers, "field", "range"))
 	mux.Handle("GET /api/mqtt/messages/{id}", answer(m.getMessage))
+	mux.Handle("GET /api/mqtt/problems", answer(m.listProblems, "project", "kind"))
+	mux.Handle("POST /api/mqtt/problems/mute", answer(m.muteProblem))
 	mux.Handle("GET /api/mqtt/charts", answer(m.listCharts))
 	mux.Handle("POST /api/mqtt/charts", answer(m.addChart))
 	mux.Handle("PUT /api/mqtt/charts/{id}", answer(m.putChart))
@@ -75,6 +77,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	mux.Handle("GET /api/mqtt/charts/data", answer(m.boardData, "ids", "range", "until"))
 	mux.Handle("POST /api/mqtt/publish", answer(m.publish))
 	mux.Handle("POST /api/mqtt/publish/clear", answer(m.clearRetained))
+	mux.Handle("GET /api/mqtt/wait", protect(http.HandlerFunc(m.waitMessage)))
 	mux.Handle("GET "+wsPath, m.webSocket(mux))
 	mux.Handle("DELETE /api/mqtt/messages", answer(m.deleteAll, "project"))
 }
@@ -213,6 +216,10 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		(SELECT COUNT(*) FROM mqtt_topics), (SELECT COUNT(*) FROM mqtt_messages WHERE topic_id IN (SELECT id FROM mqtt_topics))`).Scan(&clients, &online, &topics, &messages); err != nil {
 		return nil, err
 	}
+	problems, err := m.countProblems(r.Context())
+	if err != nil {
+		return nil, err
+	}
 	stored, err := storedBytes(r.Context(), m.db)
 	if err != nil {
 		return nil, err
@@ -235,7 +242,7 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		"address":  map[string]any{"port": port, "tls_port": tlsPort, "tls_why_not": tlsWhy, "ws_path": ws},
 		"upstream": m.upstream.json(), "password": way == "broker" && m.cfg.Username+m.cfg.Password != "", "open_to_network": listening && (!m.thisMachineOnly() || tlsPort != nil && !loopback(m.cfg.TLSAddr)),
 		"clients": clients, "online": online, "topics": topics, "messages": messages, "dropped": m.queue.Dropped(),
-		"publish": m.cfg.Publish, "rules_on": 0, "problems": 0, // the last two are not built yet
+		"publish": m.cfg.Publish, "problems": problems, "rules_on": 0, // the last is not built yet
 		"max_messages": m.cfg.MaxMessages, "max_size_mb": m.cfg.MaxSizeMB, "stored_bytes": stored,
 	}, nil
 }
@@ -341,6 +348,16 @@ func (m *Module) listClients(r *http.Request, q url.Values) (any, error) {
 		add(`(`+clientBad+`, c.last_at, c.id) < (?, ?, ?)`, c.Bad, c.Last, c.ID)
 	}
 	cond := strings.Join(where, " AND ")
+	switch q.Get("order") {
+	case "", "last":
+	case "loud":
+		if q.Get("before") != "" {
+			return nil, inputError("order=loud has no pages: it changes all the time")
+		}
+		return m.loudClients(r.Context(), cond, limit, args...)
+	default:
+		return nil, inputError("order must be last or loud")
+	}
 	list, last, err := m.clients(r.Context(), cond, limit, args...)
 	if err != nil {
 		return nil, err
@@ -354,6 +371,47 @@ func (m *Module) listClients(r *http.Request, q url.Values) (any, error) {
 	}
 	raw, _ := json.Marshal(last)
 	return map[string]any{"data": list, "meta": pageMeta(base64.RawURLEncoding.EncodeToString(raw), more)}, nil
+}
+
+// loudClients are those that send the most now.
+func (m *Module) loudClients(ctx context.Context, cond string, limit int, args ...any) (any, error) {
+	ids, err := m.ids(ctx, `SELECT c.id FROM mqtt_clients c WHERE `+cond+` ORDER BY c.sent DESC, c.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	m.live.loudest(true, ids)
+	more := len(ids) > limit
+	ids = ids[:min(len(ids), limit)]
+	list, _, err := m.clients(ctx, `c.id IN `+marks(len(ids)), limit, anys(ids)...)
+	return map[string]any{"data": inOrder(list, ids), "meta": pageMeta(nil, more)}, err
+}
+
+func (m *Module) ids(ctx context.Context, query string, args ...any) (ids []int64, err error) {
+	err = m.query(ctx, func(rows *sql.Rows) error {
+		var id int64
+		err := rows.Scan(&id)
+		ids = append(ids, id)
+		return err
+	}, query, args...)
+	return ids, err
+}
+
+func anys(ids []int64) []any {
+	list := make([]any, len(ids))
+	for i, id := range ids {
+		list[i] = id
+	}
+	return list
+}
+
+// inOrder puts rows in the order of their ids.
+func inOrder(rows []map[string]any, ids []int64) []map[string]any {
+	place := make(map[int64]int, len(ids))
+	for i, id := range ids {
+		place[id] = i
+	}
+	slices.SortFunc(rows, func(a, b map[string]any) int { return cmp.Compare(place[a["id"].(int64)], place[b["id"].(int64)]) })
+	return rows
 }
 
 func (m *Module) getClient(r *http.Request, _ url.Values) (any, error) {

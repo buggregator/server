@@ -75,6 +75,8 @@ type recorder struct {
 	clears  int       // how often all was cleared
 
 	board
+	problems
+	ears *listeners
 	changes
 }
 
@@ -124,9 +126,10 @@ type client struct {
 	links, sent, recv        int64
 	refused, breaks, packets int64
 	first, last              time.Time
-	used                     time.Time // of its newest row in any table
-	open                     int       // links, taken or not
-	gone                     bool      // over the cap: nothing of it is written any more
+	used                     time.Time    // of its newest row in any table
+	open                     int          // links, taken or not
+	broken                   []brokenLink // the last ones, for a loop
+	gone                     bool         // over the cap: nothing of it is written any more
 }
 
 // link is one connection. The front makes it with addr and at, the rest is the
@@ -154,6 +157,9 @@ type link struct {
 	willUntil      time.Time // once it has ended
 	willSent       time.Time
 
+	sticky         bool     // the broker keeps the session after the end
+	rival          *link    // that came with the same name while this one was there
+	vanished       *problem // its will, when it broke
 	taken, goodbye bool
 	session        bool // the broker went on with that of the link before
 	willAnyway     bool // a goodbye that asks for the will
@@ -164,6 +170,7 @@ type link struct {
 	clears  int // of the recorder when it ended
 	endedBy string
 	last    time.Time
+	said    time.Time // the last packet of the app, pings too
 	pings   int64
 	pinged  time.Time
 	ackN    int64
@@ -192,6 +199,8 @@ type topic struct {
 	retained     keeping
 	charts       []*pinned // that it is drawn on, as of this version of the board
 	board        int
+	wild         [2]bool // whether filters with + or # have it, as of wildAt: of connected clients, of kept sessions
+	wildAt       int
 	// answered is the newest one that the broker has taken, or that it does not
 	// answer. It is the retained one again when the broker refuses the last.
 	answered keeping
@@ -248,6 +257,7 @@ type message struct {
 	until   time.Time // a delivery after it is of another message
 	unsure  bool      // another client published the same
 	hearers []*link   // by unknown only: a link gets a message once
+	unheard *problem  // nobody was there to hear it
 }
 
 type packet struct {
@@ -269,6 +279,8 @@ type packet struct {
 	head    []byte
 	info    string
 	stored  bool
+	number  uint16   // on the wire, of a PUBLISH
+	late    *problem // no answer in time
 }
 
 type sub struct {
@@ -301,8 +313,10 @@ func newRecorder(project string, maxMessages int) *recorder {
 		caps:    caps{messages: maxMessages, packets: 5000, links: 200, clients: 2000, topics: 10_000},
 		purges:  map[owner]int64{},
 		pace:    paceStart,
+		ears:    newListeners(),
 		clients: map[string]*client{}, topics: map[string]*topic{}, ties: map[tie]*message{}, wills: map[willKey][]*link{}, online: map[*link]bool{}}
 	r.dirtyClients, r.dirtyLinks, r.dirtyTopics = map[*client]bool{}, map[*link]bool{}, map[*topic]bool{}
+	r.emptyProblems()
 	return r
 }
 
@@ -362,18 +376,26 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 		c = &client{id: r.lastClient, name: name, first: l.at, since: l.at, last: l.at}
 		r.clients[name] = c
 	}
+	if c.open > 0 {
+		for o := range r.online {
+			if o.client == c {
+				o.rival = l
+			}
+		}
+	}
 	c.source, c.ws, c.tls = l.source, l.ws, l.tls
 	c.links++
 	c.open++
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
 	r.lastLink++
-	l.id, l.client, l.last = r.lastLink, c, l.at
+	l.id, l.client, l.last, l.said = r.lastLink, c, l.at, l.at
 	l.waiting, l.asked, l.filters = map[ackKey]*packet{}, map[uint16][]mqttwire.Filter{}, map[string]sub{}
 	r.online[l] = true
 	if i := first.Connect; first.Type == mqttwire.Connect && i != nil {
 		l.connect, l.keepAlive, l.login = i, i.KeepAlive, clean(i.Username)
 		l.version = versions[i.Version]
 		c.version, c.login = l.version, l.login
+		l.sticky = keepsSession(first)
 		if w := i.Will; w != nil {
 			l.will = &willKey{w.Topic, sha256.Sum256(w.Content), int64(len(w.Content))}
 			r.wills[*l.will] = append(r.wills[*l.will], l)
@@ -421,6 +443,9 @@ func (r *recorder) row(l *link, f frame) {
 	if f.at.After(l.last) {
 		l.last = f.at
 	}
+	if f.packet.Dir == mqttwire.Up && f.at.After(l.said) {
+		l.said = f.at
+	}
 	if f.at.After(c.last) {
 		c.last = f.at
 	}
@@ -454,7 +479,7 @@ func (r *recorder) row(l *link, f frame) {
 	case mqttwire.Connack:
 		if p.Err == nil {
 			row.bad = p.Codes[0] != 0
-			r.connack(l, f)
+			r.connack(l, f, row)
 		}
 		if f.ours {
 			i.Note = map[string]any{"by": "buggregator"}
@@ -467,7 +492,7 @@ func (r *recorder) row(l *link, f frame) {
 	case mqttwire.Suback:
 		i.Note = map[string]any{"codes": toInts(p.Codes)}
 		if p.Err == nil {
-			row.code, row.bad = r.suback(l, f)
+			row.code, row.bad = r.suback(l, f, row)
 		}
 	case mqttwire.Disconnect:
 		if p.Err != nil {
@@ -510,11 +535,16 @@ func (r *recorder) packet(l *link, at time.Time, dir mqttwire.Direction, kind st
 	return p
 }
 
-func (r *recorder) connack(l *link, f frame) {
+func (r *recorder) connack(l *link, f frame, row *packet) {
 	p := f.packet
 	if code := p.Codes[0]; code != 0 {
 		l.client.refused++
 		l.refusal, l.reason = &code, p.Props.Text(mqttwire.ReasonString)
+		by := "broker"
+		if f.ours {
+			by = "buggregator"
+		}
+		r.refused(row, code, by, l.reason, "")
 		return
 	}
 	if s, ok := p.Props.Num(mqttwire.ServerKeepAlive); ok {
@@ -526,6 +556,7 @@ func (r *recorder) connack(l *link, f frame) {
 	l.taken, l.session = true, p.SessionPresent
 	l.client.live++
 	l.client.since = f.at
+	r.ears.taken(l)
 }
 
 func (r *recorder) subscribe(l *link, f frame) {
@@ -533,6 +564,7 @@ func (r *recorder) subscribe(l *link, f frame) {
 		name := clean(s.Name)
 		if f.packet.Type == mqttwire.Unsubscribe {
 			delete(l.filters, name)
+			r.ears.remove(l, name)
 			r.subs = append(r.subs, sub{link: l, filter: name, gone: true})
 			continue
 		}
@@ -541,6 +573,7 @@ func (r *recorder) subscribe(l *link, f frame) {
 		}
 		l.filters[name] = sub{link: l, filter: name, qos: s.QoS, at: f.at}
 		r.subs = append(r.subs, l.filters[name])
+		r.ears.add(l, name)
 	}
 	if f.packet.Type == mqttwire.Subscribe && len(l.asked) < maxSubs {
 		l.asked[f.packet.ID] = f.packet.Filters
@@ -548,7 +581,7 @@ func (r *recorder) subscribe(l *link, f frame) {
 }
 
 // suback returns the first refusal, else no code.
-func (r *recorder) suback(l *link, f frame) (code *uint8, bad bool) {
+func (r *recorder) suback(l *link, f frame, row *packet) (code *uint8, bad bool) {
 	asked := l.asked[f.packet.ID]
 	delete(l.asked, f.packet.ID)
 	for i, granted := range f.packet.Codes {
@@ -562,6 +595,10 @@ func (r *recorder) suback(l *link, f frame) (code *uint8, bad bool) {
 			continue
 		}
 		name := clean(asked[i].Name)
+		if granted >= 0x80 {
+			r.ears.remove(l, name)
+			r.refused(row, granted, "broker", f.packet.Props.Text(mqttwire.ReasonString), name)
+		}
 		if _, has := l.filters[name]; has {
 			l.filters[name] = sub{link: l, filter: name, qos: asked[i].QoS, granted: &granted, at: f.at}
 			r.subs = append(r.subs, l.filters[name])
@@ -583,7 +620,13 @@ func (r *recorder) answered(l *link, f frame) {
 	p.ack, p.code = &took, &code
 	if code >= 0x80 {
 		p.bad = true
+		by := "broker"
+		if p.dir == mqttwire.Down {
+			by = "app"
+		}
+		r.refused(p, code, by, f.packet.Props.Text(mqttwire.ReasonString), "")
 	}
+	r.answeredLate(p, took)
 	if p.dir == mqttwire.Up {
 		l.ackN++
 		l.ackTime += took
@@ -628,12 +671,15 @@ func (r *recorder) publish(l *link, f frame, row *packet) {
 	row.topic = t
 	if p.QoS > 0 {
 		l.waiting[ackKey{p.Dir, p.ID}] = row
+		row.number = p.ID
+		r.unanswered = append(r.unanswered, row)
 	}
 	if p.Dir == mqttwire.Down {
 		l.client.recv++
 		m := r.source(l, f, key)
 		row.message, row.unsure = m, m.unsure
 		m.heard++
+		r.heardAfterAll(l, m)
 		if m.stored {
 			r.heard = append(r.heard, m)
 		}
@@ -654,6 +700,7 @@ func (r *recorder) publish(l *link, f frame, row *packet) {
 	}
 	m.unsure = before != nil && (before.client != l.client || before.unsure)
 	row.message = m
+	r.checkHeard(row)
 	if p.Retain {
 		t.retained = keepingAfter(m)
 		if p.QoS == 0 {
@@ -691,6 +738,7 @@ func (r *recorder) source(l *link, f frame, key tie) *message {
 		}
 		r.dropWill(sender)
 		sender.willSent = f.at
+		r.willSeen(sender)
 		if !r.dirtyLinks[sender] { // its row may be deleted by now, and must not come back
 			r.updates.wills = append(r.updates.wills, sender)
 		}
@@ -805,6 +853,7 @@ func (r *recorder) end(l *link, f frame) {
 		if c.live--; c.live == 0 {
 			c.since = f.at
 		}
+		r.ears.ended(l)
 	}
 	c.broke = by == "network" || by == "broker"
 	if c.broke {
@@ -818,6 +867,7 @@ func (r *recorder) end(l *link, f frame) {
 			note["reason"] = l.reason
 		}
 		row.info = info{Note: note}.String()
+		r.closed(row)
 	}
 	if l.will == nil {
 		return
@@ -899,12 +949,14 @@ func (r *recorder) forget(now time.Time) {
 	for _, c := range oldest(silent, (*client).silentSince, clients) {
 		delete(r.clients, c.name)
 		c.gone = true
+		r.ears.forget(c.name)
 		r.goneClients = append(r.goneClients, c.id)
 		r.purgeClient(c.id)
 	}
 	if !moreTopics && !moreClients {
 		r.cutoff = time.Time{}
 	}
+	r.ears.trim(r.clients, r.caps.clients)
 }
 
 // toDrop is how many of the longest silent ones go now: those over the cap and
@@ -935,6 +987,7 @@ func (r *recorder) clear(project string) {
 	r.broken, r.tieLine = nil, nil
 	r.ties, r.topics = map[tie]*message{}, map[string]*topic{}
 	r.emptyBoard()
+	r.emptyProblems()
 	// The subscriptions of who is connected stay, and so do their changes.
 	subs := slices.DeleteFunc(r.subs, func(b sub) bool { return !r.online[b.link] })
 	r.changes = changes{dirtyClients: map[*client]bool{}, dirtyLinks: map[*link]bool{}, dirtyTopics: map[*topic]bool{}, cleared: r.cleared, updates: updates{subs: subs}}
