@@ -146,6 +146,12 @@ func TestTLS_NoPort(t *testing.T) {
 		t.Errorf("without the other port: %v, %q", err, m.front.tls.whyNot)
 	}
 	m.Close()
+
+	for _, cfg := range []Config{{TLSAddr: ":0"}, {Addr: ":0", TLSAddr: ":0", Upstream: "no address"}} {
+		if _, why := New(cfg).listeningTLS(); why != "no_mqtt_port" {
+			t.Errorf("%+v: %v", cfg, why)
+		}
+	}
 }
 
 // The proxy serves the certificate; without it this module does.

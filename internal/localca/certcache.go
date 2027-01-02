@@ -3,6 +3,7 @@ package localca
 import (
 	"container/list"
 	"crypto/tls"
+	"strings"
 	"sync"
 	"time"
 )
@@ -74,10 +75,10 @@ type Hosts struct {
 
 func NewHosts(ca *Store) *Hosts { return &Hosts{ca: ca} }
 
-// Cert returns the certificate of host, which also has the other names. They
-// must be the same each time.
+// Cert returns the certificate of host, which also has the other names.
 func (h *Hosts) Cert(host string, also ...string) (*tls.Certificate, error) {
-	if cert := h.cache.get(host); cert != nil {
+	key := strings.Join(append([]string{host}, also...), " ")
+	if cert := h.cache.get(key); cert != nil {
 		return cert, nil
 	}
 	ca, err := h.ca.Get()
@@ -88,6 +89,6 @@ func (h *Hosts) Cert(host string, also ...string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	h.cache.put(host, cert)
+	h.cache.put(key, cert)
 	return cert, nil
 }

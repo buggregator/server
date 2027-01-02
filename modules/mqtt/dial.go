@@ -19,6 +19,9 @@ import (
 	"github.com/buggregator/server/v2/internal/mqttwire"
 )
 
+// certificateWait: a broker far away answers in less.
+const certificateWait = 500 * time.Millisecond
+
 var (
 	errNoWebSocket = errors.New("no WebSocket there") // but something answers
 	errTLS         = errors.New("no TLS connection")
@@ -71,12 +74,34 @@ func (to remote) dialTLS(ctx context.Context, network, addr string) (net.Conn, e
 		config = to.tls.Clone()
 	}
 	config.ServerName, _, _ = net.SplitHostPort(addr)
-	over := tlsConn{tls.Client(c, config)}
-	if err := over.HandshakeContext(ctx); err != nil {
+	asked := false // for a certificate of ours, and there is none
+	config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		asked = true
+		return new(tls.Certificate), nil
+	}
+	over := tlsConn{Conn: tls.Client(c, config)}
+	err = over.HandshakeContext(ctx)
+	if err == nil && asked && over.ConnectionState().Version == tls.VersionTLS13 {
+		err = over.refused()
+	}
+	if err != nil {
 		c.Close()
 		return nil, fmt.Errorf("%w: %w", errTLS, err)
 	}
 	return over, nil
+}
+
+// refused waits a moment for the other side to say that it needs a certificate:
+// in TLS 1.3 it does so after the handshake. A broker that only asks for one is
+// silent, it speaks after CONNECT.
+func (c tlsConn) refused() error {
+	_ = c.SetReadDeadline(time.Now().Add(certificateWait))
+	_, err := c.Conn.Read(make([]byte, 1))
+	_ = c.SetReadDeadline(time.Time{})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil
+	}
+	return err
 }
 
 // tlsConn is a TLS connection whose end is an end also when the other side
@@ -118,7 +143,7 @@ func dialWebSocket(ctx context.Context, to remote) (net.Conn, error) {
 	if errors.As(err, &in) {
 		err = in.Err
 	}
-	if errors.Is(err, io.EOF) { // the port of plain MQTT, most likely
+	if errors.Is(err, io.EOF) && !errors.Is(err, errTLS) { // the port of plain MQTT, most likely
 		return nil, fmt.Errorf("%w: the connection was ended without an answer", errNoWebSocket)
 	}
 	return nil, err

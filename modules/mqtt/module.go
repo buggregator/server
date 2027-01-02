@@ -107,6 +107,8 @@ func New(cfg Config) *Module {
 	to := &remote{Address: addr}
 	if addr.TLS {
 		to.tls, err = trust(cfg.UpstreamCA, cfg.UpstreamInsecure)
+	} else if cfg.UpstreamCA != "" {
+		slog.Warn("mqtt.upstream_ca has no effect: the link to the broker is without TLS; use mqtts:// or wss:// in mqtt.upstream")
 	}
 	m.upstream = &upstream{to: *to, changed: m.live.status}
 	if cfg.Addr == "" {
@@ -145,6 +147,9 @@ func (m *Module) OnInit(db *sql.DB) error {
 // the port already: Buggregator starts all the same.
 func (m *Module) TCPServers() []tcp.ServerConfig {
 	if m.front == nil {
+		if m.cfg.TLSAddr != "" {
+			slog.Warn("mqtt over TLS: the port stays closed, as the one without TLS (mqtt.addr) is not open", "why", m.why)
+		}
 		return nil
 	}
 	list := []tcp.ServerConfig{{Name: "mqtt", Address: m.cfg.Addr, Starter: m.front, Optional: true}}

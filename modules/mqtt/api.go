@@ -190,8 +190,11 @@ func (m *Module) listening() (bool, any, any) {
 
 // listeningTLS is the port for TLS, and why there is none.
 func (m *Module) listeningTLS() (port, why any) {
-	if m.front == nil || m.cfg.TLSAddr == "" {
+	if m.cfg.TLSAddr == "" {
 		return nil, "off"
+	}
+	if m.front == nil {
+		return nil, "no_mqtt_port"
 	}
 	m.front.mu.Lock()
 	defer m.front.mu.Unlock()
