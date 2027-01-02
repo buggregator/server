@@ -32,7 +32,7 @@ type remote struct {
 
 // trust reads what an upstream over TLS is to be trusted by.
 func trust(file string, insecure bool) (*tls.Config, error) {
-	c := &tls.Config{InsecureSkipVerify: insecure} // only when the person has said so
+	c := &tls.Config{InsecureSkipVerify: insecure} //nolint:gosec // only when the person has said so
 	if file == "" {
 		return c, nil
 	}
