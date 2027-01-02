@@ -110,11 +110,11 @@ func TestAPI_Topic(t *testing.T) {
 	is(t, one, `"t"`, "topic", "name")
 	is(t, one, `["","on","deep.t","deep.deeper.x","old"]`, "numbers")
 	is(t, one, `null`, "listeners")
-	is(t, one, fmt.Sprintf(`[{"client":"a","client_id":%s,"by":"link","count":2},{"client":"b","client_id":%[2]s,"by":"link","count":1},{"client":"b","client_id":%[2]s,"by":"will","count":1}]`,
+	is(t, one, fmt.Sprintf(`[{"client":"a","client_id":%s,"source":"app","by":"link","count":2},{"client":"b","client_id":%[2]s,"source":"app","by":"link","count":1},{"client":"b","client_id":%[2]s,"source":"app","by":"will","count":1}]`,
 		s.id("a"), s.id("b")), "senders")
 
 	list := s.api("GET", "topics/"+s.topicID("t")+"/messages", 200)
-	is(t, list, fmt.Sprintf(`{"client":"b","client_id":%s,"by":"will","sure":true}`, s.id("b")), "data", 0, "from")
+	is(t, list, fmt.Sprintf(`{"client":"b","client_id":%s,"source":"app","by":"will","sure":true}`, s.id("b")), "data", 0, "from")
 	is(t, list, `"offline"`, "data", 0, "text")
 	if _, err := s.db.Exec(`UPDATE mqtt_packets SET sure = 0 WHERE dir = 'down'`); err != nil {
 		t.Fatal(err)

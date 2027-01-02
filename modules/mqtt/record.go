@@ -111,6 +111,7 @@ type owner struct {
 type client struct {
 	id                       int64
 	name                     string
+	source                   string // of its last link
 	version, login           string
 	live                     int // links the broker has taken
 	since                    time.Time
@@ -127,8 +128,13 @@ type client struct {
 // link is one connection. The front makes it with addr and at, the rest is the
 // recorder's.
 type link struct {
-	addr string
-	at   time.Time
+	addr   string
+	at     time.Time
+	source string
+
+	// Of Buggregator itself only, and the front's.
+	next   *sending // the message that comes
+	secret int      // bytes at the end of CONNECT that nobody is to see
 
 	held []frame // before the client has a name
 
@@ -329,6 +335,7 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 		c = &client{id: r.lastClient, name: name, first: l.at, since: l.at, last: l.at}
 		r.clients[name] = c
 	}
+	c.source = l.source
 	c.links++
 	c.open++
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
@@ -590,6 +597,9 @@ func (r *recorder) publish(l *link, f frame, row *packet) {
 		return
 	}
 	m := r.message(f, key, "link", l.client, tieTime)
+	if f.sending != nil {
+		f.sending.id = m.id
+	}
 	m.unsure = before != nil && (before.client != l.client || before.unsure)
 	row.message = m
 	if p.Retain {

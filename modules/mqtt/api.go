@@ -68,6 +68,8 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	mux.Handle("GET /api/mqtt/topics/{id}/messages", answer(m.listMessages, "q", "limit", "before", "after"))
 	mux.Handle("GET /api/mqtt/topics/{id}/numbers", answer(m.listNumbers, "field", "range"))
 	mux.Handle("GET /api/mqtt/messages/{id}", answer(m.getMessage))
+	mux.Handle("POST /api/mqtt/publish", answer(m.publish))
+	mux.Handle("POST /api/mqtt/publish/clear", answer(m.clearRetained))
 	mux.Handle("DELETE /api/mqtt/messages", answer(m.deleteAll, "project"))
 }
 
@@ -78,7 +80,10 @@ func (e inputError) Error() string { return string(e) }
 
 func writeError(w http.ResponseWriter, err error) {
 	var bad inputError
+	var not *notSent
 	switch {
+	case errors.As(err, &not):
+		apierror.WriteKind(w, not.text, not.status, not.kind)
 	case errors.As(err, &bad):
 		apierror.Write(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, sql.ErrNoRows):
@@ -208,7 +213,7 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		"address":  map[string]any{"port": port, "tls_port": nil, "ws_path": nil},
 		"upstream": m.upstream.json(), "password": way == "broker" && m.cfg.Username+m.cfg.Password != "", "open_to_network": open,
 		"clients": clients, "online": online, "topics": topics, "messages": messages, "dropped": m.queue.Dropped(),
-		"publish": false, "rules_on": 0, "problems": 0, // not built yet
+		"publish": m.cfg.Publish, "rules_on": 0, "problems": 0, // the last two are not built yet
 		"max_messages": m.cfg.MaxMessages, "max_size_mb": m.cfg.MaxSizeMB, "stored_bytes": stored,
 	}, nil
 }
@@ -258,7 +263,7 @@ func (m *Module) clients(ctx context.Context, where string, limit int, args ...a
 		if online {
 			state = "online"
 		}
-		if third != 0 && now.Sub(time.UnixMilli(third)) <= loopTime {
+		if third != 0 && source == sourceApp && now.Sub(time.UnixMilli(third)) <= loopTime {
 			state = "loop"
 		}
 		hosts := []string{}
@@ -495,6 +500,7 @@ type packetRow struct {
 	linkEnded         bool
 	by, sender        sql.NullString
 	senderID          sql.NullInt64
+	source            sql.NullString // of the sender
 	version           string
 	info              info
 }
@@ -505,7 +511,7 @@ func (m *Module) packets(ctx context.Context, tail string, args ...any) (list []
 		p := &packetRow{}
 		var raw string
 		if err := rows.Scan(&p.id, &p.link, &p.at, &p.dir, &p.kind, &p.bad, &p.topic, &p.topicID, &p.message, &p.start, &p.sig, &p.size, &p.qos, &p.retain,
-			&p.again, &p.ack, &p.code, &p.sure, &raw, &p.linkEnded, &p.version, &p.by, &p.senderID, &p.sender); err != nil {
+			&p.again, &p.ack, &p.code, &p.sure, &raw, &p.linkEnded, &p.version, &p.by, &p.senderID, &p.sender, &p.source); err != nil {
 			return err
 		}
 		if raw != "" {
@@ -514,7 +520,7 @@ func (m *Module) packets(ctx context.Context, tail string, args ...any) (list []
 		list = append(list, p)
 		return nil
 	}, `SELECT p.id, p.link_id, p.at, p.dir, p.type, p.bad, t.name, p.topic_id, m.id, m.start, m.kind, p.size, p.qos, p.retain,
-		p.again, p.ack_us, p.code, p.sure, p.info, l.id IS NULL OR l.ended_at IS NOT NULL, COALESCE(l.version, ''), m.by, m.client_id, c.name
+		p.again, p.ack_us, p.code, p.sure, p.info, l.id IS NULL OR l.ended_at IS NOT NULL, COALESCE(l.version, ''), m.by, m.client_id, c.name, c.source
 		FROM mqtt_packets p LEFT JOIN mqtt_topics t ON t.id = p.topic_id LEFT JOIN mqtt_messages m ON m.id = p.message_id
 		LEFT JOIN mqtt_links l ON l.id = p.link_id LEFT JOIN mqtt_clients c ON c.id = m.client_id WHERE `+tail, args...)
 	return list, err
@@ -552,7 +558,7 @@ func (p *packetRow) json() map[string]any {
 			if p.sender.Valid {
 				client, id = p.sender.String, p.senderID.Int64
 			}
-			out["from"] = map[string]any{"client": client, "client_id": id, "by": p.by.String, "sure": p.sure}
+			out["from"] = map[string]any{"client": client, "client_id": id, "source": nullText(p.source), "by": p.by.String, "sure": p.sure}
 		}
 	} else if p.code.Valid {
 		note["code"] = p.code.Int64

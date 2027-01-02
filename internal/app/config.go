@@ -152,11 +152,13 @@ type MQTTConfig struct {
 	// Upstream: the broker everything is passed on to, host:port or
 	// mqtt://host:port. Without it Buggregator is the broker.
 	Upstream string `yaml:"upstream"`
-	// Username and Password: what apps must give to Buggregator as the broker.
-	// Without them it asks nobody.
+	// Username and Password: what apps must give to Buggregator as the broker;
+	// without them it asks nobody. To another broker Buggregator signs in with
+	// them for the messages it sends itself.
 	Username    string `yaml:"username"`
 	Password    string `yaml:"password"`
 	Project     string `yaml:"project"`      // default: "default"
+	Publish     *bool  `yaml:"publish"`      // messages may be sent over the API, default true
 	MaxMessages int    `yaml:"max_messages"` // kept of one topic, default 1000
 	// MaxSizeMB: messages and packets together take this much at most, the
 	// oldest go first; default 128, 0 = no limit.
@@ -900,6 +902,7 @@ func LoadConfig() Config {
 	cfg.MQTT.Username = coalesce(os.Getenv("MQTT_USERNAME"), fileCfg.MQTT.Username)
 	cfg.MQTT.Password = coalesce(os.Getenv("MQTT_PASSWORD"), fileCfg.MQTT.Password)
 	cfg.MQTT.Project = coalesce(cfg.MQTT.Project, "default")
+	cfg.MQTT.Publish = new(envBool("MQTT_PUBLISH", fileCfg.MQTT.Publish == nil || *fileCfg.MQTT.Publish))
 	if cfg.MQTT.MaxMessages <= 0 {
 		cfg.MQTT.MaxMessages = 1000
 	}

@@ -27,8 +27,9 @@ var migrations embed.FS
 type Config struct {
 	Addr        string // where apps connect, "": nowhere
 	Upstream    string // the broker: host, host:port or mqtt://host:port; "": Buggregator is
-	Username    string // what apps must give to Buggregator as the broker, "": any name
+	Username    string // what apps must give to Buggregator as the broker, "": any name; it signs in with it itself
 	Password    string
+	Publish     bool // messages may be sent over the API
 	Project     string
 	MaxMessages int // kept of one topic
 	MaxSizeMB   int // of messages and packets together, 0: any size
@@ -49,6 +50,7 @@ type Module struct {
 	upstream    *upstream // nil: Buggregator is the broker, or there is none
 	live        *live
 	feed        *feed
+	sender      *sender
 	broadcaster module.Broadcaster
 }
 
@@ -71,6 +73,7 @@ func New(cfg Config) *Module {
 	}
 	m := &Module{cfg: cfg}
 	m.live = &live{m: m}
+	m.sender = newSender(m)
 	m.feed = &feed{m: m, quiet: cardQuiet, waiting: map[string]waitingCard{}, told: map[string]toldCard{}}
 	if strings.TrimSpace(cfg.Upstream) == "" {
 		if cfg.Addr == "" {
@@ -109,6 +112,11 @@ func (m *Module) OnInit(db *sql.DB) error {
 	if err := m.rec.restore(context.Background(), db); err != nil {
 		return fmt.Errorf("mqtt: %w", err)
 	}
+	for _, c := range m.rec.clients {
+		if c.source == sourcePage { // one name for all runs, not a new client each time
+			m.sender.name = c.name
+		}
+	}
 	m.queue = batch.New(10_000, 32<<20, 1000, 100*time.Millisecond, m.store)
 	m.goOn()
 	return nil
@@ -141,7 +149,7 @@ func (m *Module) record(f frame) bool {
 	size, must := 256, true
 	if p := f.packet; p != nil {
 		size += int(min(p.Size, mqttwire.MaxHeld))
-		must = p.Type != mqttwire.Publish && size < 64<<10
+		must = p.Type != mqttwire.Publish && size < 64<<10 || f.sending != nil
 	}
 	return m.queue.Put(f, size, must)
 }
