@@ -185,7 +185,8 @@ const verifier = "verifier-zebra-quartz-verifier-zebra-quartz-44"
 
 func (s *stand) signAgent() *signAgent {
 	s.t.Helper()
-	a := &signAgent{s: s, back: "http://127.0.0.1:41999/callback?a=1"}
+	// A port the system gives to no test server by chance: that would be ours.
+	a := &signAgent{s: s, back: "http://127.0.0.1:21999/callback?a=1"}
 	_, a.about = s.visit("GET", s.url+aboutServerPath+"/mcp/shop", "", "")
 	check(s.t, a.about, s.url+"/mcp/shop", "resource")
 	issuer, _ := at(a.about, "authorization_servers", 0).(string)
@@ -217,7 +218,7 @@ func (a *signAgent) browse(address string) (path []string, last *http.Response) 
 	a.s.t.Helper()
 	for range 5 {
 		path = append(path, address)
-		if strings.HasPrefix(address, "http://127.0.0.1:41999/") {
+		if strings.HasPrefix(address, "http://127.0.0.1:21999/") {
 			return path, nil
 		}
 		last, _ = a.s.visit("GET", address, "", "")
@@ -368,7 +369,7 @@ func TestSignIn_TheCode(t *testing.T) {
 	}
 	good := a.address()
 	for what, change := range map[string][2]string{
-		"another path": {"%2Fcallback", "%2Fother"}, "another host": {"127.0.0.1%3A41999", "evil.example"}, "localhost for 127.0.0.1": {"redirect_uri=http%3A%2F%2F127.0.0.1", "redirect_uri=http%3A%2F%2Flocalhost"},
+		"another path": {"%2Fcallback", "%2Fother"}, "another host": {"127.0.0.1%3A21999", "evil.example"}, "localhost for 127.0.0.1": {"redirect_uri=http%3A%2F%2F127.0.0.1", "redirect_uri=http%3A%2F%2Flocalhost"},
 		"no PKCE": {"code_challenge_method=S256", "code_challenge_method=plain"}, "another client": {"client_id=client-", "client_id=x-"}, "a token at once": {"response_type=code", "response_type=token"},
 	} {
 		bad := strings.Replace(good, change[0], change[1], 1)
@@ -386,12 +387,12 @@ func TestSignIn_TheCode(t *testing.T) {
 	stays("a way back nobody waits for", a.server["issuer"].(string)+"/callback?code=x&state=y")
 	u, _ := url.Parse(path[3])
 	code := u.Query().Get("code")
-	a.back = "http://127.0.0.1:41999/other"
+	a.back = "http://127.0.0.1:21999/other"
 	if resp, got := a.change(code); resp.StatusCode != 400 || got["error"] != "invalid_grant" {
 		t.Errorf("the code for another address: %d %v", resp.StatusCode, got)
 	}
 
-	a.back = "http://127.0.0.1:41999/callback?a=1"
+	a.back = "http://127.0.0.1:21999/callback?a=1"
 	first, _ := s.visit("GET", a.address(), "", "")
 	second, _ := s.visit("GET", first.Header.Get("Location"), "", "")
 	s.m.signs.mu.Lock()
@@ -438,10 +439,10 @@ func TestSignIn_BackToUs(t *testing.T) {
 		}
 	}
 	// Who asked for the page may have named another host than the browser does.
-	a.back = "http://127.0.0.1:41999/mock/x"
+	a.back = "http://127.0.0.1:21999/mock/x"
 	page, _ := s.visit("GET", a.address(), "", "")
 	signIn, _ := s.visit("GET", page.Header.Get("Location"), "", "")
-	s.m.SetOwnPort(func(port int) bool { return port == 41999 })
+	s.m.SetOwnPort(func(port int) bool { return port == 21999 })
 	if resp, _ := s.visit("GET", signIn.Header.Get("Location"), "", ""); resp.StatusCode != 400 || resp.Header.Get("Location") != "" {
 		t.Errorf("the code goes on: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}

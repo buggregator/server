@@ -51,7 +51,7 @@ func TestSignIn_WhoseStep(t *testing.T) {
 	g.mu.Lock()
 	clear(g.clients)
 	g.mu.Unlock()
-	b.back = "http://127.0.0.1:41999/other"
+	b.back = "http://127.0.0.1:21999/other"
 	b.register(b.back)
 	codeB, codeA := b.arrive().Get("code"), a.arrive().Get("code")
 	s.signAgent()
@@ -287,6 +287,33 @@ func TestSignIn_ClearedAndFlooded(t *testing.T) {
 	if s.m.signs.list[len(s.m.signs.list)-1].client != "" {
 		t.Error("the id of a stranger is kept")
 	}
+}
+
+// The step is known as the agent's, or a stranger's, also when it fails early.
+func TestSignIn_WhoseFailedStep(t *testing.T) {
+	g := newSignShop(t)
+	s := newStand(t, g.config())
+	a := s.signAgent()
+	a.register(a.back)
+	a.browse(a.address() + "&state=2")
+	s.wantSignIns("a parameter twice", "sign_in failed: about_server about_sign_in register browser!wrong_request")
+	a.change(a.arrive().Get("code"))
+	b := s.signAgent()
+	b.register(b.back)
+
+	g.signInAt = upstream(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	s.m.signs.mu.Lock()
+	clear(s.m.signs.known)
+	s.m.signs.mu.Unlock()
+	b.browse(b.address())
+	for i := range 20 {
+		id := "&client_id=x" + fmt.Sprint(i)
+		s.visit("POST", a.server["token_endpoint"].(string), "application/x-www-form-urlencoded", "grant_type=refresh_token&refresh_token=x"+id)
+		s.visit("GET", a.server["authorization_endpoint"].(string)+"?response_type=code"+id, "", "")
+	}
+	s.wantSignIns("one of each for the strangers", "sign_in failed: browser!no_sign_in", "refresh failed: token!no_sign_in",
+		"sign_in failed: about_server about_sign_in register browser!no_sign_in",
+		"sign_in done: browser back token", "sign_in failed: about_server about_sign_in register browser!wrong_request")
 }
 
 func TestUnsaid(t *testing.T) {

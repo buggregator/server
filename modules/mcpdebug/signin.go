@@ -428,6 +428,11 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 	if err != nil {
 		return &signInError{http.StatusBadRequest, "invalid_request", "the address cannot be read", stuckWrongRequest}
 	}
+	client, back := q.Get("client_id"), q.Get("redirect_uri")
+	s.note.scope, s.note.back = q.Get("scope"), back
+	if err := m.noteClient(s, client); err != nil {
+		return err
+	}
 	if err := repeated(q); err != nil {
 		return err
 	}
@@ -435,8 +440,6 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 	if err != nil {
 		return err
 	}
-	client, back := q.Get("client_id"), q.Get("redirect_uri")
-	s.note.client, s.note.scope, s.note.back = client, q.Get("scope"), back
 	known, err := m.signInClient(s, client, real.Issuer)
 	switch {
 	case err != nil:
@@ -550,16 +553,19 @@ func (m *Module) signInToken(w http.ResponseWriter, s *signInStep) error {
 	if err != nil {
 		return &signInError{http.StatusBadRequest, "invalid_request", "the request is no form", stuckWrongRequest}
 	}
-	if err := repeated(q); err != nil {
-		return err
-	}
 	client := q.Get("client_id")
 	if user, _, ok := s.r.BasicAuth(); ok && client == "" {
 		if client, err = url.QueryUnescape(user); err != nil {
 			client = user
 		}
 	}
-	s.form, s.note.client, s.note.refresh = q, client, q.Get("grant_type") == "refresh_token"
+	s.form, s.note.refresh = q, q.Get("grant_type") == "refresh_token"
+	if err := m.noteClient(s, client); err != nil {
+		return err
+	}
+	if err := repeated(q); err != nil {
+		return err
+	}
 	real, err := m.realSignIn(s, false)
 	if err != nil {
 		return err
@@ -621,6 +627,17 @@ type signInClient struct {
 }
 
 var errClientNotKnown = &signInError{http.StatusBadRequest, "invalid_client", "the agent did not register through Buggregator: let it forget this sign-in and sign in again. A client id of your own does not work here", stuckClientNotKnown}
+
+// noteClient says whose step it is before anything can fail: an id that is not
+// registered here, with any sign-in server, is a stranger's and is not noted.
+func (m *Module) noteClient(s *signInStep, client string) error {
+	var known bool
+	err := m.db.QueryRowContext(s.r.Context(), `SELECT EXISTS (SELECT 1 FROM mcp_signin_clients WHERE server_id = ? AND client_id = ?)`, s.id, client).Scan(&known)
+	if known {
+		s.note.client = client
+	}
+	return err
+}
 
 func (m *Module) signInClient(s *signInStep, client, issuer string) (c signInClient, err error) {
 	var list string
