@@ -180,12 +180,12 @@ func (p *pages) hash() string {
 
 // listRow is a list for the writer.
 type listRow struct {
-	ServerID, Kind, Target, Hash, By, Client string
-	Seen                                     time.Time
-	Count                                    int
-	Size                                     sql.NullInt64
-	Content, Cut                             bool
-	Items                                    string
+	ServerID, Kind, Target, Hash, By, Client, Version string
+	Seen                                              time.Time
+	Count                                             int
+	Size                                              sql.NullInt64
+	Content, Cut                                      bool
+	Items                                             string
 }
 
 // listed takes a page of a list, and stores the list when it was the last.
@@ -246,7 +246,7 @@ func (l *link) putList(kind *listKind, p *pages, client string, content bool) {
 	if stored == nil {
 		stored = []listItem{}
 	}
-	row := &listRow{ServerID: l.srv.row.ID, Kind: kind.name, Target: l.target, Hash: p.hash(), By: l.by(true), Client: client, Seen: l.now(),
+	row := &listRow{ServerID: l.srv.row.ID, Kind: kind.name, Target: l.target, Hash: p.hash(), By: l.by(true), Client: client, Version: l.srv.row.Version, Seen: l.now(),
 		Count: p.count, Size: sql.NullInt64{Int64: int64(p.size), Valid: !l.stripped}, Content: content, Cut: p.cut, Items: string(marshal(stored))}
 	if l.target == "" || l.target == l.srv.row.Target { // the address may be another by now
 		*kind.count(&l.srv.row.face) = sql.NullInt64{Int64: int64(p.count), Valid: true}
@@ -267,11 +267,11 @@ func (l *link) hasNone(kind *listKind) {
 // saveList stores a list, or that it was seen again, and lets go of the oldest
 // ones. The same entries may come with other sizes, or now with their contents.
 func saveList(ctx context.Context, tx *sql.Tx, l *listRow) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_lists (server_id, kind, target, hash, by, client, first_seen, last_seen, count, size, content, truncated, items)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (server_id, kind, target, hash) DO UPDATE SET by = excluded.by, client = excluded.client, last_seen = excluded.last_seen,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_lists (server_id, kind, target, hash, by, client, version, first_seen, last_seen, count, size, content, truncated, items)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (server_id, kind, target, hash) DO UPDATE SET by = excluded.by, client = excluded.client, version = excluded.version, last_seen = excluded.last_seen,
 			count = excluded.count, size = excluded.size, content = excluded.content, truncated = excluded.truncated, items = excluded.items`,
-		l.ServerID, l.Kind, l.Target, l.Hash, l.By, l.Client, millis(l.Seen), millis(l.Seen), l.Count, l.Size, l.Content, l.Cut, l.Items); err != nil {
+		l.ServerID, l.Kind, l.Target, l.Hash, l.By, l.Client, l.Version, millis(l.Seen), millis(l.Seen), l.Count, l.Size, l.Content, l.Cut, l.Items); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM mcp_lists WHERE rowid IN (SELECT id FROM (
@@ -363,7 +363,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		}
 		if kind == tools {
 			for i, it := range items {
-				data[i]["confirm"] = mcpwire.Destructive(it.Item) != false
+				data[i]["confirm"] = mcpwire.Destructive(it.Item) != false && srv.Transport != mockTransport
 			}
 		}
 		out["content"], out["truncated"], out["data"] = l.Content, l.Cut, data
