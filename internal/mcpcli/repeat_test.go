@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,11 @@ func TestRepeat_Program(t *testing.T) {
 	if calls() != "called read a.txt\n" {
 		t.Errorf("calls: %q", calls())
 	}
+	b.bug.mu.Lock()
+	if s := b.bug.sources; len(s) == 0 || slices.ContainsFunc(s, func(one string) bool { return one != "repeat" }) {
+		t.Errorf("recorded as calls of %q", s)
+	}
+	b.bug.mu.Unlock()
 	b.must("", "repeat", "c1", "-args", `{"path": "b.txt"}`)
 	if !strings.HasSuffix(calls(), "\ncalled read b.txt\n") {
 		t.Errorf("calls: %q", calls())

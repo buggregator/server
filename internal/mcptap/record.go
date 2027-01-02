@@ -81,7 +81,7 @@ func newRecorder(o *options, started time.Time, environ []string, stderr io.Writ
 		}}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.head = mcpwire.Frame{V: mcpwire.Version, Start: uuid.Must(uuid.NewV7()).String(), Seq: 1, At: started, Kind: mcpwire.Start,
-		Server: o.name, Project: o.project, PPID: os.Getppid(), Tap: o.version}
+		Server: o.name, Project: o.project, PPID: os.Getppid(), Tap: o.version, Source: o.source}
 	if o.names {
 		r.head.Content = "names"
 	}

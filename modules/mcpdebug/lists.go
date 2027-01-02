@@ -246,7 +246,7 @@ func (l *link) putList(kind *listKind, p *pages, client string, content bool) {
 	if stored == nil {
 		stored = []listItem{}
 	}
-	row := &listRow{ServerID: l.srv.row.ID, Kind: kind.name, Target: l.target, Hash: p.hash(), By: l.source, Client: client, Seen: l.now(),
+	row := &listRow{ServerID: l.srv.row.ID, Kind: kind.name, Target: l.target, Hash: p.hash(), By: l.by(true), Client: client, Seen: l.now(),
 		Count: p.count, Size: sql.NullInt64{Int64: int64(p.size), Valid: !l.stripped}, Content: content, Cut: p.cut, Items: string(marshal(stored))}
 	if l.target == "" || l.target == l.srv.row.Target { // the address may be another by now
 		*kind.count(&l.srv.row.face) = sql.NullInt64{Int64: int64(p.count), Valid: true}

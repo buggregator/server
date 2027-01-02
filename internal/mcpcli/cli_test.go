@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/buggregator/server/v2/internal/mcptap"
+	"github.com/buggregator/server/v2/internal/mcpwire"
 )
 
 // The test binary plays all programs: Claude Code («mcp …»), the tap, and
@@ -246,7 +247,8 @@ type bugg struct {
 	mu      sync.Mutex
 	servers []apiServer
 	told    []string
-	blind   bool // reaches no server
+	sources []string // of the programs started
+	blind   bool     // reaches no server
 	call    string
 }
 
@@ -287,7 +289,12 @@ func newBugg(t *testing.T) *bugg {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		if r.URL.Path == "/mcp/_tap" {
+		if r.URL.Path == mcpwire.Path {
+			var head mcpwire.Frame
+			if err := json.NewDecoder(r.Body).Decode(&head); err != nil {
+				t.Error(err)
+			}
+			g.sources = append(g.sources, head.Source)
 			_, _ = io.WriteString(w, `{"ok":true}`)
 			return
 		}
