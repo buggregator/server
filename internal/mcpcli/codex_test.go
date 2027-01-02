@@ -276,7 +276,7 @@ func TestAttach_SaysWhatIsHere(t *testing.T) {
 	if err == nil {
 		t.Error("nothing was attached")
 	}
-	b.has(said, "No program", "claude (Claude Code), codex (Codex), cursor (Cursor), vscode (VS Code)")
+	b.has(said, "No program", "claude (Claude Code), codex (Codex), cursor (Cursor), vscode (VS Code), copilot (GitHub Copilot)")
 	b.codexFile("[mcp_servers.a]\ncommand = \"a\"\n")
 	said, _ = b.run("", "attach")
 	b.has(said, "codex    Codex, MCP servers: 1", "buggregator mcp attach codex")
