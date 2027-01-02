@@ -210,6 +210,9 @@ func (r *recorder) closed(row *packet) {
 	if r.thrownOut(row) {
 		return // no loop besides
 	}
+	if l.nameless {
+		return // they may be many apps, each here once
+	}
 	c, host := l.client, hostOf(l.addr)
 	if c.broken = append(c.broken, brokenLink{l.at, host}); len(c.broken) < loopLinks {
 		return

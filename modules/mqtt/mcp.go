@@ -291,7 +291,7 @@ func (m *Module) subscriptions(ctx context.Context, client int64, most int, fits
 		client int64
 		filter string
 	}
-	seen, end := map[key]bool{}, time.Now().Add(agentFindTime)
+	seen, end := map[key]int{}, time.Now().Add(agentFindTime)
 	// In slices: a client may have many connections, and who writes waits.
 	for some := range slices.Chunk(clients, 50) {
 		of, ids := map[int64]subscriber{}, make([]any, len(some))
@@ -365,9 +365,12 @@ func (m *Module) subscriptions(ctx context.Context, client int64, most int, fits
 			}
 			for _, link := range part { // the newest of a client first
 				for _, s := range found[link] {
-					if k := (key{s.client, s.filter}); !seen[k] {
-						seen[k] = true
+					k := key{s.client, s.filter}
+					if i, has := seen[k]; !has {
+						seen[k] = len(list)
 						list = append(list, s)
+					} else if s.apart() && list[i].refused() {
+						list[i] = s // one of them was refused, another one may listen
 					}
 				}
 			}

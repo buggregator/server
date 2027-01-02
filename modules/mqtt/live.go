@@ -220,8 +220,16 @@ func (l *live) tellStatus(counted bool) {
 				return
 			}
 			data["problems"] = problems
-		} else if l.recount(); counted { // busy: again with the next tick
-			return
+		} else { // busy: again with the next tick
+			if !counted { // the pages have no number then, and get it even if it is the same
+				l.mu.Lock()
+				l.told = nil
+				l.mu.Unlock()
+			}
+			l.recount()
+			if counted {
+				return
+			}
 		}
 		to.Broadcast("events.project."+l.m.cfg.Project, StatusEvent, data)
 	}

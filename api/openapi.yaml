@@ -17646,7 +17646,7 @@ components:
             type: string
         listeners:
           type: array
-          description: "Clients with a subscription to the topic, also through `+` and `#`, the connected ones first. Only those connected through Buggregator are known. An offline one had it on its last connection."
+          description: "Clients with a subscription to the topic, also through `+` and `#`, the connected ones first. Only those connected through Buggregator are known. Apps of one host that gave no client id share one client, and one entry for a filter. An offline one had it on its last connection."
           items:
             type: object
             required:

@@ -191,6 +191,17 @@ func TestProblems_NoTwinsWithoutAName(t *testing.T) {
 	}
 }
 
+// Scripts without a name that leave without a goodbye are no loop: each may be
+// another one.
+func TestProblems_NoLoopWithoutAName(t *testing.T) {
+	s := newStand(t)
+	for range loopLinks + 1 {
+		s.app(4, "", options{}).c.Close()
+	}
+	s.until([]string{fmt.Sprint(loopLinks + 1)}, `SELECT breaks FROM mqtt_clients`)
+	s.until([]string{}, theProblems)
+}
+
 // In 5.0 the broker and the goodbye may say anew how long a session lasts.
 func TestProblems_SessionExpiryChanged(t *testing.T) {
 	hour, none := []byte{0x11, 0, 0, 14, 16}, []byte{0x11, 0, 0, 0, 0}
@@ -272,5 +283,62 @@ func TestSubscriptions_Pages(t *testing.T) {
 	plan := s.rows(`EXPLAIN QUERY PLAN SELECT link_id, filter, qos, granted, at FROM mqtt_subs WHERE link_id IN (1, 2, 3) AND (link_id > 0 OR filter > '') ORDER BY link_id, filter LIMIT 2000`)
 	if raw, _ := json.Marshal(plan); strings.Contains(string(raw), "TEMP B-TREE") || !strings.Contains(string(raw), "SEARCH") {
 		t.Errorf("the plan is %s", raw)
+	}
+}
+
+// An event without the number is followed by one with it, also when the number
+// is still the same: the pages do not know it any more.
+func TestProblems_NumberFollows(t *testing.T) {
+	b, n := newBroker(t), &notices{}
+	m := New(Config{Addr: "127.0.0.1:0", Upstream: b.ln.Addr().String()})
+	m.SetBroadcaster(n)
+	s := runStand(t, openDB(t), b, m)
+	last := func() string {
+		all := n.of(StatusEvent)
+		if len(all) == 0 {
+			return "nothing"
+		}
+		return fmt.Sprint(at(all[len(all)-1].data, "problems"))
+	}
+	wait := func(want string) {
+		t.Helper()
+		for end := time.Now().Add(6 * tickEvery); last() != want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("the last event says %q, want %q", last(), want)
+			}
+		}
+	}
+	m.live.recount()
+	wait("0")
+	run(t, s.db, `ALTER TABLE mqtt_muted RENAME TO away`)
+	m.live.status()
+	wait("<nil>")
+	run(t, s.db, `ALTER TABLE away RENAME TO mqtt_muted`)
+	wait("0")
+}
+
+// Of two apps without a name one was refused (the broker goes by their logins)
+// and one listens: the refusal does not hide the one that listens.
+func TestListeners_WithoutANameRefused(t *testing.T) {
+	for _, refused := range []string{"MIN", "MAX"} {
+		t.Run(refused, func(t *testing.T) {
+			s := newStand(t).missing()
+			s.app(4, "", options{}).subscribe("both")
+			s.app(4, "", options{}).subscribe("both")
+			s.app(4, "shop", options{}).publish("both", "1", 1)
+			s.until([]string{"2"}, `SELECT COUNT(*) FROM mqtt_subs WHERE granted = 1`)
+			s.until([]string{"1"}, `SELECT COUNT(*) FROM mqtt_messages`)
+			run(t, s.db, `UPDATE mqtt_subs SET granted = 128 WHERE link_id = (SELECT `+refused+`(link_id) FROM mqtt_subs)`)
+			listens := false
+			for _, l := range at(s.api("GET", "topics/"+s.topicID("both"), 200), "listeners").([]any) {
+				listens = listens || at(l, "code") == nil
+			}
+			if !listens {
+				t.Error("listeners: nobody listens")
+			}
+			if got := fmt.Sprint(at(s.ask("mqtt_topics", map[string]any{"topic": "both"}), "topics", 0, "subscribers")); got == "0" {
+				t.Error("mqtt_topics: no subscribers")
+			}
+		})
 	}
 }
