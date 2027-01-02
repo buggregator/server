@@ -354,7 +354,7 @@ func TestPortFollowsPlugin(t *testing.T) {
 	src := strings.ReplaceAll(portPlug(`"line"`, echo), "%PORT%", fmt.Sprint(n))
 	closed := func(what string, c *net.TCPConn) {
 		t.Helper()
-		if isOpen(n) {
+		if isOpen(n) || m.Listens(n) {
 			t.Errorf("%s: the port is open", what)
 		}
 		if _, err := c.Read(make([]byte, 1)); err == nil || strings.Contains(err.Error(), "timeout") {
@@ -370,6 +370,9 @@ func TestPortFollowsPlugin(t *testing.T) {
 		return c
 	}
 	c := connect()
+	if !m.Listens(n) || m.Listens(n+1) {
+		t.Error("whose port it is, is not known")
+	}
 	if v, err := m.turn("p", false); err != nil || v.Listen.Open {
 		t.Fatalf("%+v %v", v, err)
 	}

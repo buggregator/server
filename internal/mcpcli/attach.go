@@ -34,6 +34,7 @@ type change struct {
 	server string   // its name in Buggregator
 	known  bool     // Buggregator has it already
 	there  bool     // it answered us
+	signIn bool     // it wants a sign-in through the browser
 	tap    []string // what stands before the command of a program, its own name left out
 	forget func()   // takes an HTTP server out of Buggregator again
 }
@@ -232,15 +233,13 @@ func (c *cli) planHTTP(ch *change, known *[]apiServer) (why string) {
 	case likeKey(address) && !slices.Contains(c.only, ch.name):
 		return "its address seems to have a key in it, which Buggregator would store. If it is none: -only " + ch.name
 	case ch.was["oauth"] != nil:
-		return signIn
+		return "it wants a sign-in set up by hand (a client id or scopes of its own), which does not work through Buggregator"
 	}
 	ch.url = address
 	// Whoever wrote .mcp.json chose the address and the variables in it: nothing
 	// is sent there before the yes.
 	if ch.from != fromProject {
-		if why := ch.look(); why != "" {
-			return why
-		}
+		ch.look()
 	}
 
 	// The name in Buggregator: that of this address, else the first free one.
@@ -265,6 +264,9 @@ func (c *cli) planHTTP(ch *change, known *[]apiServer) (why string) {
 	ch.now = ch.was.with(map[string]any{"url": through})
 	ch.rec.URL = written
 	ch.shown = address + " will be reached as " + through
+	if ch.signIn {
+		ch.shown += "\n    " + signInAgain
+	}
 	if likeKey(address) {
 		ch.shown += "\n    Buggregator and " + statePath(c.home) + " store this address whole"
 	}
@@ -306,15 +308,31 @@ func likeKey(address string) bool {
 	return false
 }
 
-const signIn = "it wants a sign-in through the browser, which does not work through Buggregator"
-
-// look asks the server whether it is there, and why it is to be left alone.
-func (ch *change) look() (why string) {
+// look asks the server whether it is there and wants a sign-in.
+func (ch *change) look() {
 	status := look(ch.url, ch.was.text("type"))
-	if status == http.StatusUnauthorized && len(ch.was.strings("headers")) == 0 && ch.was["headersHelper"] == nil {
-		return signIn
-	}
+	ch.signIn = status == http.StatusUnauthorized && len(ch.was.strings("headers")) == 0 && ch.was["headersHelper"] == nil
 	ch.there = status != 0
+}
+
+// signsIn asks Buggregator whether an agent can sign in to the server through
+// it, else why not.
+func (c *cli) signsIn(ch *change) (why string) {
+	var about struct {
+		Register string `json:"registration_endpoint"`
+	}
+	path := "/mcp/" + ch.server
+	err := c.api.do(context.Background(), "GET", "/.well-known/oauth-protected-resource"+path, nil, nil)
+	if err == nil {
+		err = c.api.do(context.Background(), "GET", "/.well-known/oauth-authorization-server"+path+"/_auth", nil, &about)
+	}
+	const does = "it wants a sign-in through the browser, which does not work through Buggregator: "
+	switch {
+	case err != nil:
+		return does + err.Error()
+	case about.Register == "":
+		return does + "its sign-in server does not let agents register themselves"
+	}
 	return ""
 }
 
@@ -351,17 +369,23 @@ func look(address, kind string) int {
 	return status
 }
 
+const signInAgain = "it wants a sign-in through the browser: sign in once more in the agent after this, for the new address"
+
 // apply makes one change. why tells that it was not made, for a reason of the
 // server; an error ends the command.
 func (c *cli) apply(a agent, st *state, ch *change) (why string, err error) {
 	if ch.url != "" && ch.from == fromProject {
-		if why := ch.look(); why != "" {
-			return why, nil
-		}
+		ch.look()
 	}
 	if ch.url != "" && !ch.known {
 		if why, err = c.introduce(ch); why != "" || err != nil {
 			return why, err
+		}
+	}
+	if ch.signIn {
+		if why := c.signsIn(ch); why != "" {
+			ch.forget()
+			return why, nil
 		}
 	}
 	s, err := a.settings() // after all that takes time
@@ -376,7 +400,11 @@ func (c *cli) apply(a agent, st *state, ch *change) (why string, err error) {
 	if old := st.find(c.goos, s, ch.name); old != nil { // of an entry that is no more
 		st.drop(old)
 	}
-	return a.put(s, st, ch)
+	why, err = a.put(s, st, ch)
+	if why == "" && err == nil && ch.signIn && ch.from == fromProject { // the others were told before the yes
+		c.say("  %s: %s", ch.name, signInAgain)
+	}
+	return why, err
 }
 
 // introduce adds an HTTP server to Buggregator and looks whether it reaches it:

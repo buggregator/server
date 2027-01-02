@@ -87,7 +87,7 @@ func TestCursor_LeavesAlone(t *testing.T) {
 	project := b.put(filepath.Join(b.dir, ".cursor", "mcp.json"), `{"mcpServers": {"both": {"command": "theirs"}, "team": {"command": "team"}}}`)
 	said := b.must("", "attach", "cursor", "-yes")
 	b.has(said, "both: left as it is, it stands in "+project, "team: left as it is, it stands in "+project, "signed: left as it is, it wants a sign-in",
-		"browser: left as it is, it wants a sign-in", "var: left as it is, its address has a variable", "1 of 1 changed")
+		"browser: left as it is, it wants a sign-in", "var: left as it is, its address has a variable", "1 of 2 changed")
 }
 
 func TestCursor_Broken(t *testing.T) {

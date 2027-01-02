@@ -190,7 +190,7 @@ func TestAttach_LeavesAlone(t *testing.T) {
 	b.has(said, "browser: left as it is, it wants a sign-in", "inurl: left as it is, its address has a key", "invar: left as it is, its address has a key",
 		"inpath: left as it is, its address seems to have a key",
 		"localours: left as it is, it is Buggregator itself", "through: left as it is, it goes through Buggregator already", "unset: left as it is, its address needs SHOP_URL", `socket: left as it is, its type "ws"`, "ours: left as it is, it is Buggregator itself",
-		"bridge: left as it is, it is Buggregator itself", "-odd: left as it is", "empty: left as it is", "no: left as it is, you told Claude Code", "2 of 2 changed")
+		"bridge: left as it is, it is Buggregator itself", "-odd: left as it is", "empty: left as it is", "no: left as it is, you told Claude Code", "2 of 3 changed")
 	b.hasNot(said+strings.Join(b.bug.told, "")+b.read(statePath(b.home)), secret, "NjY0")
 	if got := b.local(); got["keyed"].text("url") != b.bug.url+"/mcp/keyed" || got["never"] == nil {
 		t.Errorf("after = %s", got)
@@ -462,6 +462,39 @@ func TestAttach_SendsNothingBeforeTheYes(t *testing.T) {
 	if len(b.local()) != 0 || len(b.bug.servers) != 0 {
 		t.Errorf("after = %s, %v", b.local(), b.bug.servers)
 	}
+}
+
+// A server with a sign-in through the browser goes through Buggregator when
+// agents can register themselves there; else it stays, and is not left behind.
+func TestAttach_SignIn(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		signs map[string]any
+		want  string
+		kept  int
+	}{
+		{map[string]any{"registration_endpoint": "http://x/register"}, "1 of 1 changed", 1},
+		{map[string]any{}, "does not let agents register themselves", 0},
+		{nil, "it says nothing of a sign-in", 0},
+	} {
+		b := newBox(t)
+		b.bug.signs = c.signs
+		b.setLocal(`{"far": {"type": "http", "url": "` + mcpServer(t, 401) + `"}}`)
+		said, _ := b.run("", "attach", "claude", "-yes")
+		b.has(said, "sign in once more", c.want)
+		if through := b.local()["far"].text("url") == b.bug.url+"/mcp/far"; through != (c.kept == 1) || len(b.bug.servers) != c.kept {
+			t.Errorf("%s: %s, %v", c.want, b.local(), b.bug.servers)
+		}
+	}
+}
+
+// Of a server in .mcp.json it is known only after the yes.
+func TestAttach_SignInOfProject(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.bug.signs = map[string]any{"registration_endpoint": "http://x/register"}
+	b.write(filepath.Join(b.dir, ".mcp.json"), `{"mcpServers": {"far": {"type": "http", "url": "`+mcpServer(t, 401)+`"}}}`)
+	b.has(b.must("", "attach", "claude", "-yes"), "far: it wants a sign-in through the browser: sign in once more", "1 of 1 changed")
 }
 
 func TestLikeKey(t *testing.T) {

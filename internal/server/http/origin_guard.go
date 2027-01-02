@@ -180,7 +180,7 @@ func sameOrLoopbackOrigin(origin, host string) bool {
 func guardedPath(p string) bool {
 	return strings.HasPrefix(p, "/api/") || p == "/api" ||
 		p == "/connection/websocket" || p == "/ws" ||
-		strings.HasPrefix(p, "/auth/") || mcpPath(p)
+		strings.HasPrefix(p, "/auth/") || mcpPath(p) || mcpSignIn(p)
 }
 
 // mqttUpgrade: MQTT over WebSocket, where a page could publish to the person's
@@ -192,6 +192,12 @@ func mqttUpgrade(r *http.Request) bool {
 // mcpPath: our own MCP server, or one of the person's behind the MCP debugger. A
 // page that reached those would act with the tools of an agent.
 func mcpPath(p string) bool { return p == "/mcp" || strings.HasPrefix(p, "/mcp/") }
+
+// mcpSignIn: what agents read about the sign-in to a server of the person, see
+// mcpdebug/signin.go. Its steps are under /mcp/{name}.
+func mcpSignIn(p string) bool {
+	return strings.HasPrefix(p, "/.well-known/") && strings.Contains(p, "/mcp/")
+}
 
 // isIngestion: the route the mux picks for the request (for a preflight,
 // for the method it asks about) is the ingestion pipeline's catch-all or a
