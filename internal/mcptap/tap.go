@@ -198,7 +198,7 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 	t.cut = func() {
 		t.toAgent.close()
 		t.agentLeft()
-		_ = in.Close()
+		t.toProgram.close()                             // what the agent still says does not pass
 		if cmd.Process.Signal(syscall.SIGTERM) != nil { // there is none on Windows
 			_ = cmd.Process.Kill()
 		}

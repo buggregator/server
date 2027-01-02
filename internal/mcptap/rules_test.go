@@ -430,3 +430,59 @@ func BenchmarkTap_Call(b *testing.B) {
 		})
 	}
 }
+
+// TestCopier_QuestionFirst: who gets a question may answer before the write of
+// it returns. The record has the question first all the same, both ways, and
+// nothing of what comes when the connection is cut.
+func TestCopier_QuestionFirst(t *testing.T) {
+	for _, byLine := range []bool{false, true} {
+		for _, asker := range []string{mcpwire.In, mcpwire.Out} {
+			rec := &recorder{wake: make(chan struct{}, 1)}
+			answerer := mcpwire.Out
+			if asker == mcpwire.Out {
+				answerer = mcpwire.In
+			}
+			back := &outlet{w: io.Discard}
+			answers := newCopier(back, nil, rec.lines(answerer))
+			asks := newCopier(writerFunc(func(b []byte) (int, error) {
+				return len(b), answers.take([]byte("answer\n"))
+			}), nil, rec.lines(asker))
+			for _, c := range []*copier{asks, answers} {
+				c.wants = func() bool { return byLine }
+				c.line = func(line []byte) ([]byte, passed) { return line, passed{} }
+			}
+			if err := asks.take([]byte("question\n")); err != nil {
+				t.Fatal(err)
+			}
+			if len(rec.items) != 2 || rec.items[0].kind != asker || rec.items[1].kind != answerer {
+				t.Errorf("by line %v, %s asks: the record is %+v", byLine, asker, rec.items)
+			}
+			back.close()
+			if err := answers.take([]byte("late\n")); err == nil || len(rec.items) != 2 {
+				t.Errorf("after the cut: %v, %d items", err, len(rec.items))
+			}
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// TestRules_NothingAfterDrop: a rule cut the connection. The agent's next call,
+// sent along with the one that was cut, did not pass and is not recorded.
+func TestRules_NothingAfterDrop(t *testing.T) {
+	b := newRuler(t, &mcpwire.Rule{ID: "r", Tool: "pay", Action: mcpwire.DoDrop})
+	s := newSession(t, "server", b.url)
+	b.inForce(t)
+	s.say(call(1, "pay") + "\n" + call(2, "find"))
+	<-s.done
+	if got := s.stderr.String(); strings.Contains(got, "asked tools/call 2") {
+		t.Errorf("the program was asked:\n%s", got)
+	}
+	for _, f := range b.of(mcpwire.Message) {
+		if f.Dir == mcpwire.In && strings.Contains(string(f.Msg), `"find"`) {
+			t.Errorf("recorded, but it did not pass: %s", f.Msg)
+		}
+	}
+}
