@@ -12603,7 +12603,7 @@ components:
           - cut
           - drop
           - hide
-          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left. In `structuredContent` the first half of each list and of each sentence is left, so that it still fits the output schema; codes, dates and numbers stay, and `changed.text` says when there was nothing to cut. `drop`: the connection breaks without an answer; a program is stopped, so all its open calls end with it, until the agent starts it again. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
+          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left. `structuredContent` stays, with the first half of each list and of each text of 21 or more characters with spaces, or 101 or more without; numbers and shorter texts are left as they are, and `changed.text` says when there was nothing to cut. An output schema that asks for more, by `minItems`, `minLength`, `pattern`, `format` or an `enum` of long texts, may refuse the cut answer, and the agent then does, too. `drop`: the connection breaks without an answer; a program is stopped, so all its open calls end with it, until the agent starts it again. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
         delay_ms:
           type: integer
           minimum: 0
@@ -12778,7 +12778,7 @@ components:
           description: How many tools did not change.
         not_compared:
           type: integer
-          description: Tools in both versions of which only the name is kept in one.
+          description: "Tools nobody can say about what became of them: in one version only the name is kept, or not even that after the first 10,000, or more than one tool has the name."
     MCPMock:
       type: object
       required:

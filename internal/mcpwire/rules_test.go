@@ -22,6 +22,8 @@ func TestCutInHalf(t *testing.T) {
 		{`{"content":[{"type":"text","text":"abcd"}],"structuredContent":{"a":1,"b":[],"c":["x"]}}`,
 			`{"content":[{"text":"ab","type":"text"}],"structuredContent":{"a":1,"b":[],"c":["x"]}}`, "text cut in half, its structure has nothing to cut"},
 		{`{"content":[],"structuredContent":{"a":1}}`, ``, ""},
+		{`{"structuredContent":` + strings.Repeat(`{"a":`, 31) + `[1,2]` + strings.Repeat(`}`, 31) + `}`, `{"structuredContent":` + strings.Repeat(`{"a":`, 31) + `[1]` + strings.Repeat(`}`, 31) + `}`, "structure cut in half"},
+		{`{"structuredContent":` + strings.Repeat(`{"a":`, 32) + `[1,2]` + strings.Repeat(`}`, 32) + `}`, ``, ""}, // too deep
 		{`{"content":[{"type":"image","data":"eA=="}],"structuredContent":null}`, ``, ""},
 		{`{"resultType":"input_required","inputRequests":{"a":{"method":"elicitation/create","text":"b"}}}`, ``, ""},
 	} {

@@ -1,6 +1,7 @@
 package mcpdebug
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -78,4 +79,62 @@ func TestVersions_NamesOnly(t *testing.T) {
 	check(t, got, 0, "same")
 	check(t, got, 1, "not_compared")
 	check(t, got, false, "from", "content")
+}
+
+// TestVersions_NotKnown: nobody can say what became of a tool that was only
+// counted, or that shares its name.
+func TestVersions_NotKnown(t *testing.T) {
+	tools := func(names ...string) *toolVersion {
+		items := make([]string, len(names))
+		for i, name := range names {
+			items[i] = fmt.Sprintf(`{"item":{"name":%q,"n":%d}}`, name, i)
+		}
+		return &toolVersion{listRow: listRow{Count: len(names), Content: true, Items: "[" + strings.Join(items, ",") + "]"}}
+	}
+	all, twice, err := tools("a", "b", "a", "a").byName()
+	if err != nil || len(all) != 2 || !twice["a"] || twice["b"] {
+		t.Errorf("%v %v %v", all, twice, err)
+	}
+
+	list := ""
+	s := shop(t, func(w http.ResponseWriter, _ *http.Request) {
+		answerJSONBody(w, 200, `{"jsonrpc":"2.0","id":1,"result":{"tools":[`+list+`]}}`)
+	})
+	see := func(all ...string) {
+		list = strings.Join(all, ",")
+		s.post(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		time.Sleep(2 * time.Millisecond)
+	}
+	see(`{"name":"a","title":"1"}`, `{"name":"a","title":"2"}`, `{"name":"b"}`)
+	see(`{"name":"a","title":"3"}`, `{"name":"a","title":"2"}`, `{"name":"b"}`)
+	path := "servers/" + s.id() + "/compare"
+	got := s.api("GET", path, 200)
+	check(t, got, 1, "not_compared")
+	check(t, got, 1, "same")
+
+	// The older list had one more than it keeps, the newer one has a new tool.
+	see(`{"name":"b"}`, `{"name":"c"}`)
+	s.m.rec.queue.Flush()
+	if _, err := s.m.db.Exec(`UPDATE mcp_lists SET count = count + 1 WHERE last_seen < (SELECT MAX(last_seen) FROM mcp_lists)`); err != nil {
+		t.Fatal(err)
+	}
+	got = s.api("GET", path, 200)
+	check(t, got, []any{}, "added")
+	check(t, got, "a", "removed", 0, "name")
+	check(t, got, 1, "not_compared")
+	back := s.list("servers/" + s.id() + "/versions")
+	got = s.api("GET", path+"?from="+at(back[0], "hash").(string)+"&to="+at(back[1], "hash").(string), 200)
+	check(t, got, []any{}, "removed")
+	check(t, got, 1, "not_compared")
+}
+
+// TestVersions_Deep: what is too deep to go into is one value.
+func TestVersions_Deep(t *testing.T) {
+	deep := func(v string) json.RawMessage {
+		return json.RawMessage(strings.Repeat(`{"a":`, 5000) + v + strings.Repeat(`}`, 5000))
+	}
+	got := changesOf(nil, deep("1"), deep("2"))
+	if len(got) != 1 || len(got[0].Path) != maxDepth {
+		t.Errorf("%d changes, want 1 at the depth of %d", len(got), maxDepth)
+	}
 }

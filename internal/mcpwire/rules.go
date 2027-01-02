@@ -263,7 +263,7 @@ func takeOff(result map[string]json.RawMessage, hidden func(name string) bool) (
 func cutInHalf(result map[string]json.RawMessage) string {
 	text := cutTexts(result)
 	of := result["structuredContent"]
-	half, structure := halfValue(of)
+	half, structure := halfValue(of, 0)
 	if structure {
 		result["structuredContent"] = half
 	}
@@ -286,19 +286,21 @@ func cutInHalf(result map[string]json.RawMessage) string {
 const (
 	minSentence = 21
 	minWord     = 101
+	maxDepth    = 32 // what is deeper stays: each level is decoded again
 )
 
 // halfValue leaves the first half of each list in a structure, and of each
-// sentence outside of them. Its form stays that of the output schema.
-func halfValue(raw json.RawMessage) (json.RawMessage, bool) {
+// sentence outside of them. Its form stays, so most output schemas still fit.
+func halfValue(raw json.RawMessage, depth int) (json.RawMessage, bool) {
 	var fields map[string]json.RawMessage
 	var list []json.RawMessage
 	var text string
 	switch raw = bytes.TrimSpace(raw); {
+	case depth == maxDepth:
 	case bytes.HasPrefix(raw, []byte("{")) && json.Unmarshal(raw, &fields) == nil:
 		cut := false
 		for name, one := range fields {
-			if half, ok := halfValue(one); ok {
+			if half, ok := halfValue(one, depth+1); ok {
 				fields[name], cut = half, true
 			}
 		}
@@ -307,7 +309,7 @@ func halfValue(raw json.RawMessage) (json.RawMessage, bool) {
 		if len(list) > 1 {
 			return Marshal(list[:len(list)/2]), true
 		}
-		half, cut := halfValue(list[0])
+		half, cut := halfValue(list[0], depth+1)
 		return Marshal([]json.RawMessage{half}), cut
 	case bytes.HasPrefix(raw, []byte(`"`)) && json.Unmarshal(raw, &text) == nil:
 		if n := utf8.RuneCountInString(text); n >= minWord || n >= minSentence && strings.ContainsAny(text, " \n\t") {
