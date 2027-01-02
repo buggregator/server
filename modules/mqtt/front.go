@@ -59,8 +59,8 @@ type ending struct {
 // It implements tcp.Starter.
 type front struct {
 	addr     string
-	upstream string // host:port, "": Buggregator is the broker
-	username string // that it asks for then, and the password
+	upstream *mqttwire.Address // nil: Buggregator is the broker
+	username string            // that it asks for then, and the password
 	password string
 	record   func(frame) bool // false: dropped
 	reached  func(error)      // whether the broker was, nil: yes
@@ -74,6 +74,7 @@ type front struct {
 	ctx   context.Context // done: stop
 	stop  context.CancelFunc
 	links sync.WaitGroup
+	free  chan struct{} // has a value for each connection of an app
 }
 
 func (f *front) Start(ctx context.Context) error {
@@ -87,13 +88,14 @@ func (f *front) Start(ctx context.Context) error {
 		return fmt.Errorf("mqtt: %w; this port is new since v2.25.0: set MQTT_ADDR to another one, like :1884, or MQTT_ADDR=off for none", err)
 	}
 	f.ctx, f.stop = context.WithCancel(ctx)
-	if f.upstream == "" {
+	f.free = make(chan struct{}, maxLinks)
+	if f.upstream == nil {
 		if f.own, err = newOwnBroker(f.ctx, f.username, f.password); err != nil {
 			f.stop()
 			ln.Close()
 			return fmt.Errorf("mqtt: %w", err)
 		}
-	} else if isSelf(ctx, f.upstream, ln.Addr().(*net.TCPAddr)) {
+	} else if isSelf(ctx, f.upstream.Host, ln.Addr().(*net.TCPAddr)) {
 		f.stop()
 		ln.Close()
 		f.listens(0, "upstream_is_buggregator")
@@ -101,8 +103,8 @@ func (f *front) Start(ctx context.Context) error {
 	}
 	f.ln = ln
 	context.AfterFunc(f.ctx, func() { ln.Close() })
-	f.links.Go(f.accept)
 	f.listens(ln.Addr().(*net.TCPAddr).Port, "")
+	f.links.Go(f.accept)
 	return nil
 }
 
@@ -128,7 +130,6 @@ func (f *front) Stop() error {
 }
 
 func (f *front) accept() {
-	free := make(chan struct{}, maxLinks)
 	for {
 		conn, err := f.ln.Accept()
 		if err != nil {
@@ -139,16 +140,33 @@ func (f *front) accept() {
 			time.Sleep(100 * time.Millisecond) // out of files, most likely
 			continue
 		}
-		select {
-		case free <- struct{}{}:
-			f.links.Go(func() {
-				defer func() { <-free }()
-				f.serve(conn, &link{addr: conn.RemoteAddr().String(), at: time.Now(), source: sourceApp})
-			})
-		default:
-			slog.Warn("mqtt: too many connections, one is refused", "most", maxLinks)
+		done := f.enter()
+		if done == nil {
 			conn.Close()
+			continue
 		}
+		go func() {
+			defer done()
+			f.serve(conn, &link{addr: conn.RemoteAddr().String(), at: time.Now(), source: sourceApp})
+		}()
+	}
+}
+
+// enter takes a place for one more connection of an app, until done is called.
+// nil: all are taken, or the front does not run.
+func (f *front) enter() (done func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.port == 0 || f.ctx.Err() != nil { // Stop waits for the links there are
+		return nil
+	}
+	select {
+	case f.free <- struct{}{}:
+		f.links.Add(1)
+		return func() { <-f.free; f.links.Done() }
+	default:
+		slog.Warn("mqtt: too many connections, one is refused", "most", maxLinks)
+		return nil
 	}
 }
 
@@ -241,8 +259,7 @@ func (f *front) dial() (net.Conn, error) {
 	if f.own != nil {
 		return f.own.connect(), nil
 	}
-	dialer := net.Dialer{Timeout: dialTimeout}
-	c, err := dialer.DialContext(f.ctx, "tcp", f.upstream)
+	c, err := dial(f.ctx, *f.upstream, dialTimeout)
 	if f.ctx.Err() == nil {
 		f.reached(err)
 	}
@@ -289,19 +306,6 @@ func (f *front) unreachable(l *link, app net.Conn, cause error) {
 	closeWrite(app)
 	_ = app.SetDeadline(time.Now().Add(time.Second))
 	_, _ = io.Copy(io.Discard, app)
-}
-
-// dialState says in a word why the broker was not reached.
-func dialState(err error) string {
-	var dns *net.DNSError
-	var timeout net.Error
-	switch {
-	case errors.As(err, &dns) && !dns.IsTimeout:
-		return "unknown_host"
-	case errors.As(err, &timeout) && timeout.Timeout(), errors.Is(err, os.ErrDeadlineExceeded):
-		return "timeout"
-	}
-	return "refused"
 }
 
 func closeWrite(c net.Conn) {

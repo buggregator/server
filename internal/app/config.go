@@ -150,7 +150,8 @@ type MQTTConfig struct {
 	// after LoadConfig).
 	Addr string `yaml:"addr"`
 	// Upstream: the broker everything is passed on to, host:port or
-	// mqtt://host:port. Without it Buggregator is the broker.
+	// mqtt://host:port, ws://host:port/path, wss://. Without it Buggregator is the
+	// broker.
 	Upstream string `yaml:"upstream"`
 	// Username and Password: what apps must give to Buggregator as the broker;
 	// without them it asks nobody. To another broker Buggregator signs in with

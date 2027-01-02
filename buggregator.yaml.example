@@ -308,9 +308,11 @@ otlp:
 # the passwords. A port taken by another program is logged and left off.
 # Like the other ports it is open to your network, and asks for no login unless
 # you set one; "127.0.0.1:1883" is for this machine only.
+# Pages in a browser connect to ws://127.0.0.1:8000/mqtt while this port is open;
+# the origin of a page that is not on this machine must be in server.cors_origins.
 # mqtt:
 #   addr: ${MQTT_ADDR::1883}        # "off": no port
-#   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883 or mqtt://host:port; empty: Buggregator is the broker
+#   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883, mqtt://host:port, ws://host:port/path or wss://; empty: Buggregator is the broker
 #   username: ${MQTT_USERNAME:}     # what apps must give to Buggregator as the broker; empty: anybody gets in.
 #   password: ${MQTT_PASSWORD:}     # With an upstream: how Buggregator signs in there to send messages of its own
 #   publish: ${MQTT_PUBLISH:true}   # false: nobody can send messages over the API of Buggregator

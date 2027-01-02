@@ -116,7 +116,8 @@ type client struct {
 	name                     string
 	source                   string // of its last link
 	version, login           string
-	live                     int // links the broker has taken
+	ws                       bool // as its last link
+	live                     int  // links the broker has taken
 	since                    time.Time
 	broke                    bool
 	began                    [3]time.Time // of the last links, the newest first
@@ -134,6 +135,7 @@ type link struct {
 	addr   string
 	at     time.Time
 	source string
+	ws     bool // over WebSocket
 
 	// Of Buggregator itself only, and the front's.
 	next    *sending // the message that comes
@@ -359,7 +361,7 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 		c = &client{id: r.lastClient, name: name, first: l.at, since: l.at, last: l.at}
 		r.clients[name] = c
 	}
-	c.source = l.source
+	c.source, c.ws = l.source, l.ws
 	c.links++
 	c.open++
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
