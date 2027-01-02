@@ -2256,6 +2256,167 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/mocks:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPMocks
+      summary: List the MCP servers that Buggregator plays itself, by name.
+      description: >-
+        Without their tools. Not over the RPC of the WebSocket, as all of `/api/mcp/mocks`.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The mocks.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPMock'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags:
+      - MCP debugger
+      operationId: addMCPMock
+      summary: Make a mock of what was caught of a server.
+      description: >-
+        An agent that gets the mock's `address` works with it while the real server is off, in both versions of the protocol. It has the tools of the newest list seen, and up to 20 answers of each, the newest for each set of arguments, among the calls still kept; errors of a tool too. A secret hidden in a stored call is `***` in the mock too, and an argument with one is no condition. Descriptions and schemas of tools are as the server sent them, only without the keys the agent signs in with. Answers a rule or a mock gave are left out. All answers together take up to 4 MB, in the order of the tools: with big ones the last tools may get none. After a change of the server's address the answers may be those of the old one. Nobody is asked now. 409 when the tools of the server were not seen, when only names are kept of it, when the name is taken, and over 50 mocks.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - from_server
+              properties:
+                from_server:
+                  type: string
+                  description: The server's `id` or name.
+                name:
+                  type: string
+                  description: "Small letters, digits and -, up to 40. The server's name when it is empty."
+      responses:
+        '200':
+          description: The mock with its tools.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPMockDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/mocks/{name}:
+    get:
+      tags:
+      - MCP debugger
+      operationId: getMCPMock
+      summary: One mock with its tools and answers.
+      description: >-
+        `PUT` takes it back as it is.
+      security:
+      - authToken: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        description: "The mock's name: small letters, digits and -, up to 40."
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The mock.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPMockDetail'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      tags:
+      - MCP debugger
+      operationId: putMCPMock
+      summary: Change a mock as a whole, or make one by hand.
+      description: >-
+        `title`, `version`, `instructions` and `tools` are replaced, all else is ignored. It acts at once; an agent sees other tools when it reads the list again. An existing mock stays in its project (409 for another one). The message of a 400 begins with the field, `tools[0].answers[1].delay_ms …`.
+      security:
+      - authToken: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        description: "The mock's name: small letters, digits and -, up to 40."
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPMockInput'
+      responses:
+        '200':
+          description: The mock.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPMockDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags:
+      - MCP debugger
+      operationId: deleteMCPMock
+      summary: Delete a mock with its calls.
+      description: >-
+        The same as `DELETE /api/mcp/servers/{id}` with its `server`.
+      security:
+      - authToken: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        description: "The mock's name: small letters, digits and -, up to 40."
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/problems:
     get:
       tags:
@@ -11696,14 +11857,16 @@ components:
           - http
           - sse
           - stdio
-          description: "`sse`: the old HTTP+SSE of 2024-11-05, known after the first answer. `stdio`: a program behind `buggregator mcp-tap`."
+          - mock
+          description: "`sse`: the old HTTP+SSE of 2024-11-05, known after the first answer. `stdio`: a program behind `buggregator mcp-tap`. `mock`: Buggregator plays it, see `/api/mcp/mocks`; its name is `mock/…`."
         source:
           type: string
           enum:
           - config
           - api
           - tap
-          description: "`config`: the configuration file. `api`: added over the API. `tap`: a program behind `buggregator mcp-tap`."
+          - mock
+          description: "`config`: the configuration file. `api`: added over the API. `tap`: a program behind `buggregator mcp-tap`. `mock`: as the transport."
         target:
           type: string
           description: Its address or command, secrets hidden.
@@ -12321,13 +12484,14 @@ components:
           type:
           - object
           - 'null'
-          description: "A rule spoiled this call on purpose: no fault of the server. Null: nothing did."
+          description: "A rule spoiled this call on purpose, or a mock answered it: no fault of a server. Null: neither."
           properties:
             rule_id:
               type: string
+              description: Empty for a mock.
             name:
               type: string
-              description: The rule's name at that time.
+              description: The rule's name at that time, or the mock's.
             what:
               type: string
               enum:
@@ -12336,6 +12500,7 @@ components:
               - cut
               - drop
               - hide
+              - mock
             text:
               type: string
               description: What it did, in words.
@@ -12425,6 +12590,139 @@ components:
           description: How often it acted.
         created_at:
           type: string
+    MCPMock:
+      type: object
+      required:
+      - name
+      - address
+      - server
+      properties:
+        name:
+          type: string
+        address:
+          type: string
+          description: "What an agent gets as the address of the server: `…/mcp/mock/shop`."
+        server:
+          type: string
+          description: "Its `id` among `GET /api/mcp/servers`, where it is `mock/shop` with the transport `mock`: its calls are found by it."
+        project:
+          type: string
+        made_from:
+          type:
+          - string
+          - 'null'
+          description: The name of the server it was made of. Null, by hand.
+        title:
+          type: string
+        version:
+          type: string
+        instructions:
+          type: string
+        tools_count:
+          type: integer
+        answers_count:
+          type: integer
+        created_at:
+          type: string
+        updated_at:
+          type: string
+    MCPMockDetail:
+      allOf:
+      - $ref: '#/components/schemas/MCPMock'
+      - type: object
+        properties:
+          tools:
+            type: array
+            items:
+              $ref: '#/components/schemas/MCPMockTool'
+    MCPMockInput:
+      type: object
+      required:
+      - tools
+      properties:
+        project:
+          type: string
+          description: "`default` when it is empty. For a new mock."
+        title:
+          type: string
+          description: What the server says about itself, as `version` and `instructions`.
+        version:
+          type: string
+        instructions:
+          type: string
+        tools:
+          type: array
+          description: Up to 8 MB with their answers.
+          items:
+            $ref: '#/components/schemas/MCPMockTool'
+    MCPMockTool:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 500
+        title:
+          type:
+          - string
+          - 'null'
+        description:
+          type:
+          - string
+          - 'null'
+        input_schema:
+          type:
+          - object
+          - 'null'
+          description: "Null: any object."
+        output_schema:
+          type:
+          - object
+          - 'null'
+          description: "With one, an agent may refuse an answer without `structured` that is no error: Claude Code does."
+        annotations:
+          type:
+          - object
+          - 'null'
+        more:
+          type:
+          - object
+          - 'null'
+          description: "What else the server says of the tool, by the names of the protocol: `icons`, `_meta`."
+        answers:
+          type: array
+          description: "The first one that fits the arguments of a call is given. When none does, the agent gets an error of the tool that says so."
+          items:
+            $ref: '#/components/schemas/MCPMockAnswer'
+    MCPMockAnswer:
+      type: object
+      properties:
+        when:
+          type:
+          - object
+          - 'null'
+          description: "The arguments it is for, by name: `{\"id\": 1004}`. Each of them must be equal, others do not matter. `{}`: a call without arguments. Null: any call."
+          additionalProperties: true
+        text:
+          type: string
+        content:
+          type:
+          - array
+          - 'null'
+          description: "Blocks of the protocol (`{\"type\": \"image\", …}`) in place of `text`, not beside it."
+          items:
+            type: object
+        structured:
+          description: The `structuredContent`, any JSON. Null, none.
+        is_error:
+          type: boolean
+          description: It is an error of the tool.
+        delay_ms:
+          type: integer
+          minimum: 0
+          maximum: 600000
+          description: How long the agent waits for it.
     MCPProblem:
       type: object
       required:

@@ -218,7 +218,11 @@ func (previewMapper) ToSearchableText(payload json.RawMessage) string {
 		said = strings.ReplaceAll(p.State, "_", " ")
 	}
 	if p.Changed != nil {
-		said += " (a rule in Buggregator: " + p.Changed.Name + ")"
+		by := "a rule in Buggregator: "
+		if p.Changed.What == didMock {
+			by = "a mock in Buggregator: "
+		}
+		said += " (" + by + p.Changed.Name + ")"
 	}
 	return name + ": " + said
 }

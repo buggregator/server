@@ -94,7 +94,7 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 		Name: "mcp_calls",
 		Description: "Calls of agents (source: agent) and of people from the Buggregator page (form, repeat) to other MCP servers, newest first: " +
 			"server, tool, state, error, time, and the beginnings of the arguments and the answer. Then mcp_call with an id for the whole. " +
-			"changed: a rule the person set in Buggregator spoiled this call on purpose, the server did not fail. " +
+			"changed: a rule the person set in Buggregator spoiled this call on purpose, the server did not fail; what=mock: no real server was there, a mock answered. " +
 			"cursor marks the last end that is stored: pass it to mcp_wait as since.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in callsInput) (*sdkmcp.CallToolResult, any, error) {
 		return forAgent(m.agentCalls(ctx, in))

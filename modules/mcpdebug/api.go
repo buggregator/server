@@ -64,6 +64,11 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("POST /api/mcp/rules", answer(m.addRule))
 	mux.Handle("PUT /api/mcp/rules/{id}", answer(m.putRule))
 	mux.Handle("DELETE /api/mcp/rules/{id}", answer(m.deleteRule))
+	mux.Handle("GET /api/mcp/mocks", answer(m.listMocks))
+	mux.Handle("POST /api/mcp/mocks", answer(m.addMock))
+	mux.Handle("GET /api/mcp/mocks/{name}", answer(m.getMock))
+	mux.Handle("PUT /api/mcp/mocks/{name}", answer(m.putMock))
+	mux.Handle("DELETE /api/mcp/mocks/{name}", answer(m.deleteMock))
 	mux.Handle("GET /api/mcp/wait", protect(http.HandlerFunc(m.waitCall)))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
 }
