@@ -3280,6 +3280,50 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/signins:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPSignIns
+      summary: List the last 20 sign-ins of agents to a server, step by step, the newest first.
+      description: >-
+        Sign-ins through the browser that went through Buggregator (`/mcp/{name}/_auth`), with the reason at the step that failed.
+        One where the agent only read the descriptions is not in the list. Codes, tokens and client secrets are never kept.
+        A step that is added sends `mcp.signin` with `{server_id}` over the WebSocket: read the list again.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Id or name of the server.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key, when servers of several projects have that name.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The sign-ins.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPSignIn'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/servers/{id}/starts:
     get:
       tags:
@@ -13032,7 +13076,8 @@ components:
             - `did_not_start`, `broke_down`: `exit_code`, `signal`, `error`, `stderr` (its end), `end_seen`, `lived_ms`, `starts`, `failed_starts`
             - `no_answer`: `running_ms`, `stderr`
             - `stray_output`: `lines` (the first 3), `line_count`
-            - `unreachable`, `needs_key`: `text`, `http_status`
+            - `unreachable`: `text`, `http_status`
+            - `needs_key`: `text`, `http_status`, `sign_in` (through the browser: `works`, `fails`, `no_registration`, `no_description`; null: not known since the start), `advice` (what to do, in words)
             - `failed`, `unknown_tool`, `version`: `state`, `code`, `explain`, `text`, `http_status`, `source`, `worked_call_id`
             - `big_answer`: `chars` (null: not known), `size`, `largest_call_id`, `limit_chars`, `limit_of` (`claude-code`), `client`
             - `slow`: `slowest_ms`, `slowest_call_id`, `median_ms`, `slow_ms`, `calls_total`, `progress`
@@ -13044,6 +13089,88 @@ components:
             - `costly_unused`: `tokens_about`, `size`, `server_tokens_about`, `calls_of_server`, `seen_at`
         muted:
           type: boolean
+    MCPSignIn:
+      type: object
+      required: [id, kind, agent, state, started_at, last_at, steps, refreshes, refreshed_at]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [sign_in, refresh]
+          description: "`refresh`: a token that could not be refreshed. One that could is counted in `refreshes` of its sign-in."
+        agent:
+          type: [string, 'null']
+          description: The name it registered with, before that its User-Agent.
+        state:
+          type: string
+          enum: [open, done, failed, stopped]
+          description: "What the last step says. `open`: the next step may still come. `stopped`: none came for ten minutes."
+        started_at:
+          type: string
+          format: date-time
+        last_at:
+          type: string
+          format: date-time
+        refreshes:
+          type: integer
+          description: How often the token was refreshed since.
+        refreshed_at:
+          type: [string, 'null']
+          format: date-time
+        steps:
+          type: array
+          description: In the order they were last done. A step done again is there once, with `times`.
+          items:
+            $ref: '#/components/schemas/MCPSignInStep'
+    MCPSignInStep:
+      type: object
+      required: [step, state, at, duration_ms, http_status, reason, text, said, facts, times]
+      properties:
+        step:
+          type: string
+          enum: [asked, about_server, about_sign_in, register, browser, back, token, call]
+          description: >-
+            `asked`: the server answered 401. `about_server`: the agent read where to sign in, `about_sign_in`: and how. `register`: it
+            registered itself. `browser`: the browser went to the sign-in server, `back`: it came back. `token`: the code was changed for a
+            token, or a token refreshed. `call`: the first request with the new token.
+        state:
+          type: string
+          enum: [ok, failed]
+        at:
+          type: string
+          format: date-time
+        duration_ms:
+          type: [integer, 'null']
+          description: "`null` for `asked`."
+        http_status:
+          type: [integer, 'null']
+          description: Of the real server. `null` when it was not asked, or gave no answer.
+        reason:
+          type: [string, 'null']
+          enum: [not_reached, no_description, no_sign_in, wrong_address, wrong_name, bad_address, no_registration, no_pkce, refused, declined, back_not_allowed, back_not_known, client_not_known, wrong_request, other_server, too_late, code_not_known, token_not_taken, internal, null]
+          description: Why it failed. `null` when it did not.
+        text:
+          type: [string, 'null']
+          description: The reason in words.
+        said:
+          type: [string, 'null']
+          description: The server's own error, up to 300 characters, secrets hidden. `null` for a server of which only names, sizes and times are kept.
+        facts:
+          type: object
+          additionalProperties: true
+          description: |-
+            By `step`, each only when it is known.
+
+            - `asked`: `hint` (the 401 said where to read about the sign-in)
+            - `about_server`: `resource`, `sign_in_server`
+            - `about_sign_in`: `sign_in_server`
+            - `register`: `client_name`
+            - `browser`: `scope`
+            - `token`: `expires_in` (seconds), `scope`, `refresh_token` (whether there is one, never the token)
+        times:
+          type: integer
+          description: How often the step was done.
     MCPStart:
       type: object
       properties:
