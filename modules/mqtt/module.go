@@ -27,7 +27,7 @@ var migrations embed.FS
 // Config is the section mqtt of buggregator.yaml.
 type Config struct {
 	Addr        string // where apps connect, "": nowhere
-	Upstream    string // the broker: host, host:port or mqtt://host:port; "": Buggregator is
+	Upstream    string // the broker: host, host:port, mqtt://, ws:// or wss://; "": Buggregator is
 	Username    string // what apps must give to Buggregator as the broker, "": any name; it signs in with it itself
 	Password    string
 	Publish     bool // messages may be sent over the API
@@ -91,12 +91,12 @@ func New(cfg Config) *Module {
 		m.why = "bad_upstream"
 		return m
 	}
-	m.upstream = &upstream{addr: addr, changed: m.live.status}
+	m.upstream = &upstream{to: addr, changed: m.live.status}
 	if cfg.Addr == "" {
 		m.why = "off"
 		return m
 	}
-	m.front = &front{addr: cfg.Addr, upstream: addr, record: m.record, reached: m.upstream.set}
+	m.front = &front{addr: cfg.Addr, upstream: &addr, record: m.record, reached: m.upstream.set}
 	return m
 }
 

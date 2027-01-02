@@ -241,7 +241,7 @@ func (s *sender) open(ctx context.Context) (*ownLink, error) {
 			u.mu.Lock()
 			defer u.mu.Unlock()
 			if u.err != "" {
-				return nil, noBroker("the broker at %s is not reached (%s)", u.addr, u.state)
+				return nil, noBroker("the broker at %s is not reached (%s)", u.to.Host, u.state)
 			}
 		}
 		return nil, noBroker("the broker is not available now")

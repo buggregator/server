@@ -293,3 +293,41 @@ func TestCORS_ListedOriginNormalized(t *testing.T) {
 		}
 	}
 }
+
+// Over MQTT in a WebSocket a page could publish to the person's broker. The page
+// of the UI at the same path stays open, also under a name that is not listed.
+func TestOriginGuard_MQTTOverWebSocket(t *testing.T) {
+	h, _ := guardedHandlerWith(t, []string{"*", "http://shop.test"}, nil)
+	const reached = http.StatusServiceUnavailable // the module has no port in this test
+	for _, tt := range []struct {
+		name, origin, host, upgrade string
+		code                        int
+	}{
+		{"another site", "https://evil.example", "127.0.0.1:8000", "websocket", 403},
+		{"no origin of its own", "null", "127.0.0.1:8000", "WebSocket", 403},
+		{"a name that leads here", "http://evil.example", "evil.example", "websocket", 403},
+		{"a page on this machine", "http://localhost:3000", "127.0.0.1:8000", "websocket", reached},
+		{"a listed one", "http://shop.test", "127.0.0.1:8000", "websocket", reached},
+		{"an app", "", "buggregator:8000", "websocket", reached},
+		{"the page of the UI", "", "buggregator.test", "", 200},
+	} {
+		r := httptest.NewRequest("GET", "http://"+tt.host+"/mqtt", nil)
+		r.Header.Set("Sec-WebSocket-Protocol", "mqtt")
+		r.Header.Set("Sec-Fetch-Site", "none")
+		if tt.origin != "" {
+			r.Header.Set("Origin", tt.origin)
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+		} else if tt.upgrade != "" {
+			r.Header.Del("Sec-Fetch-Site")
+		}
+		if tt.upgrade != "" {
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", tt.upgrade)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tt.code {
+			t.Errorf("%s: %d, want %d: %s", tt.name, w.Code, tt.code, w.Body)
+		}
+	}
+}

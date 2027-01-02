@@ -10,7 +10,7 @@ import (
 )
 
 // OriginGuard is the one Origin policy of the UI and management API
-// (/api/…), the WebSocket, /auth/…, /mcp and /mcp/{name}: a page of another site must not read,
+// (/api/…), the WebSockets (that of MQTT at /mqtt too), /auth/…, /mcp and /mcp/{name}: a page of another site must not read,
 // change or delete events, whatever cors_origins says. Ingestion (the
 // pipeline's catch-all, Sentry cron check-ins) keeps its CORS, so browser
 // SDKs on any page (and file:// pages) still send events.
@@ -45,7 +45,7 @@ func OriginGuard(next http.Handler, mux *http.ServeMux, origins, hosts []string)
 	hostRefused := hostCheck(origins, hosts)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !guardedPath(r.URL.Path) || isIngestion(mux, r) {
+		if !guardedPath(r.URL.Path) && !mqttUpgrade(r) || isIngestion(mux, r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -181,6 +181,12 @@ func guardedPath(p string) bool {
 	return strings.HasPrefix(p, "/api/") || p == "/api" ||
 		p == "/connection/websocket" || p == "/ws" ||
 		strings.HasPrefix(p, "/auth/") || mcpPath(p)
+}
+
+// mqttUpgrade: MQTT over WebSocket, where a page could publish to the person's
+// broker. The page of the UI has the same path.
+func mqttUpgrade(r *http.Request) bool {
+	return r.URL.Path == "/mqtt" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
 // mcpPath: our own MCP server, or one of the person's behind the MCP debugger. A

@@ -2,10 +2,11 @@ package mqtt
 
 import (
 	"context"
-	"net"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/mqttwire"
 )
 
 // Notices on the project's channel. No message goes out one by one: at 100 a
@@ -248,7 +249,7 @@ const (
 // upstream is what is known of the broker: from the connections of apps, and
 // from a check when somebody asks. Nothing knocks on it while nobody looks.
 type upstream struct {
-	addr    string
+	to      mqttwire.Address
 	changed func()
 
 	checking sync.Mutex
@@ -281,8 +282,7 @@ func (u *upstream) check(ctx context.Context) {
 	if fresh {
 		return
 	}
-	dialer := net.Dialer{Timeout: checkTimeout}
-	c, err := dialer.DialContext(ctx, "tcp", u.addr)
+	c, err := dial(ctx, u.to, checkTimeout)
 	if ctx.Err() != nil {
 		return // who asked has gone: it says nothing of the broker
 	}
@@ -298,5 +298,5 @@ func (u *upstream) json() any {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return map[string]any{"address": u.addr, "tls": false, "state": orNull(u.state), "error": orNull(u.err), "checked_at": stamp(u.at)}
+	return map[string]any{"address": u.to.Host, "transport": transport(u.to.URL != ""), "tls": u.to.TLS, "state": orNull(u.state), "error": orNull(u.err), "checked_at": stamp(u.at)}
 }
