@@ -157,9 +157,11 @@ func (r *recorder) move(c *call, to *run) {
 		to.of[c.ServerID].failed++
 	}
 	w.moved.to = to.ID
-	r.queue.Put(w, 0, true)
+	// The new run first: the two may be stored in different batches, and the card
+	// of the feed is made from its row once the call is there.
 	row := to.runRow
 	r.queue.Put(write{run: &row}, 0, true)
+	r.queue.Put(w, 0, true)
 }
 
 func later(a, b time.Time) time.Time {

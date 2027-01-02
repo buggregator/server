@@ -546,8 +546,8 @@ type ModulesConfig struct {
 	// GenAI is the LLM inspector: model calls from the HTTP proxy and gen_ai
 	// spans. It is no event type of its own.
 	GenAI *bool `yaml:"genai"`
-	// MCPDebug is the debugger of MCP servers. Its calls are no events, so it is
-	// not in EnabledTypes.
+	// MCPDebug is the debugger of MCP servers. Its calls are no events; it is in
+	// EnabledTypes for the menu.
 	MCPDebug *bool `yaml:"mcp-debug"`
 	// MQTT keeps what apps and an MQTT broker say. It has no events either.
 	MQTT *bool `yaml:"mqtt"`
@@ -617,7 +617,7 @@ func (m *ModulesConfig) Disable(moduleType string) {
 
 // EnabledTypes returns a list of enabled module type strings.
 func (m ModulesConfig) EnabledTypes() []string {
-	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai"}
+	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai", "mcp-debug"}
 	var enabled []string
 	for _, t := range all {
 		if m.IsEnabled(t) {

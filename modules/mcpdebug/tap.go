@@ -43,7 +43,8 @@ type tap struct {
 	mu     sync.Mutex
 	row    startRow
 	link   *link
-	seq    int // the last one seen
+	seq    int  // the last one seen
+	failed bool // it ended just now without an answer: a card is due
 	at     time.Time
 	silent *time.Timer
 
@@ -255,6 +256,7 @@ func (t *tap) frame(f *mcpwire.Frame) {
 	case mcpwire.End:
 		t.row.Ended, t.row.ExitCode, t.row.Signal = t.at, f.ExitCode, start(f.Signal, 20)
 		t.row.Error = start(secrets.Text(f.Error), startLen)
+		t.failed = t.row.state() == startDidNotStart
 		why := "the program ended"
 		switch {
 		case f.Signal != "":
@@ -319,6 +321,9 @@ func (t *tap) save() {
 	}
 	w := s.written()
 	w.start = &row
+	if t.failed {
+		t.failed, w.card = false, &card{start: &row}
+	}
 	r.queue.Put(w, len(row.Stderr), true)
 }
 

@@ -81,6 +81,7 @@ func TestKinds(t *testing.T) {
 		t.Errorf("empty database: %q", got)
 	}
 	exec(t, db, feedRows,
+		`INSERT INTO events (uuid, type, payload, timestamp, project) VALUES ('d', 'mcp', '{}', '1766000009.000000', 'default')`,
 		`INSERT INTO sentry_transactions (id, event_id, trace_id, transaction_name, start_ts, payload, project_id) VALUES
 			('t1', 't1', 'tr1', 'x', '2025-12-17T19:33:20Z', '{}', 'shop'), ('t2', 't2', 'tr1', 'x', '2025-12-17T19:33:21.25Z', '{}', 'shop')`,
 		`INSERT INTO sentry_logs (id, level, body, log_ts, project_id) VALUES
@@ -117,7 +118,7 @@ other logs 1 2025-12-17T19:33:20.000Z
 
 	// Counting reads indexes only: payloads can be hundreds of megabytes.
 	for _, q := range []string{
-		`SELECT project, type, COUNT(*), MAX(timestamp) FROM events GROUP BY project, type`,
+		`SELECT project, type, COUNT(*), MAX(timestamp) FROM events WHERE type != 'mcp' GROUP BY project, type`,
 		`SELECT project_id, COUNT(DISTINCT trace_id), MAX(start_ts) FROM sentry_transactions GROUP BY project_id`,
 		`SELECT project_id, COUNT(*), MAX(log_ts) FROM sentry_logs GROUP BY project_id`,
 		`SELECT project_id, COUNT(*), MAX(metric_ts) FROM sentry_metrics GROUP BY project_id`,

@@ -78,7 +78,9 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 		out = append(out, k)
 	}
 
-	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "", project)
+	// The kind mcp is the calls, below: the cards of the failed ones are not
+	// counted beside them.
+	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "type != 'mcp'", project)
 	if err != nil {
 		return nil, err
 	}

@@ -95,6 +95,7 @@ func (m *Module) storeRows(items []write) {
 			m.live.changed(w.moved.project)
 		}
 	}
+	m.cards(items)
 }
 
 // insert writes the last state of each row and all parts. seq is the number of
