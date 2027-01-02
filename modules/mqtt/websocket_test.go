@@ -227,6 +227,11 @@ func TestWebSocket_Upstream(t *testing.T) {
 	if state, text := s.brokerState(); state != "no_websocket" || !strings.Contains(text, "404") {
 		t.Errorf("another path is %s: %s", state, text)
 	}
+	own := runStand(t, openDB(t), nil, New(Config{Addr: "127.0.0.1:0"}))
+	s = startStand(t, openDB(t), nil, "ws://"+own.addr)
+	if state, text := s.brokerState(); state != "no_websocket" {
+		t.Errorf("the port of plain MQTT is %s: %s", state, text)
+	}
 	srv.Close()
 	s = startStand(t, openDB(t), nil, address+"/ws?key=s3cret")
 	if state, text := s.brokerState(); state != "refused" || strings.Contains(text, "s3cret") {

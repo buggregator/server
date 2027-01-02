@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,7 +44,7 @@ func dialWebSocket(ctx context.Context, to mqttwire.Address) (net.Conn, error) {
 		Transport:     &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	ws, resp, err := websocket.Dial(ctx, to.URL, &websocket.DialOptions{
+	ws, resp, err := websocket.Dial(ctx, to.URL, &websocket.DialOptions{ //nolint:bodyclose // Dial closes it itself
 		HTTPClient: client, Subprotocols: []string{"mqtt"}, HTTPHeader: http.Header{loopHeader: {loopMark}},
 	})
 	if err == nil {
@@ -58,6 +59,9 @@ func dialWebSocket(ctx context.Context, to mqttwire.Address) (net.Conn, error) {
 	var in *url.Error // it has the address, whose query may hold a secret
 	if errors.As(err, &in) {
 		err = in.Err
+	}
+	if errors.Is(err, io.EOF) { // the port of plain MQTT, most likely
+		return nil, fmt.Errorf("%w: the connection was ended without an answer", errNoWebSocket)
 	}
 	return nil, err
 }
@@ -82,7 +86,7 @@ func dialState(err error) string {
 func tlsFailed(err error) bool {
 	var cert *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
-	var alert tls.AlertError
+	var alert *net.OpError // crypto/tls names an alert of the other side so
 	var name x509.HostnameError
-	return errors.As(err, &cert) || errors.As(err, &record) || errors.As(err, &alert) || errors.As(err, &name)
+	return errors.As(err, &cert) || errors.As(err, &record) || errors.As(err, &alert) && alert.Op == "remote error" || errors.Is(err, http.ErrSchemeMismatch) || errors.As(err, &name)
 }
