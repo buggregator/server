@@ -410,7 +410,7 @@ func (m *Module) dropIdleServers(ctx context.Context) error {
 		configured = append(configured, s.row.ID)
 	}
 	m.rec.mu.Unlock()
-	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE source != 'api' AND url = '' AND id NOT IN (SELECT value FROM json_each(?))
+	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE source NOT IN ('api', 'mock') AND url = '' AND id NOT IN (SELECT value FROM json_each(?))
 		AND NOT EXISTS (SELECT 1 FROM mcp_starts WHERE server_id = mcp_servers.id) AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = mcp_servers.id)`, string(marshal(configured)))
 	for _, table := range []string{"mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks"} {
 		if err == nil {

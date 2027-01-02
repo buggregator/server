@@ -313,3 +313,31 @@ func TestMock_AgentLeaves(t *testing.T) {
 	}
 	s.until("cancelled")
 }
+
+// TestMock_MadeDuringCleaning: one that is stored, but not yet behind its
+// address, is not idle.
+func TestMock_MadeDuringCleaning(t *testing.T) {
+	s := newStand(t, Config{})
+	s.do("PUT", "mocks/shop", `{"tools":[]}`, 200)
+	s.m.rec.mu.Lock()
+	delete(s.m.servers, "mock/shop")
+	s.m.rec.mu.Unlock()
+	if _, err := s.m.PruneBefore(t.Context(), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM mcp_mocks`).Scan(&left); err != nil || left != 1 {
+		t.Errorf("%d mocks are stored, %v, want 1", left, err)
+	}
+}
+
+// TestMock_TakenBack: PUT takes what was made of a server whose empty objects
+// are lists, as those of PHP.
+func TestMock_TakenBack(t *testing.T) {
+	s := shop(t, func(w http.ResponseWriter, _ *http.Request) {
+		answerJSONBody(w, 200, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"t","inputSchema":{"type":"object"},"annotations":[]}]}}`)
+	})
+	s.post(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	made := s.do("POST", "mocks", `{"from_server":"shop"}`, 200)
+	s.do("PUT", "mocks/shop", string(marshal(made)), 200)
+}
