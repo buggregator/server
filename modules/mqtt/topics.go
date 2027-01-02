@@ -110,14 +110,14 @@ func (m *Module) getTopic(r *http.Request, _ url.Values) (any, error) {
 	}
 	senders := []any{}
 	if err := m.query(ctx, func(rows *sql.Rows) error {
-		var name sql.NullString
+		var name, source sql.NullString
 		var client sql.NullInt64
 		var by string
 		var count int
-		err := rows.Scan(&client, &name, &by, &count)
-		senders = append(senders, map[string]any{"client": nullText(name), "client_id": nullInt(client), "by": by, "count": count})
+		err := rows.Scan(&client, &name, &source, &by, &count)
+		senders = append(senders, map[string]any{"client": nullText(name), "client_id": nullInt(client), "source": nullText(source), "by": by, "count": count})
 		return err
-	}, `SELECT c.id, c.name, m.by, COUNT(*) FROM mqtt_messages m LEFT JOIN mqtt_clients c ON c.id = m.client_id
+	}, `SELECT c.id, c.name, c.source, m.by, COUNT(*) FROM mqtt_messages m LEFT JOIN mqtt_clients c ON c.id = m.client_id
 		WHERE m.topic_id = ? GROUP BY c.id, m.by ORDER BY COUNT(*) DESC, c.id`, id); err != nil {
 		return nil, err
 	}
@@ -187,22 +187,22 @@ func (m *Module) messages(ctx context.Context, tail string, args ...any) (list [
 		var id, topic, at, size int64
 		var name, by, kind string
 		var client sql.NullInt64
-		var sender sql.NullString
+		var sender, source sql.NullString
 		var qos, heard int
 		var retain, sure bool
 		var body sql.RawBytes
-		if err := rows.Scan(&id, &topic, &name, &at, &client, &sender, &by, &sure, &qos, &retain, &kind, &size, &heard, &body); err != nil {
+		if err := rows.Scan(&id, &topic, &name, &at, &client, &sender, &source, &by, &sure, &qos, &retain, &kind, &size, &heard, &body); err != nil {
 			return err
 		}
 		bytes += len(body)
 		out := content(body, size)
 		maps.Copy(out, map[string]any{"id": id, "topic": name, "topic_id": topic, "at": stamp(time.UnixMilli(at)),
-			"from": map[string]any{"client": nullText(sender), "client_id": nullInt(client), "by": by, "sure": sure},
+			"from": map[string]any{"client": nullText(sender), "client_id": nullInt(client), "source": nullText(source), "by": by, "sure": sure},
 			"qos":  qos, "retain": retain, "kind": kind, "heard": heard})
 		list = append(list, out)
 		return nil
 		// Who published is known. Of a will it is a guess sometimes, kept with the deliveries.
-	}, `SELECT m.id, t.id, t.name, m.at, c.id, c.name, m.by, m.by != 'will' OR NOT EXISTS (SELECT 1 FROM mqtt_packets WHERE message_id = m.id AND sure = 0),
+	}, `SELECT m.id, t.id, t.name, m.at, c.id, c.name, c.source, m.by, m.by != 'will' OR NOT EXISTS (SELECT 1 FROM mqtt_packets WHERE message_id = m.id AND sure = 0),
 		m.qos, m.retain, m.kind, m.size, m.heard, m.body
 		FROM mqtt_messages m JOIN mqtt_topics t ON t.id = m.topic_id LEFT JOIN mqtt_clients c ON c.id = m.client_id WHERE `+tail, args...)
 	return list, bytes, err

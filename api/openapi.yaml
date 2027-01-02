@@ -4049,6 +4049,114 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mqtt/publish:
+    post:
+      tags:
+      - MQTT
+      operationId: publishMQTTMessage
+      summary: Send a message to a topic.
+      description: >-
+        Buggregator signs in to the broker as a client of its own and waits at most 5 s for the answer. A refusal of the message is a 200 with `ack.state` `refused`.
+        Errors tell why nothing was sent, by `kind`. 409: `no_broker` (not reached, or the MQTT port is closed), `login_needed` (the broker does not
+        take `MQTT_USERNAME` and `MQTT_PASSWORD`, or they are not set), `broker_refused`, `needs_mqtt5` (`content_type` with a broker of 3.1.1).
+        403: `publish_off` (`mqtt.publish` is false). 400 and 413: `invalid_argument`. Not available over the WebSocket.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - topic
+              properties:
+                topic:
+                  type: string
+                  description: "A full name, without `+` and `#`."
+                text:
+                  type: string
+                  description: "The content. Give this or `base64`; `\"\"` is an empty one."
+                base64:
+                  type: string
+                  description: The content, when it is no text.
+                qos:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  - 2
+                  default: 1
+                  description: "The broker never answers to 0."
+                retain:
+                  type: boolean
+                  default: false
+                  description: The broker keeps the message for those who subscribe later.
+                content_type:
+                  type: string
+                  description: Of MQTT 5.0.
+      responses:
+        '200':
+          description: What the broker said, a refusal too.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTPublished'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/publish/clear:
+    post:
+      tags:
+      - MQTT
+      operationId: clearMQTTRetained
+      summary: Clear the retained message of a topic.
+      description: >-
+        Sends an empty retained message, as the protocol asks: those who subscribe later get nothing. Connected listeners get the empty message.
+        Answers and errors are those of `POST /api/mqtt/publish`. It goes with QoS 1, or with 0 to a broker that takes no more: `ack.state` is `none` then.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - topic
+              properties:
+                topic:
+                  type: string
+      responses:
+        '200':
+          description: What the broker said, a refusal too.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTPublished'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mqtt/status:
     get:
       tags:
@@ -16062,7 +16170,7 @@ components:
           description: Packets that were passed on but not stored because too much came at once.
         publish:
           type: boolean
-          description: Not built yet.
+          description: "`mqtt.publish`: messages may be sent over `POST /api/mqtt/publish`."
         rules_on:
           type: integer
         problems:
@@ -16109,7 +16217,10 @@ components:
           type: string
         source:
           type: string
-          description: "`app`."
+          description: "`page`: Buggregator itself, for messages sent over its API. Its login is not shown, and it has no card in the feed."
+          enum:
+          - app
+          - page
         version:
           type:
           - string
@@ -16463,6 +16574,7 @@ components:
           required:
           - client
           - client_id
+          - source
           - by
           - sure
           properties:
@@ -16474,6 +16586,15 @@ components:
               type:
               - integer
               - 'null'
+            source:
+              type:
+              - string
+              - 'null'
+              description: "`page`: Buggregator itself sent it, over its API. Null when the client is not known."
+              enum:
+              - app
+              - page
+              - null
             by:
               type: string
               description: "`will`: the broker sent it for a client that broke off. `unknown`: it was not published through Buggregator."
@@ -16614,6 +16735,7 @@ components:
             required:
             - client
             - client_id
+            - source
             - by
             - count
             properties:
@@ -16626,6 +16748,15 @@ components:
                 type:
                 - integer
                 - 'null'
+              source:
+                type:
+                - string
+                - 'null'
+                description: "`page`: Buggregator itself sent it, over its API. Null when the client is not known."
+                enum:
+                - app
+                - page
+                - null
               by:
                 type: string
                 description: "`will`: the broker sent it for a client that broke off. `unknown`: it was not published through Buggregator."
@@ -16675,6 +16806,7 @@ components:
           required:
           - client
           - client_id
+          - source
           - by
           - sure
           properties:
@@ -16687,6 +16819,15 @@ components:
               type:
               - integer
               - 'null'
+            source:
+              type:
+              - string
+              - 'null'
+              description: "`page`: Buggregator itself sent it, over its API. Null when the client is not known."
+              enum:
+              - app
+              - page
+              - null
             by:
               type: string
               description: "`will`: the broker sent it for a client that broke off. `unknown`: it was not published through Buggregator."
@@ -16722,6 +16863,54 @@ components:
         heard:
           type: integer
           description: "Clients of Buggregator that got it."
+    MQTTPublished:
+      type: object
+      required:
+      - message
+      - ack
+      - listeners
+      properties:
+        message:
+          description: "As it is kept. Null: it was not sent, since the broker had said it does not take such (`ack.code` 149, 154, 155), or it is not kept."
+          oneOf:
+          - $ref: '#/components/schemas/MQTTMessage'
+          - type: 'null'
+        ack:
+          type: object
+          required:
+          - state
+          - by
+          - ms
+          - code
+          properties:
+            state:
+              type: string
+              description: "`none`: qos 0 has no answer. `waiting`: none came within 5 s. `lost`: the connection ended first."
+              enum:
+              - none
+              - ok
+              - refused
+              - waiting
+              - lost
+            by:
+              type:
+              - string
+              - 'null'
+              description: "`broker`."
+            ms:
+              type:
+              - number
+              - 'null'
+            code:
+              type:
+              - integer
+              - 'null'
+              description: The reason code of the protocol, when it is not 0.
+        listeners:
+          type: array
+          description: Names of the clients of Buggregator that got it within 50 ms after the answer of the broker.
+          items:
+            type: string
     MQTTMessageList:
       type: object
       required:

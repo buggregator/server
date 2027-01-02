@@ -91,7 +91,10 @@ func publishBytes(v int, topic, content string, qos, id, flags byte) []byte {
 }
 
 // broker is a small MQTT broker: it signs everybody in, passes messages on to
-// those who asked for the very topic, or for #, and refuses topics of admin/.
+// those who asked for the very topic, or for #, and refuses topics of admin/. To
+// those of silent/ it says nothing, to those of late/ only after lateTime.
+const lateTime = 500 * time.Millisecond
+
 type broker struct {
 	t        *testing.T
 	ln       net.Listener
@@ -104,6 +107,8 @@ type broker struct {
 	refuse   byte   // code for CONNACK
 	hello    []byte // the whole CONNACK instead
 	session  byte   // 1: it goes on with that of before
+	old      bool   // it does not know 5.0
+	closes   bool   // that it does not say: it ends the connection
 }
 
 func newBroker(t *testing.T) *broker {
@@ -166,6 +171,14 @@ func (b *broker) serve(c net.Conn) {
 		case mqttwire.Connect:
 			name, will = p.Connect.ClientID, p.Connect.Will
 			b.version[c], v5 = p.Connect.Version, p.Connect.Version == 5
+			if b.old && v5 {
+				if !b.closes {
+					_, _ = c.Write(wire(0x20, []byte{0, 1}))
+				}
+				will = nil
+				b.mu.Unlock()
+				return
+			}
 			b.got[name], b.sent[name] = &got, &bytes.Buffer{}
 			b.subs[c] = map[string]bool{}
 			answer := []byte{b.session, b.refuse}
@@ -201,6 +214,17 @@ func (b *broker) serve(c net.Conn) {
 			}
 		case mqttwire.Publish:
 			id := []byte{byte(p.ID >> 8), byte(p.ID)}
+			if strings.HasPrefix(p.Topic, "silent/") {
+				break
+			}
+			if strings.HasPrefix(p.Topic, "late/") {
+				time.AfterFunc(lateTime, func() {
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					send(c, wire(0x40, id))
+				})
+				break
+			}
 			if refused := v5 && strings.HasPrefix(p.Topic, "admin/"); refused {
 				send(c, wire(0x40, id, []byte{0x87}))
 				break

@@ -34,6 +34,8 @@ type frame struct {
 	clear  *clearing
 	aging  *aging
 
+	sending *sending // the packet is a message of Buggregator itself
+
 	cut bool // the last PUBLISH of dir ended half way
 	dir mqttwire.Direction
 }
@@ -112,7 +114,9 @@ func (f *front) listens(port int, whyNot string) {
 // Stop ends all links and returns when they are recorded.
 func (f *front) Stop() error {
 	if f.stop != nil {
+		f.mu.Lock() // no join is half way
 		f.stop()
+		f.mu.Unlock()
 	}
 	f.links.Wait()
 	if f.own != nil {
@@ -138,7 +142,7 @@ func (f *front) accept() {
 		case free <- struct{}{}:
 			f.links.Go(func() {
 				defer func() { <-free }()
-				f.serve(conn)
+				f.serve(conn, &link{addr: conn.RemoteAddr().String(), at: time.Now(), source: sourceApp})
 			})
 		default:
 			slog.Warn("mqtt: too many connections, one is refused", "most", maxLinks)
@@ -147,12 +151,24 @@ func (f *front) accept() {
 	}
 }
 
+// join connects Buggregator itself, past the port but on the same way as any
+// app. nil: the front does not run.
+func (f *front) join(l *link) net.Conn {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.port == 0 || f.ctx.Err() != nil { // Stop waits for the links there are
+		return nil
+	}
+	ours, theirs := net.Pipe()
+	f.links.Go(func() { f.serve(theirs, l) })
+	return ours
+}
+
 // serve passes on one connection of an app until both sides have ended.
-func (f *front) serve(app net.Conn) {
+func (f *front) serve(app net.Conn, l *link) {
 	defer app.Close()
 	stopApp := context.AfterFunc(f.ctx, func() { app.Close() })
 	defer stopApp()
-	l := &link{addr: app.RemoteAddr().String(), at: time.Now()}
 
 	broker, err := f.dial()
 	if err != nil {
@@ -200,7 +216,11 @@ func (f *front) serve(app net.Conn) {
 				return
 			}
 			// Before Pass: an answer must not be recorded before its question.
-			taken := f.put(frame{link: l, at: time.Now(), packet: stored(p)})
+			fr := l.frame(p)
+			taken := f.put(fr)
+			if fr.sending != nil {
+				close(fr.sending.put)
+			}
 			if err := r.Pass(dst); err != nil {
 				end(1 - dir) // what dst has still to say goes on
 				return
@@ -253,7 +273,7 @@ func (f *front) unreachable(l *link, app net.Conn, cause error) {
 	if err != nil {
 		return // it said nothing: a check of the port
 	}
-	f.put(frame{link: l, at: time.Now(), packet: stored(p)})
+	f.put(l.frame(p))
 	if p.Type == mqttwire.Connect && p.Connect != nil {
 		answer, code := []byte{0x20, 2, 0, 3}, byte(3) // server unavailable
 		if p.Connect.Version == 5 {

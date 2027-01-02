@@ -14,6 +14,7 @@ import (
 	"github.com/buggregator/server/v2/internal/storage"
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/mcpdebug"
+	"github.com/buggregator/server/v2/modules/mqtt"
 	"github.com/buggregator/server/v2/modules/sentry"
 )
 
@@ -39,6 +40,9 @@ func guardedHandlerWith(t *testing.T, origins, hosts []string) (http.Handler, ev
 	mcpServers := mcpdebug.New(mcpdebug.Config{})
 	registry.Register(mcpServers)
 	t.Cleanup(mcpServers.Close)
+	broker := mqtt.New(mqtt.Config{Publish: true})
+	registry.Register(broker)
+	t.Cleanup(broker.Close)
 	mux := http.NewServeMux()
 	if err := registry.Init(db, mux, store); err != nil {
 		t.Fatal(err)
@@ -148,6 +152,8 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"stop of an mcp call", evil, "cross-site", "POST", "/api/mcp/repeat/stop", "", `{"call_id":"c"}`, 403, ""},
 		{"rule for an mcp server", evil, "cross-site", "POST", "/api/mcp/rules", "", `{"server":"s","action":"drop"}`, 403, ""},
 		{"reply to an mcp server", evil, "cross-site", "POST", "/api/mcp/repeat/reply", "", `{"call_id":"c","replies":{}}`, 403, ""},
+		{"message to an mqtt broker", evil, "cross-site", "POST", "/api/mqtt/publish", "", `{"topic":"a","text":"b"}`, 403, ""},
+		{"clearing a retained mqtt message", evil, "cross-site", "POST", "/api/mqtt/publish/clear", "", `{"topic":"a"}`, 403, ""},
 		{"frames of mcp-tap", evil, "cross-site", "POST", "/mcp/_tap", "", "{}", 403, ""},
 		{"frames of mcp-tap, by the tap", "", "", "POST", "/mcp/_tap", "", "{}", 400, ""},
 		{"mcp server, no fetch metadata", evil, "", "POST", "/mcp/shop", "", "{}", 403, ""},
