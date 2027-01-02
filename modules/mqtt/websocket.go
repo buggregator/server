@@ -53,7 +53,7 @@ func (m *Module) webSocket(mux *http.ServeMux) http.HandlerFunc {
 			return
 		}
 		// Who keeps the port to this machine means all ways in.
-		if m.thisMachineOnly() && !loopback(r.RemoteAddr) {
+		if m.thisMachineOnly() && (!loopback(r.RemoteAddr) || forwarded(r)) {
 			apierror.Write(w, "MQTT is open to this machine only (mqtt.addr)", http.StatusForbidden)
 			return
 		}
@@ -79,6 +79,11 @@ func (m *Module) webSocket(mux *http.ServeMux) http.HandlerFunc {
 }
 
 func (m *Module) thisMachineOnly() bool { return loopback(m.cfg.Addr) }
+
+// forwarded: a reverse proxy on this machine asks for somebody else.
+func forwarded(r *http.Request) bool {
+	return r.Header.Get("X-Forwarded-For")+r.Header.Get("Forwarded")+r.Header.Get("X-Real-Ip") != ""
+}
 
 func loopback(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
