@@ -468,3 +468,21 @@ func TestCopier_QuestionFirst(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// TestRules_NothingAfterDrop: a rule cut the connection. The agent's next call,
+// sent along with the one that was cut, did not pass and is not recorded.
+func TestRules_NothingAfterDrop(t *testing.T) {
+	b := newRuler(t, &mcpwire.Rule{ID: "r", Tool: "pay", Action: mcpwire.DoDrop})
+	s := newSession(t, "server", b.url)
+	b.inForce(t)
+	s.say(call(1, "pay") + "\n" + call(2, "find"))
+	<-s.done
+	if got := s.stderr.String(); strings.Contains(got, "asked tools/call 2") {
+		t.Errorf("the program was asked:\n%s", got)
+	}
+	for _, f := range b.of(mcpwire.Message) {
+		if f.Dir == mcpwire.In && strings.Contains(string(f.Msg), `"find"`) {
+			t.Errorf("recorded, but it did not pass: %s", f.Msg)
+		}
+	}
+}
