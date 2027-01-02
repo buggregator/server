@@ -23,6 +23,7 @@ type ruler struct {
 	rules  mcpwire.Rules
 	others chan struct{}
 	asked  chan string // the rev of each question
+	revs   int
 }
 
 func newRuler(t *testing.T, rules ...*mcpwire.Rule) *ruler {
@@ -60,7 +61,8 @@ func newRuler(t *testing.T, rules ...*mcpwire.Rule) *ruler {
 func (r *ruler) set(rules ...*mcpwire.Rule) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.rules = mcpwire.Rules{Rev: fmt.Sprint(time.Now().UnixNano()), Rules: rules}
+	r.revs++ // not the time: two in one tick of the clock of Windows are the same
+	r.rules = mcpwire.Rules{Rev: fmt.Sprint(r.revs), Rules: rules}
 	close(r.others)
 	r.others = make(chan struct{})
 }
@@ -212,6 +214,61 @@ func TestRules_Held(t *testing.T) {
 	if got := s.stderr.String(); strings.Contains(got, "asked tools/call 1\n") || !strings.Contains(got, "asked notifications/cancelled") {
 		t.Errorf("the program was asked:\n%s", got)
 	}
+}
+
+// slow is a program that takes its time to read a big line.
+type slow struct{ safeBuffer }
+
+func (s *slow) Write(p []byte) (int, error) {
+	if len(p) > 1000 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return s.safeBuffer.Write(p)
+}
+
+// TestRules_TakenBackInTime: the delay ends while the program still reads
+// another call, and the next line takes the call back.
+func TestRules_TakenBackInTime(t *testing.T) {
+	for range 50 {
+		rec := &recorder{wake: make(chan struct{}, 1), off: true}
+		rec.ruled.Store(&mcpwire.Rules{Rules: []*mcpwire.Rule{{ID: "r", Tool: "pay", Action: "delay", DelayMs: 2}}})
+		program := &slow{}
+		tk := &talk{rec: rec, toProgram: &outlet{w: program}, toAgent: &outlet{w: io.Discard}, seen: rec.lines(mcpwire.In),
+			waiting: map[string]*mcpwire.Spoil{}, held: map[string]*time.Timer{}}
+		c := newCopier(tk.toProgram, nil, tk.seen)
+		c.wants, c.line = tk.agentLines, tk.fromAgent
+		if err := c.take([]byte(call(1, "pay") + "\n" + call(2, strings.Repeat("x", 5000)) + "\n" +
+			`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		got := program.String()
+		if asked := strings.Index(got, `"pay"`); asked > strings.Index(got, "cancelled") {
+			t.Fatal("the program got the call after its cancel")
+		}
+	}
+}
+
+// TestRules_NoLineEnd: the last answer of a program is marked without one, too.
+func TestRules_NoLineEnd(t *testing.T) {
+	var got []passed
+	seen := &lines{most: 1000, each: func(_ []byte, _ int, how passed) { got = append(got, how) }}
+	c := newCopier(io.Discard, strings.NewReader("an answer"), seen)
+	c.wants = func() bool { return true }
+	c.line = func(line []byte) ([]byte, passed) { return line, passed{did: &mcpwire.Change{What: "cut"}} }
+	if err := c.run(); err != nil || len(got) != 1 || got[0].did == nil {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// TestRules_TooLong: a line over the limit is not touched, in whatever pieces
+// it came: the record could not say so.
+func TestRules_TooLong(t *testing.T) {
+	c := newCopier(io.Discard, nil, &lines{each: func([]byte, int, passed) {}})
+	c.wants = func() bool { return true }
+	c.line = func(line []byte) ([]byte, passed) { t.Errorf("offered %d bytes", len(line)); return line, passed{} }
+	_ = c.take(bytes.Repeat([]byte("x"), mcpwire.MaxLine))
+	_ = c.take([]byte("yz\n"))
 }
 
 // TestRules_Running: a rule acts on a program that runs, and stops to. It is

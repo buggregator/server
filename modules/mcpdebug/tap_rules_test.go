@@ -105,23 +105,20 @@ func TestTapRules_Actions(t *testing.T) {
 	}
 }
 
-// tapHas waits until the tap has n rules: it holds a question then.
+// tapHas waits until the tap has the n rules there are: it asks with their rev.
 func (s *stand) tapHas(n int) {
 	s.t.Helper()
-	// The tap learns of them over the loopback: it is asked what it knows by what
-	// it does, so this only gives the answer its time.
-	for range 200 {
+	waitFor(s.t, func() bool {
 		s.m.taps.mu.Lock()
-		for _, one := range s.m.taps.starts {
-			if rules := s.m.rules.of(one.link.srv); len(rules) == n && one.knows.Load() == rulesRev(rules) {
-				s.m.taps.mu.Unlock()
-				return
+		defer s.m.taps.mu.Unlock()
+		for id, one := range s.m.taps.starts {
+			rev, _ := s.revs.Load(id)
+			if rules := s.m.rules.of(one.link.srv); len(rules) == n && rev == rulesRev(rules) {
+				return true
 			}
 		}
-		s.m.taps.mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
-	}
-	s.t.Fatal("the tap does not have the rules")
+		return false
+	})
 }
 
 // TestTapRules_Hide: the agent does not see the tool, the record has the whole

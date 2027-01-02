@@ -62,9 +62,14 @@ func (o *outlet) write(b []byte) (int, error) {
 
 // add writes a line of ours. Who it is for may be gone: then it is lost, as all
 // else is.
-func (o *outlet) add(line []byte) {
+func (o *outlet) add(line []byte) { o.addIf(line, func() bool { return true }) }
+
+func (o *outlet) addIf(line []byte, due func() bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if !due() {
+		return
+	}
 	if o.mid {
 		o.later = append(o.later, line)
 		return
@@ -153,15 +158,15 @@ func (t *talk) hold(s *mcpwire.Spoil, line []byte) {
 	defer t.mu.Unlock()
 	var timer *time.Timer
 	timer = time.AfterFunc(s.Delay(), func() {
-		t.mu.Lock()
-		due := t.held[s.ID] == timer
-		if due {
-			delete(t.held, s.ID)
-		}
-		t.mu.Unlock()
-		if due {
-			t.toProgram.add(line)
-		}
+		t.toProgram.addIf(line, func() bool { // asked when it is its turn: a cancel may have gone by
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			due := t.held[s.ID] == timer
+			if due {
+				delete(t.held, s.ID)
+			}
+			return due
+		})
 	})
 	t.held[s.ID] = timer
 }

@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/apierror"
@@ -46,10 +45,9 @@ type tap struct {
 	mu     sync.Mutex
 	row    startRow
 	link   *link
-	seq    int          // the last one seen
-	failed bool         // it ended just now without an answer: a card is due
-	cut    bool         // a rule ended it
-	knows  atomic.Value // the rev of the rules the tap has, a string
+	seq    int  // the last one seen
+	failed bool // it ended just now without an answer: a card is due
+	cut    bool // a rule ended it
 	at     time.Time
 	silent *time.Timer
 
@@ -102,7 +100,6 @@ func (m *Module) tapRules(w http.ResponseWriter, r *http.Request) {
 		apierror.Write(w, "no such start", http.StatusNotFound)
 		return
 	}
-	t.knows.Store(q.Get("rev"))
 	enough := time.After(mcpwire.RulesHold)
 	for waits := true; ; {
 		rules, others := m.rules.watch(t.link.srv)

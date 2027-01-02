@@ -80,6 +80,13 @@ func (c *copier) take(chunk []byte) error {
 		case end > 0:
 			line := append(c.held, chunk[:end]...)
 			c.held, chunk = nil, chunk[end:]
+			if len(line) > mcpwire.MaxLine {
+				if err := c.pass(line); err != nil {
+					return err
+				}
+				c.seen.write(line, passed{})
+				continue
+			}
 			if err := c.one(line); err != nil {
 				return err
 			}
@@ -112,6 +119,9 @@ func (c *copier) one(line []byte) error {
 		out = how.line
 	}
 	c.seen.write(out, how)
+	if c.seen.size > 0 { // no end of line came
+		c.seen.over(how)
+	}
 	return nil
 }
 
