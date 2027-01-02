@@ -83,18 +83,20 @@ func (f *front) Start(ctx context.Context) error {
 		// The only line in the log: the port opens by itself, so many meet it unasked.
 		return fmt.Errorf("mqtt: %w; this port is new since v2.25.0: set MQTT_ADDR to another one, like :1884, or MQTT_ADDR=off for none", err)
 	}
+	f.ctx, f.stop = context.WithCancel(ctx)
 	if f.upstream == "" {
-		if f.own, err = newOwnBroker(f.username, f.password); err != nil {
+		if f.own, err = newOwnBroker(f.ctx, f.username, f.password); err != nil {
+			f.stop()
 			ln.Close()
 			return fmt.Errorf("mqtt: %w", err)
 		}
 	} else if isSelf(ctx, f.upstream, ln.Addr().(*net.TCPAddr)) {
+		f.stop()
 		ln.Close()
 		f.listens(0, "upstream_is_buggregator")
 		return errors.New("mqtt: the upstream is Buggregator itself")
 	}
 	f.ln = ln
-	f.ctx, f.stop = context.WithCancel(ctx)
 	context.AfterFunc(f.ctx, func() { ln.Close() })
 	f.links.Go(f.accept)
 	f.listens(ln.Addr().(*net.TCPAddr).Port, "")
@@ -110,9 +112,6 @@ func (f *front) listens(port int, whyNot string) {
 // Stop ends all links and returns when they are recorded.
 func (f *front) Stop() error {
 	if f.stop != nil {
-		if f.own != nil {
-			f.own.closing.Store(true)
-		}
 		f.stop()
 	}
 	f.links.Wait()

@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"context"
 	"crypto/subtle"
 	"io"
 	"log/slog"
@@ -28,7 +29,7 @@ const (
 	sessionTime = 24 * time.Hour   // how long a session waits for its client
 
 	maxUnsent    = 16 << 20 // bytes on their way to one client
-	maxUnsentAll = 64 << 20 // to all: over it a client may have minShare
+	maxUnsentAll = 64 << 20 // to all: over it a client may have minShare, and the message that passes it
 	maxKept      = 8 << 20  // bytes of QoS 1 and 2 without an answer, of one session
 	maxKeptAll   = 64 << 20
 	minShare     = 256 << 10
@@ -49,11 +50,11 @@ const (
 // ownBroker is Buggregator's own, for apps that have no other. It stands behind
 // the front like any other broker. This is the only file that knows the library.
 type ownBroker struct {
+	ctx                context.Context // done: Buggregator stops
 	server             *lib.Server
 	username, password string
 
 	links        sync.WaitGroup
-	closing      atomic.Bool
 	unsent, kept atomic.Int64
 	warned       atomic.Int64
 
@@ -62,8 +63,8 @@ type ownBroker struct {
 	retainedBytes int
 }
 
-func newOwnBroker(username, password string) (*ownBroker, error) {
-	b := &ownBroker{username: username, password: password, retained: map[string]int{}}
+func newOwnBroker(ctx context.Context, username, password string) (*ownBroker, error) {
+	b := &ownBroker{ctx: ctx, username: username, password: password, retained: map[string]int{}}
 	can := *lib.DefaultServerCapabilities
 	can.MaximumPacketSize = maxPacket
 	can.MaximumTopicFilterDepth = maxLevels
@@ -79,7 +80,35 @@ func newOwnBroker(username, password string) (*ownBroker, error) {
 	if err := b.server.AddHook(&hook{b: b}, nil); err != nil {
 		return nil, err
 	}
-	return b, b.server.Serve()
+	if err := b.server.Serve(); err != nil {
+		return nil, err
+	}
+	b.links.Go(func() {
+		for tick := time.NewTicker(time.Second); ; {
+			select {
+			case <-ctx.Done():
+				tick.Stop()
+				return
+			case <-tick.C:
+				b.recount()
+			}
+		}
+	})
+	return b, nil
+}
+
+// recount corrects what is kept for all. The library may count a message for a
+// client that it has dropped already, and nobody takes that off again.
+func (b *ownBroker) recount() {
+	var all int64
+	for _, cl := range b.server.Clients.GetAll() {
+		if s := sessionOf(cl); s != nil {
+			s.mu.Lock()
+			all += int64(s.size)
+			s.mu.Unlock()
+		}
+	}
+	b.kept.Store(all)
 }
 
 // connect opens a connection to the broker.
@@ -303,7 +332,7 @@ func (h *hook) OnACLCheck(cl *lib.Client, _ string, write bool) bool {
 	s := sessionOf(cl)
 	switch {
 	case write:
-		return !h.b.closing.Load()
+		return h.b.ctx.Err() == nil // no wills when all connections are ended
 	case s == nil:
 		return false
 	case s.subscribing.Load():
@@ -396,6 +425,24 @@ func (b *ownBroker) forget() {
 	}
 }
 
+// held is about what a message takes in memory, without keptCost. The library
+// keeps the properties of 5.0 too.
+func held(topic string, content []byte, p packets.Properties) int {
+	n := len(topic) + len(content) + len(p.ContentType) + len(p.ResponseTopic) + len(p.CorrelationData) + 8*len(p.SubscriptionIdentifier)
+	for _, u := range p.User {
+		n += len(u.Key) + len(u.Val) + 32 // two strings
+	}
+	return n
+}
+
+// retainedSize is 0 for a message that only takes back the one before.
+func retainedSize(topic string, content []byte, p packets.Properties) int {
+	if len(content) == 0 {
+		return 0
+	}
+	return held(topic, content, p)
+}
+
 // keeps tells whether there is room to retain a message.
 func (b *ownBroker) keeps(topic string, size int) bool {
 	b.mu.Lock()
@@ -417,7 +464,7 @@ func (b *ownBroker) setRetained(topic string, size int) {
 
 // OnPublish lets every message through; one too many to retain is only passed on.
 func (h *hook) OnPublish(cl *lib.Client, p packets.Packet) (packets.Packet, error) {
-	if p.FixedHeader.Retain && !h.b.keeps(p.TopicName, len(p.Payload)) {
+	if p.FixedHeader.Retain && !h.b.keeps(p.TopicName, retainedSize(p.TopicName, p.Payload, p.Properties)) {
 		h.b.missed("no room to retain more messages", cl.ID)
 		p.FixedHeader.Retain = false
 	}
@@ -425,7 +472,8 @@ func (h *hook) OnPublish(cl *lib.Client, p packets.Packet) (packets.Packet, erro
 }
 
 func (h *hook) OnWill(cl *lib.Client, w lib.Will) (lib.Will, error) {
-	if w.Retain && !h.b.keeps(w.TopicName, len(w.Payload)) {
+	size := retainedSize(w.TopicName, w.Payload, packets.Properties{ContentType: w.ContentType, ResponseTopic: w.ResponseTopic, CorrelationData: w.CorrelationData, User: w.User})
+	if w.Retain && !h.b.keeps(w.TopicName, size) {
 		h.b.missed("no room to retain more messages", cl.ID)
 		w.Retain = false
 	}
@@ -433,7 +481,7 @@ func (h *hook) OnWill(cl *lib.Client, w lib.Will) (lib.Will, error) {
 }
 
 func (h *hook) OnRetainMessage(_ *lib.Client, p packets.Packet, _ int64) {
-	h.b.setRetained(strings.Clone(p.TopicName), len(p.Payload))
+	h.b.setRetained(strings.Clone(p.TopicName), retainedSize(p.TopicName, p.Payload, p.Properties))
 }
 
 func (h *hook) OnRetainedExpired(topic string) { h.b.setRetained(topic, 0) }
@@ -442,7 +490,7 @@ func (h *hook) OnRetainedExpired(topic string) { h.b.setRetained(topic, 0) }
 // again when it is sent again.
 func (h *hook) OnQosPublish(cl *lib.Client, p packets.Packet, _ int64, _ int) {
 	if s := sessionOf(cl); s != nil && p.FixedHeader.Type == packets.Publish {
-		h.b.keep(s, p.PacketID, len(p.TopicName)+len(p.Payload)+keptCost)
+		h.b.keep(s, p.PacketID, held(p.TopicName, p.Payload, p.Properties)+keptCost)
 	}
 }
 
