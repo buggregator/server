@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/buggregator/server/v2/internal/batch"
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
 	"github.com/google/uuid"
 )
@@ -265,10 +266,7 @@ const (
 	byUs     = "buggregator" // the talk around a call of a person, and a refresh
 )
 
-// isCall: what an agent does with a server, as against the talk around it.
-func isCall(method string) bool {
-	return method == "tools/call" || method == "resources/read" || method == "prompts/get"
-}
+func isCall(method string) bool { return mcpwire.IsCall(method) }
 
 // link is one connection between an agent and a server: an HTTP exchange, or
 // the life of a program. The ids of JSON-RPC are unique on it only, every
@@ -299,7 +297,7 @@ type link struct {
 	target  string // the address of the server, secrets hidden; "" for a program
 	// stripped: the tap left the contents out, their size is not known.
 	stripped bool
-	changed  *change                      // what a rule does to its call from the start, set before the record begins
+	changed  *mcpwire.Change              // what a rule does to its call from the start, set before the record begins
 	unasked  bool                         // a rule answered: this says nothing about the server
 	whole    []json.RawMessage            // the list of tools before a rule hid some
 	keys     atomic.Pointer[secrets.Keys] // the person's for the server, which may repeat them

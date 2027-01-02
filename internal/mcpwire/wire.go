@@ -70,6 +70,12 @@ type Frame struct {
 	Text   string          `json:"text,omitempty"`
 	Count  int             `json:"count,omitempty"` // stray lines in this frame, 0 is one
 
+	// Message, what a rule did: to the call, or to its answer. Msg and Size are as
+	// the agent had it, but the tools in Hidden are still on the list of Msg.
+	Did    *Change  `json:"did,omitempty"`
+	Hidden []string `json:"hidden,omitempty"`
+	Own    bool     `json:"own,omitempty"` // an answer in the place of the program
+
 	// End.
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Signal   string `json:"signal,omitempty"`

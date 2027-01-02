@@ -3,7 +3,9 @@ package mcpdebug
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -45,6 +47,7 @@ type tap struct {
 	link   *link
 	seq    int  // the last one seen
 	failed bool // it ended just now without an answer: a card is due
+	cut    bool // a rule ended it
 	at     time.Time
 	silent *time.Timer
 
@@ -83,7 +86,45 @@ func (m *Module) takeFrames(w http.ResponseWriter, r *http.Request) {
 	}
 	safely(func() { t.take(&head, rest, arrived) })
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
+	_, _ = w.Write([]byte(`{"ok":true,"rules":true}` + "\n")) // rules: the tap may ask for them
+}
+
+// tapRules answers GET /mcp/_tap/rules, see mcpwire.RulesPath. Only who knows
+// the id of a start gets them.
+func (m *Module) tapRules(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	m.taps.mu.Lock()
+	t := m.taps.starts[q.Get("start")]
+	m.taps.mu.Unlock()
+	if t == nil { // it says so with its next batch
+		apierror.Write(w, "no such start", http.StatusNotFound)
+		return
+	}
+	enough := time.After(mcpwire.RulesHold)
+	for waits := true; ; {
+		rules, others := m.rules.watch(t.link.srv)
+		answer := mcpwire.Rules{Rev: rulesRev(rules), Rules: rules}
+		if !waits || answer.Rev != q.Get("rev") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(append(marshal(answer), '\n'))
+			return
+		}
+		select {
+		case <-others:
+		case <-enough:
+			waits = false
+		case <-r.Context().Done():
+			return
+		case <-m.stopped.Done():
+			apierror.Write(w, "Buggregator stops", http.StatusServiceUnavailable)
+			return
+		}
+	}
+}
+
+func rulesRev(rules []*mcpwire.Rule) string {
+	sum := sha256.Sum256(marshal(rules))
+	return hex.EncodeToString(sum[:8])
 }
 
 // tapOf finds the start a batch belongs to, in memory or in the database, or
@@ -258,7 +299,10 @@ func (t *tap) frame(f *mcpwire.Frame) {
 	case mcpwire.End:
 		t.row.Ended, t.row.ExitCode, t.row.Signal = t.at, f.ExitCode, start(f.Signal, 20)
 		t.row.Error = start(secrets.Text(f.Error), startLen)
-		t.failed = t.row.state() == startDidNotStart && t.link.source == byAgents // a person sees it where they called
+		if t.cut { // the tap stopped it: whatever code it ended with is no fault of its own
+			t.row.ExitCode, t.row.Signal = nil, "SIGTERM"
+		}
+		t.failed = t.row.state() == startDidNotStart && !t.cut && t.link.source == byAgents // a person sees it where they called
 		why := "the program ended"
 		switch {
 		case f.Signal != "":
@@ -278,13 +322,29 @@ func (t *tap) message(f *mcpwire.Frame) {
 				t.row.LastMethod = start(m.Method, 100)
 			}
 		}
-		l.traced = f.Traced
+		l.traced, l.changed = f.Traced, did(f)
 		l.fromAgent(f.Msg, f.Size)
+		if l.changed != nil && l.changed.What == mcpwire.DoDrop { // all that is open goes with it
+			t.cut = true
+			l.markOpen(l.changed)
+			l.end(byServer, mcpwire.Dropped)
+		}
+		l.changed = nil
 	} else {
-		if t.row.FirstAnswerMs == nil && (f.Msg == nil || hasAnswer(f.Msg)) {
+		if t.row.FirstAnswerMs == nil && !f.Own && (f.Msg == nil || hasAnswer(f.Msg)) {
 			ms := max(t.at.Sub(t.row.Started).Milliseconds(), 0)
 			t.row.FirstAnswerMs = &ms
 		}
+		if mark := did(f); mark != nil {
+			for _, m := range readMessages(f.Msg) {
+				l.mark(idKey(m.ID), mark)
+			}
+		}
+		if len(f.Hidden) > 0 {
+			f.Msg, l.whole = mcpwire.WithoutTools(f.Msg, f.Hidden)
+		}
+		l.unasked = f.Own
+		defer func() { l.unasked, l.whole = false, nil }()
 		if f.Msg != nil {
 			l.fromServer(kept{body: f.Msg, size: f.Size, whole: true})
 		} else {
@@ -294,6 +354,14 @@ func (t *tap) message(f *mcpwire.Frame) {
 	if name := l.settle(); name != "" {
 		t.row.Client = name
 	}
+}
+
+// did is the mark in a frame, no longer than one of ours.
+func did(f *mcpwire.Frame) *mcpwire.Change {
+	if f.Did == nil {
+		return nil
+	}
+	return &mcpwire.Change{RuleID: start(f.Did.RuleID, 100), Name: start(f.Did.Name, maxRuleName), What: start(f.Did.What, 20), Text: start(f.Did.Text, errorLen)}
 }
 
 func hasAnswer(raw []byte) bool {
