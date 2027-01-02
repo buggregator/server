@@ -33,6 +33,7 @@ type frame struct {
 	ours   bool // the packet is an answer of Buggregator, not of the broker
 	clear  *clearing
 	aging  *aging
+	board  *boardOp
 
 	sending *sending // the packet is a message of Buggregator itself
 

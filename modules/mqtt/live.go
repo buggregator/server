@@ -40,7 +40,7 @@ type live struct {
 	running         bool            // a tick is on its way
 	last            time.Time
 	closed          bool
-	rates           map[int64]*rate // of topics, by id
+	rates, senders  map[int64]*rate // of topics and of clients, by id
 }
 
 // rate counts the messages of a topic in steps of 5 s.
@@ -75,18 +75,27 @@ func (l *live) stored(r *recorder) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.rates == nil || slices.Contains(r.cleared, "") || slices.Contains(r.cleared, r.project) {
-		l.rates = map[int64]*rate{}
+		l.rates, l.senders = map[int64]*rate{}, map[int64]*rate{}
 	}
-	for _, m := range r.messages {
-		of := l.rates[m.topic.id]
+	count := func(rates map[int64]*rate, id int64, at time.Time) {
+		of := rates[id]
 		if of == nil {
 			of = &rate{}
-			l.rates[m.topic.id] = of
+			rates[id] = of
 		}
-		of.add(rateStep(m.at))
+		of.add(rateStep(at))
+	}
+	for _, m := range r.messages {
+		count(l.rates, m.topic.id, m.at)
+		if m.client != nil {
+			count(l.senders, m.client.id, m.at)
+		}
 	}
 	for _, id := range r.goneTopics {
 		delete(l.rates, id)
+	}
+	for _, id := range r.goneClients {
+		delete(l.senders, id)
 	}
 	if l.m.broadcaster == nil || l.closed {
 		return
@@ -194,10 +203,32 @@ func (l *live) status() {
 	}
 }
 
+// boardChanged has the other pages read again what they show.
+func (l *live) boardChanged() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.m.broadcaster != nil {
+		l.change(l.m.cfg.Project)
+		l.plan()
+	}
+}
+
+// perMinute is how many messages a topic got in the last minute.
 func (l *live) perMinute(topic int64) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if r := l.rates[topic]; r != nil {
+	return lastMinute(l.rates[topic])
+}
+
+// perMinuteOf is how many a client has sent.
+func (l *live) perMinuteOf(client int64) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return lastMinute(l.senders[client])
+}
+
+func lastMinute(r *rate) int {
+	if r != nil {
 		return r.perMinute(rateStep(time.Now()))
 	}
 	return 0

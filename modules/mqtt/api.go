@@ -68,6 +68,11 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	mux.Handle("GET /api/mqtt/topics/{id}/messages", answer(m.listMessages, "q", "limit", "before", "after"))
 	mux.Handle("GET /api/mqtt/topics/{id}/numbers", answer(m.listNumbers, "field", "range"))
 	mux.Handle("GET /api/mqtt/messages/{id}", answer(m.getMessage))
+	mux.Handle("GET /api/mqtt/charts", answer(m.listCharts))
+	mux.Handle("POST /api/mqtt/charts", answer(m.addChart))
+	mux.Handle("PUT /api/mqtt/charts/{id}", answer(m.putChart))
+	mux.Handle("DELETE /api/mqtt/charts/{id}", answer(m.deleteChart))
+	mux.Handle("GET /api/mqtt/charts/data", answer(m.boardData, "ids", "range", "until"))
 	mux.Handle("POST /api/mqtt/publish", answer(m.publish))
 	mux.Handle("POST /api/mqtt/publish/clear", answer(m.clearRetained))
 	mux.Handle("DELETE /api/mqtt/messages", answer(m.deleteAll, "project"))
@@ -274,7 +279,7 @@ func (m *Module) clients(ctx context.Context, where string, limit int, args ...a
 		}
 		list = append(list, map[string]any{
 			"id": last.ID, "name": name, "project": project, "source": source, "version": orNull(version), "transport": transport, "tls": false,
-			"login": orNull(login), "addresses": hosts, "state": state, "since": stamp(time.UnixMilli(since)), "sent": sent, "recv": recv,
+			"login": orNull(login), "addresses": hosts, "state": state, "since": stamp(time.UnixMilli(since)), "sent": sent, "recv": recv, "per_minute": m.live.perMinuteOf(last.ID),
 			"refused": refused, "breaks": breaks, "links": links, "subs": subs, "last_at": stamp(time.UnixMilli(last.Last)),
 		})
 		return nil
