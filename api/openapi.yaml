@@ -16593,12 +16593,14 @@ components:
               type:
               - string
               - 'null'
+              description: "Where pages in a browser connect, on the main port: `ws://127.0.0.1:8000/mqtt`. `null` while `listening` is false."
         upstream:
           type:
           - object
           - 'null'
           required:
           - address
+          - transport
           - tls
           - state
           - error
@@ -16606,14 +16608,17 @@ components:
           properties:
             address:
               type: string
-              description: Host and port, never a login.
+              description: "Host and port, never a login, nor the path of a `ws://` address."
+            transport:
+              type: string
+              description: "`tcp` or `ws`, how Buggregator connects to it."
             tls:
               type: boolean
             state:
               type:
               - string
               - 'null'
-              description: "`answers`, `refused`, `timeout` or `unknown_host`. Something answers there; a TCP connection does not prove a broker."
+              description: "`answers`, `refused`, `timeout`, `unknown_host`, `tls_failed` or `no_websocket` (the server there does not take a WebSocket at this path). Something answers there; a connection does not prove a broker."
             error:
               type:
               - string
@@ -16701,7 +16706,7 @@ components:
           description: "`3.1`, `3.1.1` or `5.0`."
         transport:
           type: string
-          description: "`tcp`."
+          description: "`tcp`, or `ws`: over WebSocket, as of its last connection."
         tls:
           type: boolean
         login:
@@ -16895,7 +16900,7 @@ components:
                 type:
                 - string
                 - 'null'
-                description: In the words of the broker, or `broker_refused`, `broker_timeout`, `broker_unknown_host` when it was not reached.
+                description: In the words of the broker, or `broker_` with the state of the upstream (`broker_refused`, `broker_timeout`…) when it was not reached.
               silent_ms:
                 type: integer
               will_sent:

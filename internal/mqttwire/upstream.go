@@ -1,29 +1,52 @@
 package mqttwire
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/url"
 	"strings"
 )
 
-// Upstream returns host and port of the broker. A login in the address is
-// left out: each app signs in for itself.
-func Upstream(v string) (string, error) {
+// Address is where a broker is.
+type Address struct {
+	Host string // and port
+	TLS  bool
+	// URL is what to ask for over WebSocket, "": plain MQTT. Its query may hold a
+	// secret: it is for no log and no answer.
+	URL string
+}
+
+var schemes = map[string]struct {
+	port    string
+	ws, tls bool
+}{
+	"mqtt": {port: "1883"}, "tcp": {port: "1883"},
+	"ws": {port: "80", ws: true}, "wss": {port: "443", ws: true, tls: true},
+}
+
+// Upstream reads the address of the broker. A login in it is left out: each
+// app signs in for itself.
+func Upstream(v string) (Address, error) {
 	v = strings.TrimSpace(v)
 	if !strings.Contains(v, "://") {
 		v = "mqtt://" + v
 	}
 	u, err := url.Parse(v)
 	if err != nil || u.Hostname() == "" {
-		return "", fmt.Errorf("it must be host:port or mqtt://host:port")
+		return Address{}, fmt.Errorf("it must be host:port, mqtt://host:port or ws://host:port/path")
 	}
-	if u.Scheme != "mqtt" && u.Scheme != "tcp" {
-		return "", fmt.Errorf("%s:// is not supported, only mqtt://", u.Scheme)
+	s, ok := schemes[u.Scheme]
+	if !ok {
+		return Address{}, fmt.Errorf("%s:// is not supported, only mqtt://, ws:// and wss://", u.Scheme)
 	}
-	port := u.Port()
-	if port == "" {
-		port = "1883"
+	a := Address{Host: net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), s.port)), TLS: s.tls}
+	if s.ws {
+		if u.Path == "" {
+			u.Path = "/mqtt" // where most brokers have it
+		}
+		u.User, u.Fragment, u.RawFragment = nil, "", ""
+		a.URL = u.String()
 	}
-	return net.JoinHostPort(u.Hostname(), port), nil
+	return a, nil
 }
