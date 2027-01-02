@@ -271,7 +271,7 @@ func saveServer(ctx context.Context, tx interface {
 const oldCalls = `state NOT IN ('running', 'listening') AND (state != 'waiting' OR started_at < unixepoch() * 1000 - 600000)`
 
 // clear deletes the calls of a project, "" for all, with their runs, and the
-// ended starts of its programs: they hold texts as well. It returns the projects
+// ended starts of its programs and the sign-ins: they hold texts as well. It returns the projects
 // that may have lost some.
 func (m *Module) clear(project string) ([]string, error) {
 	ctx := context.Background()
@@ -286,7 +286,10 @@ func (m *Module) clear(project string) ([]string, error) {
 	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_runs WHERE `+where, args...); err != nil {
 		return projects, err
 	}
-	_, err = m.db.ExecContext(ctx, `DELETE FROM mcp_starts WHERE ended_at IS NOT NULL AND `+where, args...)
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_starts WHERE ended_at IS NOT NULL AND `+where, args...); err != nil {
+		return projects, err
+	}
+	_, err = m.db.ExecContext(ctx, `DELETE FROM mcp_signins WHERE server_id IN (SELECT id FROM mcp_servers WHERE `+where+`)`, args...)
 	return projects, err
 }
 
@@ -356,7 +359,7 @@ func (m *Module) dropServer(ctx context.Context, s *serverRow) ([]string, error)
 		WHERE project = ?1 AND EXISTS (SELECT 1 FROM json_each(mcp_runs.servers) WHERE value = ?2)`, s.Project, s.Name); err != nil {
 		return nil, err
 	}
-	for _, table := range []string{"mcp_starts", "mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks", "mcp_signin_clients"} {
+	for _, table := range []string{"mcp_starts", "mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks", "mcp_signin_clients", "mcp_signins"} {
 		if _, err := m.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE server_id = ?`, s.ID); err != nil {
 			return nil, err
 		}
@@ -386,6 +389,9 @@ func (m *Module) PruneBefore(ctx context.Context, cutoff time.Time) (int, error)
 	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_starts WHERE ended_at < ?`, cutoff.UnixMilli()); err != nil {
 		return n, err
 	}
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM mcp_signins WHERE last_at < ?`, cutoff.UnixMilli()); err != nil {
+		return n, err
+	}
 	if err := m.pruneLists(ctx, cutoff); err != nil {
 		return n, err
 	}
@@ -412,7 +418,7 @@ func (m *Module) dropIdleServers(ctx context.Context) error {
 	m.rec.mu.Unlock()
 	_, err := m.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE source NOT IN ('api', 'mock') AND url = '' AND id NOT IN (SELECT value FROM json_each(?))
 		AND NOT EXISTS (SELECT 1 FROM mcp_starts WHERE server_id = mcp_servers.id) AND NOT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = mcp_servers.id)`, string(marshal(configured)))
-	for _, table := range []string{"mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks"} {
+	for _, table := range []string{"mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks", "mcp_signin_clients", "mcp_signins"} {
 		if err == nil {
 			_, err = m.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE server_id NOT IN (SELECT id FROM mcp_servers)`)
 		}

@@ -309,6 +309,9 @@ func badServers(found *findings) []any {
 			if p.call != nil {
 				v["error"], v["http_status"], v["last_call_id"] = p.call.Error, p.call.HTTPStatus, p.call.ID
 			}
+			if p.Kind == wantsKey {
+				v["sign_in"], v["advice"] = p.Facts["sign_in"], p.Facts["advice"]
+			}
 			if p.Facts["end_seen"] == false {
 				v["end_not_seen"] = true
 			}

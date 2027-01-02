@@ -145,7 +145,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		return byServer
 	}
 
-	trace := l.trace
+	trace, began := l.trace, time.Now()
 	if old != nil || l.replies {
 		<-recorded // the answer of the call comes elsewhere, maybe before this exchange ends
 	}
@@ -180,6 +180,10 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && address.Scheme != mockTransport {
 		m.ownHint(w.Header(), address, baseURL(r)+name)
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		m.signs.ask(l.srv.row.ID, hintAddress.MatchString(strings.Join(resp.Header["Www-Authenticate"], ", ")))
+	}
+	safely(func() { m.signInCall(srv, r.Header, began, resp) })
 	w.WriteHeader(resp.StatusCode)
 	out := http.NewResponseController(w)
 	_ = out.Flush() // an open stream may say nothing for long
