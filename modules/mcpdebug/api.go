@@ -48,6 +48,7 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("GET /api/mcp/servers", answer(m.listServers))
 	mux.Handle("GET /api/mcp/servers/{id}", answer(m.getServer))
 	mux.Handle("GET /api/mcp/servers/{id}/starts", answer(m.listStarts))
+	mux.Handle("GET /api/mcp/servers/{id}/signins", answer(m.listSignIns))
 	mux.Handle("PUT /api/mcp/servers/{id}", answer(m.putServer))
 	mux.Handle("DELETE /api/mcp/servers/{id}", answer(m.deleteServer))
 	mux.Handle("GET /api/mcp/servers/{id}/tools", answer(m.getList(tools)))
@@ -454,6 +455,7 @@ func (m *Module) clearCalls(r *http.Request) (any, error) {
 		return nil, inputError(err.Error())
 	}
 	project := strings.TrimSpace(q.Get("project"))
+	m.forgetSignIns(project)
 	m.rec.forget(project)
 	m.own.leave(func(o *ownCall) bool { return o.waiting && (project == "" || o.c.Project == project) })
 	m.rec.queue.Flush()

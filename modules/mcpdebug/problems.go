@@ -230,6 +230,7 @@ func (m *Module) brokenServers(ctx context.Context, out *findings) error {
 			p.Kind = notReached
 		case serverNeedsKey:
 			p.Kind = wantsKey
+			p.Facts["sign_in"], p.Facts["advice"] = m.signInWay(s.Name)
 		default:
 			continue
 		}

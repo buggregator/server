@@ -30,6 +30,7 @@ type signShop struct {
 	noClients bool   // agents cannot register
 	iss       string // in the way back, "-" for none
 	refuse    string // an error instead of a code
+	repeats   bool   // no token, and what it was sent in the error
 	clients   map[string]string
 	codes     map[string]url.Values
 	asked     []string // paths at the sign-in server
@@ -91,6 +92,10 @@ func newSignShop(t *testing.T) *signShop {
 		case "/token":
 			_ = r.ParseForm()
 			fail := func(why string) { signInJSON(w, 400, map[string]any{"error": why}) }
+			if g.repeats {
+				signInJSON(w, 400, map[string]any{"error": "invalid_grant", "error_description": "bad " + r.Form.Get("code") + ", " + r.Form.Get("client_secret") + " " + r.Form.Get("code_verifier") + " " + r.Form.Encode()})
+				return
+			}
 			if r.Form.Get("client_secret") == "" || g.clients[r.Form.Get("client_id")] == "" {
 				fail("invalid_client")
 				return
@@ -180,7 +185,8 @@ const verifier = "verifier-zebra-quartz-verifier-zebra-quartz-44"
 
 func (s *stand) signAgent() *signAgent {
 	s.t.Helper()
-	a := &signAgent{s: s, back: "http://127.0.0.1:41999/callback?a=1"}
+	// A port the system gives to no test server by chance: that would be ours.
+	a := &signAgent{s: s, back: "http://127.0.0.1:21999/callback?a=1"}
 	_, a.about = s.visit("GET", s.url+aboutServerPath+"/mcp/shop", "", "")
 	check(s.t, a.about, s.url+"/mcp/shop", "resource")
 	issuer, _ := at(a.about, "authorization_servers", 0).(string)
@@ -212,7 +218,7 @@ func (a *signAgent) browse(address string) (path []string, last *http.Response) 
 	a.s.t.Helper()
 	for range 5 {
 		path = append(path, address)
-		if strings.HasPrefix(address, "http://127.0.0.1:41999/") {
+		if strings.HasPrefix(address, "http://127.0.0.1:21999/") {
 			return path, nil
 		}
 		last, _ = a.s.visit("GET", address, "", "")
@@ -363,7 +369,7 @@ func TestSignIn_TheCode(t *testing.T) {
 	}
 	good := a.address()
 	for what, change := range map[string][2]string{
-		"another path": {"%2Fcallback", "%2Fother"}, "another host": {"127.0.0.1%3A41999", "evil.example"}, "localhost for 127.0.0.1": {"redirect_uri=http%3A%2F%2F127.0.0.1", "redirect_uri=http%3A%2F%2Flocalhost"},
+		"another path": {"%2Fcallback", "%2Fother"}, "another host": {"127.0.0.1%3A21999", "evil.example"}, "localhost for 127.0.0.1": {"redirect_uri=http%3A%2F%2F127.0.0.1", "redirect_uri=http%3A%2F%2Flocalhost"},
 		"no PKCE": {"code_challenge_method=S256", "code_challenge_method=plain"}, "another client": {"client_id=client-", "client_id=x-"}, "a token at once": {"response_type=code", "response_type=token"},
 	} {
 		bad := strings.Replace(good, change[0], change[1], 1)
@@ -381,12 +387,12 @@ func TestSignIn_TheCode(t *testing.T) {
 	stays("a way back nobody waits for", a.server["issuer"].(string)+"/callback?code=x&state=y")
 	u, _ := url.Parse(path[3])
 	code := u.Query().Get("code")
-	a.back = "http://127.0.0.1:41999/other"
+	a.back = "http://127.0.0.1:21999/other"
 	if resp, got := a.change(code); resp.StatusCode != 400 || got["error"] != "invalid_grant" {
 		t.Errorf("the code for another address: %d %v", resp.StatusCode, got)
 	}
 
-	a.back = "http://127.0.0.1:41999/callback?a=1"
+	a.back = "http://127.0.0.1:21999/callback?a=1"
 	first, _ := s.visit("GET", a.address(), "", "")
 	second, _ := s.visit("GET", first.Header.Get("Location"), "", "")
 	s.m.signs.mu.Lock()
@@ -433,10 +439,10 @@ func TestSignIn_BackToUs(t *testing.T) {
 		}
 	}
 	// Who asked for the page may have named another host than the browser does.
-	a.back = "http://127.0.0.1:41999/mock/x"
+	a.back = "http://127.0.0.1:21999/mock/x"
 	page, _ := s.visit("GET", a.address(), "", "")
 	signIn, _ := s.visit("GET", page.Header.Get("Location"), "", "")
-	s.m.SetOwnPort(func(port int) bool { return port == 41999 })
+	s.m.SetOwnPort(func(port int) bool { return port == 21999 })
 	if resp, _ := s.visit("GET", signIn.Header.Get("Location"), "", ""); resp.StatusCode != 400 || resp.Header.Get("Location") != "" {
 		t.Errorf("the code goes on: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -475,6 +481,16 @@ func TestSignIn_Parameters(t *testing.T) {
 	if resp, got := s.visit("POST", a.server["token_endpoint"].(string), "application/x-www-form-urlencoded", form+"&grant_type=refresh_token&grant_type=authorization_code"); resp.StatusCode != 400 || got["error"] != "invalid_request" || len(g.asked) != before {
 		t.Errorf("two grants: %d %v", resp.StatusCode, got)
 	}
+	for i := range maxSignIns + 5 { // each program that reads is one in the list
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("User-Agent", fmt.Sprint(i)+strings.Repeat("x", 2*startLen))
+		s.m.recordSignIn(&signInStep{r: r, agent: t.Context(), id: "x", project: "default", address: &url.URL{}}, stepAboutServer, time.Now(), nil)
+	}
+	s.m.signs.rows.Lock()
+	if last := s.m.signs.list[len(s.m.signs.list)-1]; len(s.m.signs.list) != maxSignIns || len(last.browser) > startLen+5 || len(last.agent) > startLen+5 {
+		t.Errorf("%d sign-ins are kept, a name has %d characters", len(s.m.signs.list), len(last.browser))
+	}
+	s.m.signs.rows.Unlock()
 	// A code that waits counts as an open sign-in.
 	s.m.signs.mu.Lock()
 	for i := len(s.m.signs.open) + len(s.m.signs.codes); i < maxSignIns; i++ {
@@ -579,5 +595,159 @@ func TestSignIn_Less(t *testing.T) {
 	us = s.url
 	if resp, _ := s.visit("GET", s.url+aboutServerPath+"/mcp/loop", "", ""); resp.StatusCode != 404 {
 		t.Errorf("a loop: %d", resp.StatusCode)
+	}
+}
+
+// signIns are the sign-ins the page shows, each as «state: step step!reason».
+func (s *stand) signIns() (list []any, short []string) {
+	s.t.Helper()
+	s.m.rec.queue.Flush()
+	list = s.list("servers/shop/signins")
+	for _, x := range list {
+		line := fmt.Sprintf("%v %v:", at(x, "kind"), at(x, "state"))
+		for _, step := range at(x, "steps").([]any) {
+			line += fmt.Sprintf(" %v", at(step, "step"))
+			if why := at(step, "reason"); why != nil {
+				line += fmt.Sprintf("!%v", why)
+			}
+		}
+		short = append(short, line)
+	}
+	return list, short
+}
+
+func (s *stand) wantSignIn(want string) any {
+	s.t.Helper()
+	list, short := s.signIns()
+	if len(short) == 0 || short[0] != want {
+		s.t.Errorf("the newest sign-in is not\n%s\n%s", want, strings.Join(short, "\n"))
+		return nil
+	}
+	return list[0]
+}
+
+// Each step is kept with its time and what came of it, a failed one with the
+// reason and the server's own words, without the secrets in them.
+func TestSignIn_Steps(t *testing.T) {
+	g := newSignShop(t)
+	s := newStand(t, g.config())
+	s.post(callOrders)
+	a := s.signAgent()
+	if list, _ := s.signIns(); len(list) != 0 {
+		t.Errorf("an agent that only read is shown: %v", list)
+	}
+	a.register(a.back)
+	s.wantSignIn("sign_in open: asked about_server about_sign_in register")
+	code := a.arrive().Get("code")
+	_, got := a.change(code)
+	s.post(callOrders, "Authorization", "Bearer "+got["access_token"].(string))
+	one := s.wantSignIn("sign_in done: asked about_server about_sign_in register browser back token call")
+	check(t, one, "Claude Code", "agent")
+	check(t, one, true, "steps", 0, "facts", "hint")
+	check(t, one, g.resource, "steps", 1, "facts", "resource")
+	check(t, one, 201, "steps", 3, "http_status")
+	check(t, one, map[string]any{"expires_in": 60, "scope": nil, "refresh_token": true}, "steps", 6, "facts")
+	if at(one, "steps", 6, "duration_ms") == nil || at(one, "steps", 6, "at") == nil {
+		t.Errorf("no time: %v", at(one, "steps", 6))
+	}
+	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {got["refresh_token"].(string)}}
+	a.token(refresh)
+	one = s.wantSignIn("sign_in done: asked about_server about_sign_in register browser back token call")
+	check(t, one, 1, "refreshes")
+	refresh.Set("refresh_token", "expired-zebra-quartz")
+	a.token(refresh)
+	one = s.wantSignIn("refresh failed: token!refused")
+	check(t, one, "invalid_grant", "steps", 0, "said")
+	if s.told.count("events.project.default", SignInEvent) < 3 {
+		t.Error("the pages are not told")
+	}
+
+	// A new sign-in with the registration there is, and the person says no.
+	g.refuse = "access_denied"
+	s.signAgent()
+	a.arrive()
+	s.wantSignIn("sign_in failed: about_server about_sign_in browser back!declined")
+	g.refuse = ""
+	// The server does not take the token it asked for.
+	s.signAgent()
+	_, got = a.change(a.arrive().Get("code"))
+	g.mu.Lock()
+	g.secrets = slices.DeleteFunc(g.secrets, func(v string) bool { return v == got["access_token"] })
+	g.mu.Unlock()
+	s.post(callOrders, "Authorization", "Bearer "+got["access_token"].(string))
+	one = s.wantSignIn("sign_in failed: about_server about_sign_in browser back token call!token_not_taken")
+	check(t, one, "invalid_token", "steps", 5, "said")
+
+	s.m.rec.queue.Flush()
+	if _, err := s.m.PruneBefore(t.Context(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.signIns(); len(list) != 0 {
+		t.Errorf("after the cleaning: %v", list)
+	}
+}
+
+// What a server repeats of the secrets it was sent is not kept, and with names
+// only nothing of what it says.
+func TestSignIn_SecretsInErrors(t *testing.T) {
+	for _, names := range []bool{false, true} {
+		g := newSignShop(t)
+		g.repeats = true
+		cfg := g.config()
+		cfg.Names = names
+		s := newStand(t, cfg)
+		s.post(callOrders)
+		a := s.signAgent()
+		a.register(a.back)
+		code := a.arrive().Get("code")
+		if _, got := a.change(code); !strings.Contains(fmt.Sprint(got), code) {
+			t.Fatalf("the agent does not get the answer as it was: %v", got)
+		}
+		one := s.wantSignIn("sign_in failed: asked about_server about_sign_in register browser back token!refused")
+		said, _ := at(one, "steps", 6, "said").(string)
+		if names != (said == "") || !names && !strings.Contains(said, "invalid_grant: bad") {
+			t.Errorf("names %v: %q", names, said)
+		}
+		for _, secret := range append(g.secrets, verifier) {
+			if where := s.inDatabase(secret); where != nil {
+				t.Errorf("%s is in %v: %s", secret, where, said)
+			}
+		}
+	}
+}
+
+// The problem «needs a key» says what a person can do.
+func TestSignIn_NeedsKey(t *testing.T) {
+	for want, set := range map[string]func(*signShop){
+		"works": func(*signShop) {}, "no_registration": func(g *signShop) { g.noClients = true },
+		"no_description": func(g *signShop) {
+			g.noAbout = true
+			g.mcp = upstream(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) })
+		},
+		"fails": func(g *signShop) { g.resource = "https://bank.example/mcp" },
+	} {
+		g := newSignShop(t)
+		set(g)
+		s := newStand(t, g.config())
+		s.post(callOrders)
+		wantsKey := func() any {
+			list := s.list("problems")
+			return list[max(0, slices.IndexFunc(list, func(p any) bool { return at(p, "kind") == "needs_key" }))]
+		}
+		check(t, wantsKey(), nil, "facts", "sign_in")
+		_, about := s.visit("GET", s.url+aboutServerPath+"/mcp/shop", "", "")
+		p := wantsKey()
+		check(t, p, "needs_key", "kind")
+		check(t, p, want, "facts", "sign_in")
+		if advice := fmt.Sprint(at(p, "facts", "advice")); !strings.Contains(advice, "as a header: Authorization: Bearer") || want == "no_registration" && !strings.Contains(advice, "GitHub") {
+			t.Errorf("%s: %s", want, advice)
+		}
+		if want == "no_registration" {
+			s.visit("GET", at(about, "authorization_servers", 0).(string)+openIDPath, "", "")
+			s.wantSignIn("sign_in failed: asked about_server about_sign_in!no_registration")
+		}
+		if want == "fails" {
+			s.wantSignIn("sign_in failed: asked about_server!wrong_address")
+		}
 	}
 }
