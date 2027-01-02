@@ -53,6 +53,8 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("GET /api/mcp/servers/{id}/tools", answer(m.getList(tools)))
 	mux.Handle("GET /api/mcp/servers/{id}/resources", answer(m.getList(resources)))
 	mux.Handle("GET /api/mcp/servers/{id}/prompts", answer(m.getList(prompts)))
+	mux.Handle("GET /api/mcp/servers/{id}/versions", answer(m.listVersions))
+	mux.Handle("GET /api/mcp/servers/{id}/compare", answer(m.compareVersions))
 	mux.Handle("POST /api/mcp/refresh", answer(m.refresh))
 	mux.Handle("POST /api/mcp/call", answer(m.stored(m.callTool)))
 	mux.Handle("POST /api/mcp/repeat", answer(m.stored(m.repeat)))

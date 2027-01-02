@@ -3359,6 +3359,85 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/versions:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPVersions
+      summary: List the versions of a server, the last seen first.
+      description: >-
+        A version is a list of tools that differs from the others seen at the address the server has now, whatever number the server gives itself. Up to 20 are kept. The order of the tools does not matter.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The versions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPVersion'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/servers/{id}/compare:
+    get:
+      tags:
+      - MCP debugger
+      operationId: compareMCPVersions
+      summary: What changed in the tools of a server between two versions, field by field.
+      description: >-
+        Without parameters, from the last but one version to the last. 404 for a version that is not there, 409 when there is none to compare with.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The server's `id`.
+        schema:
+          type: string
+      - name: from
+        in: query
+        description: "`hash` of the older version, by default the one seen before `to`."
+        schema:
+          type: string
+      - name: to
+        in: query
+        description: "`hash` of the newer version, by default the last."
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The changes, by name of the tool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPComparison'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/status:
     get:
       tags:
@@ -12524,7 +12603,7 @@ components:
           - cut
           - drop
           - hide
-          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left, `structuredContent` goes. `drop`: the connection breaks without an answer; a program is stopped, so all its open calls end with it, until the agent starts it again. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
+          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left. `structuredContent` stays, with the first half of each list and of each text of 21 or more characters with spaces, or 101 or more without; numbers and shorter texts are left as they are, and `changed.text` says when there was nothing to cut. An output schema that asks for more, by `minItems`, `minLength`, `pattern`, `format` or an `enum` of long texts, may refuse the cut answer, and the agent then does, too. `drop`: the connection breaks without an answer; a program is stopped, so all its open calls end with it, until the agent starts it again. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
         delay_ms:
           type: integer
           minimum: 0
@@ -12590,6 +12669,116 @@ components:
           description: How often it acted.
         created_at:
           type: string
+    MCPVersion:
+      type: object
+      required:
+      - hash
+      properties:
+        hash:
+          type: string
+        version:
+          type:
+          - string
+          - 'null'
+          description: The number the server gave itself when this list was last seen. Null, not known.
+        by:
+          type: string
+          enum:
+          - agent
+          - buggregator
+          description: Who asked for it last.
+        client:
+          type:
+          - string
+          - 'null'
+        first_seen_at:
+          type: string
+        seen_at:
+          type: string
+        count:
+          type: integer
+          description: How many tools.
+        size:
+          type:
+          - integer
+          - 'null'
+        tokens_about:
+          type:
+          - integer
+          - 'null'
+        content:
+          type: boolean
+          description: "`false`: only names are kept."
+        truncated:
+          type: boolean
+          description: Of the tools at the end only names are kept, or their number.
+    MCPComparison:
+      type: object
+      required:
+      - from
+      - to
+      - added
+      - removed
+      - changed
+      - same
+      - not_compared
+      properties:
+        from:
+          $ref: '#/components/schemas/MCPVersion'
+        to:
+          $ref: '#/components/schemas/MCPVersion'
+        added:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              now:
+                type: object
+                description: "The tool as the server described it, by the names of the protocol (`inputSchema`)."
+        removed:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              was:
+                type: object
+        changed:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              was:
+                type: object
+              now:
+                type: object
+              fields:
+                type: array
+                items:
+                  type: object
+                  required:
+                  - path
+                  properties:
+                    path:
+                      type: array
+                      description: "Where it is in the tool: `[\"inputSchema\", \"properties\", \"status\", \"enum\"]`. A list is compared as a whole."
+                      items:
+                        type: string
+                    was:
+                      description: Any JSON. Missing, the field is new.
+                    now:
+                      description: Any JSON. Missing, the field is gone.
+        same:
+          type: integer
+          description: How many tools did not change.
+        not_compared:
+          type: integer
+          description: "Tools nobody can say about what became of them: in one version only the name is kept, or not even that after the first 10,000, or more than one tool has the name."
     MCPMock:
       type: object
       required:

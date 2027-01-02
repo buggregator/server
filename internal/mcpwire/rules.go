@@ -25,7 +25,7 @@ const RulesHold = 25 * time.Second
 const (
 	DoDelay = "delay" // hold the call back, then pass it on
 	DoError = "error" // answer with an error, the server is not asked
-	DoCut   = "cut"   // leave the first half of the text of the answer
+	DoCut   = "cut"   // leave the first half of the answer: of its texts and its structure
 	DoDrop  = "drop"  // cut the connection, the server is not asked
 	DoHide  = "hide"  // the agent does not see the tool
 )
@@ -204,8 +204,12 @@ func (s *Spoil) Change(raw []byte) *Changed {
 			return nil
 		}
 		c.Did = first.did(Begin("hidden: "+strings.Join(c.Hidden, ", "), 300))
-	case s.Action() == DoCut && cutInHalf(result):
-		c.Did = s.rule.did("text cut in half")
+	case s.Action() == DoCut:
+		did := cutInHalf(result)
+		if did == "" {
+			return nil
+		}
+		c.Did = s.rule.did(did)
 	default:
 		return nil
 	}
@@ -252,9 +256,71 @@ func takeOff(result map[string]json.RawMessage, hidden func(name string) bool) (
 	return all, names
 }
 
-// cutInHalf leaves the first half of each text of an answer. The structure
-// goes: an agent that gets both takes it, and would not see the cut.
-func cutInHalf(result map[string]json.RawMessage) (cut bool) {
+// cutInHalf leaves the first half of an answer and says so, "" when there is
+// nothing to cut. An agent that gets a structure beside the text takes that, so it
+// is cut too. It does not go: without it an agent refuses the whole answer of a
+// tool with an output schema, and its model sees nothing of it.
+func cutInHalf(result map[string]json.RawMessage) string {
+	text := cutTexts(result)
+	of := result["structuredContent"]
+	half, structure := halfValue(of, 0)
+	if structure {
+		result["structuredContent"] = half
+	}
+	switch {
+	case text && structure:
+		return "text and structure cut in half"
+	case structure:
+		return "structure cut in half"
+	case text && len(of) > 0 && string(of) != "null":
+		return "text cut in half, its structure has nothing to cut"
+	case text:
+		return "text cut in half"
+	}
+	return ""
+}
+
+// minSentence is the length of a text with spaces in a structure that is taken
+// for a sentence, and minWord that of one without. A shorter one may be a code, a
+// date or an id: half of it would break the output schema.
+const (
+	minSentence = 21
+	minWord     = 101
+	maxDepth    = 32 // what is deeper stays: each level is decoded again
+)
+
+// halfValue leaves the first half of each list in a structure, and of each
+// sentence outside of them. Its form stays, so most output schemas still fit.
+func halfValue(raw json.RawMessage, depth int) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	var list []json.RawMessage
+	var text string
+	switch raw = bytes.TrimSpace(raw); {
+	case depth == maxDepth:
+	case bytes.HasPrefix(raw, []byte("{")) && json.Unmarshal(raw, &fields) == nil:
+		cut := false
+		for name, one := range fields {
+			if half, ok := halfValue(one, depth+1); ok {
+				fields[name], cut = half, true
+			}
+		}
+		return Marshal(fields), cut
+	case bytes.HasPrefix(raw, []byte("[")) && json.Unmarshal(raw, &list) == nil && len(list) > 0:
+		if len(list) > 1 {
+			return Marshal(list[:len(list)/2]), true
+		}
+		half, cut := halfValue(list[0], depth+1)
+		return Marshal([]json.RawMessage{half}), cut
+	case bytes.HasPrefix(raw, []byte(`"`)) && json.Unmarshal(raw, &text) == nil:
+		if n := utf8.RuneCountInString(text); n >= minWord || n >= minSentence && strings.ContainsAny(text, " \n\t") {
+			return Marshal(Begin(text, n/2)), true
+		}
+	}
+	return raw, false
+}
+
+// cutTexts leaves the first half of each text of an answer.
+func cutTexts(result map[string]json.RawMessage) (cut bool) {
 	for _, field := range []string{"content", "contents", "messages"} {
 		var list []json.RawMessage
 		if json.Unmarshal(result[field], &list) != nil || list == nil {
@@ -269,10 +335,6 @@ func cutInHalf(result map[string]json.RawMessage) (cut bool) {
 		if some {
 			result[field], cut = Marshal(list), true
 		}
-	}
-	if v := result["structuredContent"]; v != nil {
-		delete(result, "structuredContent")
-		cut = cut || string(v) != "null"
 	}
 	return cut
 }
