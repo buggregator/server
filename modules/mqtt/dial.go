@@ -102,7 +102,7 @@ func dialWebSocket(ctx context.Context, to remote) (net.Conn, error) {
 		Transport:     &http.Transport{DisableKeepAlives: true, DialTLSContext: to.dialTLS},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	ws, resp, err := websocket.Dial(ctx, to.URL, &websocket.DialOptions{
+	ws, resp, err := websocket.Dial(ctx, to.URL, &websocket.DialOptions{ //nolint:bodyclose // Dial closes it itself
 		HTTPClient: client, Subprotocols: []string{"mqtt"}, HTTPHeader: http.Header{loopHeader: {loopMark}},
 	})
 	if err == nil {
@@ -118,6 +118,9 @@ func dialWebSocket(ctx context.Context, to remote) (net.Conn, error) {
 	if errors.As(err, &in) {
 		err = in.Err
 	}
+	if errors.Is(err, io.EOF) { // the port of plain MQTT, most likely
+		return nil, fmt.Errorf("%w: the connection was ended without an answer", errNoWebSocket)
+	}
 	return nil, err
 }
 
@@ -125,6 +128,7 @@ func dialWebSocket(ctx context.Context, to remote) (net.Conn, error) {
 func dialState(err error) string {
 	var dns *net.DNSError
 	var timeout net.Error
+	var alert *net.OpError // crypto/tls names an alert of the other side so; in 1.3 it may come after the handshake
 	switch {
 	case errors.As(err, &dns) && !dns.IsTimeout:
 		return "unknown_host"
@@ -132,7 +136,7 @@ func dialState(err error) string {
 		return "timeout"
 	case errors.Is(err, errNoWebSocket):
 		return "no_websocket"
-	case errors.Is(err, errTLS):
+	case errors.Is(err, errTLS), errors.As(err, &alert) && alert.Op == "remote error":
 		return "tls_failed"
 	}
 	return "refused"
