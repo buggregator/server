@@ -26,12 +26,13 @@ const usage = `Usage: buggregator mcp                      bridge an MCP client 
        buggregator mcp attach codex         the same for Codex
        buggregator mcp attach cursor        the same for Cursor
        buggregator mcp attach vscode        the same for VS Code
+       buggregator mcp attach copilot       the same for GitHub Copilot
        buggregator mcp detach               put their settings back
        buggregator mcp repeat <call id>
        buggregator mcp repeat <server> <tool>   make a caught call again
 `
 
-const attachUsage = `Usage: buggregator mcp attach [claude|codex|cursor|vscode] [options]
+const attachUsage = `Usage: buggregator mcp attach [claude|codex|cursor|vscode|copilot] [options]
 
 Puts Buggregator between the program and its MCP servers. Shows what it will
 change and asks first. Without a name it says which programs are here.
@@ -43,6 +44,8 @@ change and asks first. Without a name it says which programs are here.
             touched
   vscode    VS Code, for all folders too: your own mcp.json of the default
             profile. .vscode/mcp.json of a workspace is not touched
+  copilot   GitHub Copilot, for all folders too. VS Code reads this file as
+            well. .mcp.json and .github/mcp.json are not touched
 
   -only     names of servers, with commas between them (default: all but those
             with what looks like a key in their address, which Buggregator stores)
@@ -51,7 +54,7 @@ change and asks first. Without a name it says which programs are here.
   -project  project key in Buggregator (default: default)
 `
 
-const detachUsage = `Usage: buggregator mcp detach [claude|codex|cursor|vscode] [options]
+const detachUsage = `Usage: buggregator mcp detach [claude|codex|cursor|vscode|copilot] [options]
 
 Puts back what «buggregator mcp attach» changed: of this program, or of all. Of
 Claude Code it is what was changed for this folder. What you changed since then
@@ -140,7 +143,7 @@ func (c *cli) run(args []string) error {
 		}
 		a := c.agent(rest[0])
 		if len(rest) != 1 || a == nil {
-			return usageError("The program to attach to is one of: claude, codex, cursor, vscode.\n\n" + attachUsage)
+			return usageError("The program to attach to is one of: claude, codex, cursor, vscode, copilot.\n\n" + attachUsage)
 		}
 		return c.attach(a)
 	case "detach":

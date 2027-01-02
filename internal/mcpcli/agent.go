@@ -32,7 +32,9 @@ type agent interface {
 	takeBack(st *state, r *record) (why string, err error)
 }
 
-func (c *cli) agents() []agent { return []agent{&claude{c}, newCodex(c), newCursor(c), newVSCode(c)} }
+func (c *cli) agents() []agent {
+	return []agent{&claude{c}, newCodex(c), newCursor(c), newVSCode(c), newCopilot(c)}
+}
 
 // agent finds one by its word, nil for none.
 func (c *cli) agent(word string) agent {
