@@ -69,7 +69,9 @@ tags:
     call, `mcp:start:<server id>` for a program that ended before its first answer. A call a person makes
     has none.
 - name: MQTT
-  description: Talks of apps with the MQTT broker behind Buggregator (module mqtt)
+  description: >-
+    Talks of apps with the MQTT broker behind Buggregator (module mqtt). Messages are no events. Each client has one event,
+    of the type `mqtt`, updated in place by its `replace_key`.
 - name: GenAI
   description: Calls to language models - prompts, answers, tokens, estimated cost (module genai)
 - name: Logs

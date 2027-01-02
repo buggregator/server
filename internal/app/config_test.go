@@ -54,8 +54,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 	t.Run("all enabled by default", func(t *testing.T) {
 		cfg := ModulesConfig{}
 		types := cfg.EnabledTypes()
-		if len(types) != 15 {
-			t.Errorf("len = %d, want 15", len(types))
+		if len(types) != 16 {
+			t.Errorf("len = %d, want 16", len(types))
 		}
 	})
 
@@ -63,8 +63,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 		f := false
 		cfg := ModulesConfig{Sentry: &f, SMTP: &f}
 		types := cfg.EnabledTypes()
-		if len(types) != 13 {
-			t.Errorf("len = %d, want 13", len(types))
+		if len(types) != 14 {
+			t.Errorf("len = %d, want 14", len(types))
 		}
 		for _, typ := range types {
 			if typ == "sentry" || typ == "smtp" {
@@ -433,7 +433,7 @@ func TestModulesConfig_Disable(t *testing.T) {
 		t.Error("xdebug-trace should be disabled")
 	}
 	types := cfg.Modules.EnabledTypes()
-	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 14 {
+	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 15 {
 		t.Errorf("EnabledTypes = %v", types)
 	}
 }

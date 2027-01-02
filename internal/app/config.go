@@ -549,7 +549,8 @@ type ModulesConfig struct {
 	// MCPDebug is the debugger of MCP servers. Its calls are no events; it is in
 	// EnabledTypes for the menu.
 	MCPDebug *bool `yaml:"mcp-debug"`
-	// MQTT keeps what apps and an MQTT broker say. It has no events either.
+	// MQTT keeps what apps and an MQTT broker say. Its events are a card per
+	// client, a message is none.
 	MQTT *bool `yaml:"mqtt"`
 	// Proxy is the HTTP proxy listener. Its events are http-dump, so it is no
 	// type of its own and not in EnabledTypes.
@@ -617,7 +618,7 @@ func (m *ModulesConfig) Disable(moduleType string) {
 
 // EnabledTypes returns a list of enabled module type strings.
 func (m ModulesConfig) EnabledTypes() []string {
-	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai", "mcp-debug"}
+	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai", "mcp-debug", "mqtt"}
 	var enabled []string
 	for _, t := range all {
 		if m.IsEnabled(t) {

@@ -27,8 +27,10 @@ const (
 	beforeTime = time.Second // before a break, whose packets are shown with it
 )
 
-// RegisterProtectedRoutes implements module.ProtectedRoutesRegistrar.
+// RegisterProtectedRoutes implements module.ProtectedRoutesRegistrar. The app
+// calls it when all modules are initialized and nobody can connect yet.
 func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
+	m.feed.begin(context.Background())
 	// The names after f are the parameters it takes.
 	answer := func(f func(*http.Request, url.Values) (any, error), params ...string) http.Handler {
 		return protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -79,8 +79,8 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 	}
 
 	// The kind mcp is the calls, below: the cards of the failed ones are not
-	// counted beside them.
-	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "type != 'mcp'", project)
+	// counted beside them, nor those of MQTT clients beside the clients.
+	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "type NOT IN ('mcp', 'mqtt')", project)
 	if err != nil {
 		return nil, err
 	}
