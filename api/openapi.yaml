@@ -3819,6 +3819,180 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/mqtt/charts:
+    get:
+      tags:
+      - MQTT
+      operationId: listMQTTCharts
+      summary: "The board: the charts that are pinned, by `place`."
+      description: >-
+        Two are there from the start: messages a second and the delay of the broker. Clearing the messages keeps the charts and empties them.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The charts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTChartList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags:
+      - MQTT
+      operationId: addMQTTChart
+      summary: Pin a chart.
+      description: >-
+        It is filled from the messages that are still kept, of the last two hours, and goes on with those that come. 409 `too_many`: there are 20 already.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MQTTChartInput'
+      responses:
+        '200':
+          description: The new chart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTChart'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/charts/data:
+    get:
+      tags:
+      - MQTT
+      operationId: getMQTTChartData
+      summary: The points of the charts over one period.
+      description: >-
+        Numbers are kept apart from the messages, for two hours: an old message may be gone while its point is there. Seconds are kept for 20 minutes, then steps of 6 s.
+      security:
+      - authToken: []
+      parameters:
+      - name: ids
+        in: query
+        description: "Ids with commas between them, 20 at most; not given: all charts. Those that are not there are left out."
+        schema:
+          type: string
+      - name: range
+        in: query
+        description: "The period, 5 minutes when not given."
+        schema:
+          type: string
+          enum:
+          - 1m
+          - 5m
+          - 15m
+          - 1h
+      - name: until
+        in: query
+        description: "The end of the period, for a pause; now when not given."
+        schema:
+          type: string
+          format: date-time
+      responses:
+        '200':
+          description: The charts, by `place`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTChartData'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/charts/{id}:
+    put:
+      tags:
+      - MQTT
+      operationId: updateMQTTChart
+      summary: Change a chart.
+      description: >-
+        What is not given stays. With another `kind`, `topic`, `field` or `client` it is filled anew from the messages that are kept.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Id of the chart."
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MQTTChartInput'
+      responses:
+        '200':
+          description: The chart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MQTTChart'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags:
+      - MQTT
+      operationId: deleteMQTTChart
+      summary: Take a chart off the board, with its numbers.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Id of the chart."
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mqtt/clients:
     get:
       tags:
@@ -16202,6 +16376,7 @@ components:
       - since
       - sent
       - recv
+      - per_minute
       - refused
       - breaks
       - links
@@ -16256,6 +16431,9 @@ components:
         recv:
           type: integer
           description: Messages to the client.
+        per_minute:
+          type: integer
+          description: Messages from the client in the last minute; 0 after a restart.
         refused:
           type: integer
         breaks:
@@ -16934,6 +17112,108 @@ components:
               description: The next `before`, or with `after` the next `after`.
             has_more:
               type: boolean
+    MQTTChart:
+      type: object
+      required:
+      - id
+      - title
+      - kind
+      - topic
+      - field
+      - client
+      - mode
+      - place
+      properties:
+        id:
+          type: integer
+        title:
+          type:
+          - string
+          - 'null'
+          description: "Empty: the page names the chart."
+        kind:
+          type: string
+          description: "`value`: numbers in the messages of a topic. `rate`: messages a second. `delay`: until the broker has answered, with QoS 1 and 2."
+          enum:
+          - value
+          - rate
+          - delay
+        topic:
+          type:
+          - string
+          - 'null'
+          description: "A topic or a filter with `+` and `#`: a line for each topic. A `value` needs it, a `delay` has none; a `rate` without it has one line for all."
+        field:
+          type:
+          - string
+          - 'null'
+          description: "Of a `value`: one of `numbers` of the topic, the names joined by dots; empty: the whole content."
+        client:
+          type:
+          - string
+          - 'null'
+          description: "Only messages of the client with this name."
+        mode:
+          type: string
+          description: "`auto`: in steps when there are words among the values."
+          enum:
+          - auto
+          - line
+          - step
+        place:
+          type: integer
+          description: "The order on the board."
+    MQTTChartInput:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          description: "Empty: the page names the chart."
+        kind:
+          type: string
+          description: "`value`: numbers in the messages of a topic. `rate`: messages a second. `delay`: until the broker has answered, with QoS 1 and 2."
+          enum:
+          - value
+          - rate
+          - delay
+        topic:
+          type: string
+          description: "A topic or a filter with `+` and `#`: a line for each topic. A `value` needs it, a `delay` has none; a `rate` without it has one line for all."
+        field:
+          type: string
+          description: "Of a `value`: one of `numbers` of the topic, the names joined by dots; empty: the whole content."
+        client:
+          type: string
+          description: "Only messages of the client with this name."
+        mode:
+          type: string
+          description: "`auto`: in steps when there are words among the values."
+          enum:
+          - auto
+          - line
+          - step
+        place:
+          type: integer
+          description: "The order on the board."
+    MQTTChartList:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MQTTChart'
+        meta:
+          type: object
+          required:
+          - max
+          properties:
+            max:
+              type: integer
+              description: "So many charts fit on the board."
     MQTTChartData:
       type: object
       required:
@@ -16951,10 +17231,10 @@ components:
           format: date-time
         step_s:
           type: integer
-          description: "Seconds of one point."
+          description: "Seconds of one point of values and delays."
         data:
           type: array
-          description: One chart.
+          description: The charts; one for a single topic.
           items:
             type: object
             required:
@@ -16965,18 +17245,27 @@ components:
             - lines
             properties:
               id:
-                type: 'null'
-                description: The chart is not pinned.
+                type:
+                - integer
+                - 'null'
+                description: "Null: the chart is not pinned."
               unit:
-                type: 'null'
+                type:
+                - string
+                - 'null'
+                description: "`per_second`, `ms`, or null for values."
+              step_s:
+                type: integer
+                description: "Seconds of one point of this chart, for a pinned one: a rate has 5 s at least."
               mode:
                 type: string
-                description: "`step` when there are words among the values."
+                description: "How to draw it. For `auto`: `step` when there are words among the values."
                 enum:
                 - line
                 - step
               lines_more:
                 type: integer
+                description: "Topics without a line: a chart has 10 at most. One that is silent for two hours makes room. Counted up to 1000, anew after a restart; a new chart looks at the 200 topics heard last."
               lines:
                 type: array
                 items:
@@ -16986,12 +17275,16 @@ components:
                   - points
                   properties:
                     topic:
-                      type: string
+                      type:
+                      - string
+                      - 'null'
+                      description: "Null: all together."
                     points:
                       type: array
                       description: >-
                         Each is `[unix second, last, smallest, largest, word]`; the word is null for a number. The last value from before
-                        the period comes first, if there is one, with its own time.
+                        the period comes first, if there is one, with its own time. Of a delay the second is the average. Of a rate all three
+                        are the same, silence is 0, and the step that is not over yet is left out.
                       items:
                         type: array
                         items:

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +52,7 @@ type Module struct {
 	live        *live
 	feed        *feed
 	sender      *sender
+	filling     sync.Mutex // a new chart from the kept messages
 	broadcaster module.Broadcaster
 }
 

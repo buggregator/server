@@ -32,6 +32,8 @@ func read(text string) (reading, bool) {
 // kept is the content of a message, as far as a chart needs it: without one
 // that has no numbers, or was cut.
 type kept struct {
+	id, client int64 // client 0: the sender is not known
+
 	at   int64
 	kind string
 	body []byte
@@ -41,10 +43,10 @@ type kept struct {
 func (m *Module) contents(ctx context.Context, topic, lo, hi int64) (list []kept, err error) {
 	err = m.query(ctx, func(rows *sql.Rows) error {
 		var k kept
-		err := rows.Scan(&k.at, &k.kind, &k.body)
+		err := rows.Scan(&k.id, &k.client, &k.at, &k.kind, &k.body)
 		list = append(list, k)
 		return err
-	}, `SELECT at, kind, CASE WHEN kind IN ('json', 'number', 'word') AND size <= ? THEN body END FROM mqtt_messages
+	}, `SELECT id, COALESCE(client_id, 0), at, kind, CASE WHEN kind IN ('json', 'number', 'word') AND size <= ? THEN body END FROM mqtt_messages
 		WHERE topic_id = ? AND n BETWEEN ? AND ? ORDER BY n DESC`, maxStored, topic, lo, hi)
 	return list, err
 }

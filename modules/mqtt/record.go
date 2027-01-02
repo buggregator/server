@@ -74,6 +74,7 @@ type recorder struct {
 	cutoff  time.Time // topics and clients silent since before it go, zero: none
 	clears  int       // how often all was cleared
 
+	board
 	changes
 }
 
@@ -90,6 +91,8 @@ type changes struct {
 	goneClients, goneTopics []int64
 	purged                  []owner // those of purges that are done
 	aged                    bool    // rows were deleted for their age
+
+	boardChanges
 }
 
 // updates are of rows that may be stored already. They outlive a batch that
@@ -184,6 +187,8 @@ type topic struct {
 	used         time.Time // of the newest row that names it, a delivery too
 	lastMessage  *message  // its content is gone once it is stored
 	retained     keeping
+	charts       []*pinned // that it is drawn on, as of this version of the board
+	board        int
 	// answered is the newest one that the broker has taken, or that it does not
 	// answer. It is the retained one again when the broker refuses the last.
 	answered keeping
@@ -579,6 +584,7 @@ func (r *recorder) answered(l *link, f frame) {
 	if p.dir == mqttwire.Up {
 		l.ackN++
 		l.ackTime += took
+		r.drawDelay(l.client, f.at, took)
 		if p.bad {
 			l.client.refused++
 		}
@@ -768,6 +774,7 @@ func (r *recorder) message(f frame, key tie, by string, from *client, ties time.
 	r.messages = append(r.messages, m)
 	r.ties[key] = m
 	r.tieLine = append(r.tieLine, m)
+	r.draw(m)
 	return m
 }
 
@@ -924,6 +931,7 @@ func (r *recorder) clear(project string) {
 	}
 	r.broken, r.tieLine = nil, nil
 	r.ties, r.topics = map[tie]*message{}, map[string]*topic{}
+	r.emptyBoard()
 	// The subscriptions of who is connected stay, and so do their changes.
 	subs := slices.DeleteFunc(r.subs, func(b sub) bool { return !r.online[b.link] })
 	r.changes = changes{dirtyClients: map[*client]bool{}, dirtyLinks: map[*link]bool{}, dirtyTopics: map[*topic]bool{}, cleared: r.cleared, updates: updates{subs: subs}}

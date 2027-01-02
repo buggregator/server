@@ -48,6 +48,11 @@ func (m *Module) write(frames []frame) {
 		}
 		defer tx.Rollback()
 		m.rec.tx = tx
+		if m.rec.stale {
+			if err := m.rec.loadBoard(ctx, tx); err != nil {
+				return err
+			}
+		}
 		for _, f := range frames {
 			if f.clear != nil {
 				m.rec.clear(f.clear.project)
@@ -59,6 +64,13 @@ func (m *Module) write(frames []frame) {
 					continue
 				}
 				m.rec.cutoff, m.rec.aged = f.aging.before, m.rec.aged || f.aging.rows > 0
+				m.rec.dropSilentLines(f.aging.before)
+				continue
+			}
+			if f.board != nil {
+				if f.board.err = f.board.do(m.rec); f.board.err != nil && !forPerson(f.board.err) {
+					return f.board.err
+				}
 				continue
 			}
 			m.take(f)
@@ -72,6 +84,9 @@ func (m *Module) write(frames []frame) {
 	for _, f := range frames {
 		if f.clear != nil {
 			f.clear.err = err
+		}
+		if f.board != nil && f.board.err == nil {
+			f.board.err = err
 		}
 	}
 	if err == nil {
@@ -117,6 +132,7 @@ func (m *Module) take(f frame) {
 func (r *recorder) saved(ok bool) {
 	r.tx, r.failed = nil, !ok
 	if !ok {
+		r.stale = true
 		r.debt = 0
 	}
 	for _, m := range r.messages {
@@ -327,6 +343,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		}
 		s.sub(b)
 	}
+	r.saveBoard(s)
 	r.trim(s, added)
 	return s.err
 }
@@ -349,6 +366,10 @@ func (r *recorder) wipe(s *statements, project string) {
 	}, project)
 	s.exec(`DELETE FROM mqtt_topics WHERE ? IN ('', project)`, project)
 	s.exec(`DELETE FROM mqtt_clients WHERE ? IN ('', project)`, project)
+	if project == "" || project == r.project {
+		s.exec(`DELETE FROM mqtt_points`)
+		s.exec(`DELETE FROM mqtt_lines`)
+	}
 }
 
 // purgeClient leaves all rows of a client to purge.
@@ -489,6 +510,9 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	r.setOver(stored)
+	if err := r.loadBoard(ctx, db); err != nil {
+		return err
+	}
 	// Rows whose owner went before them. Each step finds the next owner in the
 	// index, so that not all rows are read.
 	for k, t := range tables {
@@ -548,7 +572,7 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 	})
 }
 
-func each(ctx context.Context, db *sql.DB, query string, arg any, f func(*sql.Rows) error) error {
+func each(ctx context.Context, db querier, query string, arg any, f func(*sql.Rows) error) error {
 	rows, err := db.QueryContext(ctx, query, arg)
 	if err != nil {
 		return err
