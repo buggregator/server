@@ -100,6 +100,9 @@ func handleTracesWait(db *sql.DB) http.HandlerFunc {
 		var p waitapi.Params
 		code := http.StatusBadRequest
 		if err == nil {
+			_, _, _, err = traceFilter(r)
+		}
+		if err == nil {
 			p, code, err = waitParams(r, db)
 		}
 		if err != nil {
@@ -111,20 +114,14 @@ func handleTracesWait(db *sql.DB) http.HandlerFunc {
 		list := r.WithContext(ctx)
 
 		var rows []map[string]any
-		bad := false
 		err = waitLooks(ctx, db, func() (bool, error) {
-			res, code, err := listTraces(db, list, p.Count)
+			res, _, err := listTraces(db, list, p.Count)
 			if err != nil {
-				bad = code == http.StatusBadRequest
 				return false, err
 			}
 			rows = res["data"].([]map[string]any)
 			return len(rows) == p.Count, nil
 		})
-		if bad {
-			waitapi.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
 		slices.Reverse(rows)
 		waitapi.Answer(ctx, w, r, p, "traces", rows, err)
 	}
