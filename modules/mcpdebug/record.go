@@ -357,6 +357,14 @@ func (r *recorder) link(srv *server, h http.Header) *link {
 	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: byAgents}
 }
 
+// by is who sends a message: the talk around a call of a person is ours.
+func (l *link) by(service bool) string {
+	if service && l.source != byAgents {
+		return byUs
+	}
+	return l.source
+}
+
 func (l *link) sessionKey() string {
 	if l.session == "" {
 		return l.srv.row.ID + "\nagent\n" + l.agent
@@ -409,7 +417,7 @@ func (l *link) request(m *message, p *params) {
 	srv, now := l.srv, l.now()
 	c := &call{rec: l.rec, now: l.now, parent: l.parent, srv: srv, id: idKey(m.ID), session: l.sessionKey(), token: idKey(p.Meta.ProgressToken), roundStart: now, cursor: idKey(p.Cursor)}
 	c.callRow = callRow{ID: newID(), ServerID: srv.row.ID, ServerName: srv.row.Name,
-		Service: !isCall(m.Method), Source: l.source, Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
+		Service: !isCall(m.Method), Source: l.by(!isCall(m.Method)), Method: m.Method, State: stateRunning, Started: now, BytesIn: m.size, Rounds: 1,
 		Protocol: l.version, ToolUseID: start(p.Meta.ToolUseID, 200), Content: l.keep}
 	if m.Method == "subscriptions/listen" {
 		c.State = stateListening
