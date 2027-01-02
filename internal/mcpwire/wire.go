@@ -33,6 +33,10 @@ const (
 	End     = "end"
 )
 
+// ByRepeat is the source of a program that «buggregator mcp repeat» started: a
+// person calls, not an agent.
+const ByRepeat = "repeat"
+
 // Directions of a message.
 const (
 	In  = "in"  // agent to program
@@ -54,6 +58,7 @@ type Frame struct {
 	Content string     `json:"content,omitempty"` // names: contents are left out
 	PPID    int        `json:"ppid,omitempty"`
 	Tap     string     `json:"tap,omitempty"`     // its version
+	Source  string     `json:"source,omitempty"`  // ByRepeat, else an agent calls
 	Dropped int        `json:"dropped,omitempty"` // frames lost so far
 	Now     *time.Time `json:"now,omitempty"`     // the clock of the tap when it sent the batch
 

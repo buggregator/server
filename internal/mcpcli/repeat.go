@@ -244,6 +244,7 @@ func (c *cli) againProgram(ctx context.Context, d *details, args json.RawMessage
 	if from == fromProject && !c.ask(ctx, "It stands in .mcp.json of this folder. Start it?") {
 		return c.notCalled()
 	}
+	cmd.Env = append(cmd.Env, mcptap.SourceEnv+"="+mcpwire.ByRepeat)
 	client := mcp.NewClient(&mcp.Implementation{Name: "buggregator-repeat", Title: "Buggregator, repeat in a terminal", Version: c.version}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {

@@ -133,7 +133,9 @@ func (m *Module) tapOf(ctx context.Context, head *mcpwire.Frame) (*tap, error) {
 	t.link.keep = t.row.Content // of this start: two agents may differ in it
 	t.link.session, t.link.shared, t.link.stripped = head.Start, true, head.Content == "names"
 	t.link.now = func() time.Time { return t.at }
-	if head.PPID > 0 {
+	if head.Source == mcpwire.ByRepeat {
+		t.link.source = byRepeat // its runs are the person's, whatever terminal it was
+	} else if head.PPID > 0 {
 		t.link.parent = strconv.Itoa(head.PPID)
 	}
 	t.silent = time.AfterFunc(silentFor, t.gone)
@@ -256,7 +258,7 @@ func (t *tap) frame(f *mcpwire.Frame) {
 	case mcpwire.End:
 		t.row.Ended, t.row.ExitCode, t.row.Signal = t.at, f.ExitCode, start(f.Signal, 20)
 		t.row.Error = start(secrets.Text(f.Error), startLen)
-		t.failed = t.row.state() == startDidNotStart
+		t.failed = t.row.state() == startDidNotStart && t.link.source == byAgents // a person sees it where they called
 		why := "the program ended"
 		switch {
 		case f.Signal != "":

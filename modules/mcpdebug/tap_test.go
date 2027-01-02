@@ -426,6 +426,81 @@ func TestTap_Runs(t *testing.T) {
 	}
 }
 
+// What «mcp repeat» calls is a person's, as over HTTP. The name of the client
+// says nothing: without the mark it is an agent, as with an older mcp-tap.
+func TestTap_Repeat(t *testing.T) {
+	s := newStand(t, Config{}).feed()
+	repeatHello := strings.Replace(hello, "claude-code", "buggregator-repeat", 1)
+	failed := `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"no such file"}]}}`
+	const list, listA = `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`, `{"jsonrpc":"2.0","id":5,"result":{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}}`
+	agent := s.tap("files")
+	agent.send(agent.msg(10, "in", hello), agent.msg(20, "out", helloA), agent.msg(100, "in", read), agent.msg(150, "out", readA))
+	last := at(s.api("GET", "status", 200), "last_call_at")
+
+	for i := range 2 { // from two terminals
+		f := s.tap("files")
+		f.head.PPID, f.head.Source = 200+i, "repeat"
+		f.send(f.msg(1000, "in", repeatHello), f.msg(1010, "out", helloA), f.msg(1020, "in", list), f.msg(1030, "out", listA), f.msg(1100, "in", read))
+		f.send(f.msg(3000, "out", failed))
+	}
+	calls := s.list("calls")
+	check(t, calls[0], "repeat", "source")
+	check(t, calls[1], "repeat", "source")
+	check(t, calls[2], "agent", "source")
+	by := map[any]int{}
+	for _, c := range s.list("calls?service=1") {
+		if at(c, "service") == true {
+			by[at(c, "source")]++
+		}
+	}
+	if by["agent"] != 1 || by["buggregator"] != 4 || len(by) != 2 {
+		t.Errorf("service messages by %v", by)
+	}
+	runs := s.list("runs")
+	if len(runs) != 2 {
+		t.Fatalf("%d runs, want one of the person and one of the agent", len(runs))
+	}
+	check(t, runs[0], "person", "by")
+	check(t, runs[0], nil, "client")
+	check(t, runs[0], 2, "calls_total")
+	check(t, runs[1], "time", "by")
+	check(t, runs[1], 1, "calls_total")
+
+	status := s.api("GET", "status", 200)
+	check(t, status, 1, "calls")
+	check(t, status, 2, "person_calls")
+	check(t, status, last, "last_call_at")
+	card := s.list("servers")[0]
+	check(t, card, 1, "calls")
+	check(t, card, 2, "person_calls")
+	check(t, card, []any{"claude-code"}, "clients")
+	tools := s.api("GET", "servers/"+at(card, "id").(string)+"/tools", 200)
+	check(t, tools, "buggregator", "by")
+	tool := at(tools, "data", 0)
+	check(t, tool, 1, "calls")
+	check(t, tool, 0, "failed")
+	check(t, tool, 50, "median_ms")
+
+	// It did not start: the terminal says so, no card.
+	code := 1
+	f := s.tap("broken")
+	f.head.Source = "repeat"
+	f.send(f.after(10, mcpwire.Frame{Kind: mcpwire.End, ExitCode: &code}))
+	check(t, s.starts("broken")[0], "did_not_start", "state")
+	if cards := s.cards(); len(cards) != 0 {
+		t.Errorf("cards of what a person did: %v", cards)
+	}
+
+	for _, source := range []string{"", "form", "buggregator"} {
+		f := s.tap("files")
+		f.head.Source = source
+		f.send(f.msg(5000, "in", repeatHello), f.msg(5010, "out", helloA), f.msg(5100, "in", read), f.msg(5110, "out", readA))
+		check(t, s.list("calls")[0], "agent", "source")
+		check(t, s.call(), "buggregator-repeat", "client", "name")
+	}
+	check(t, s.api("GET", "status", 200), 4, "calls")
+}
+
 func TestTap_ManyCallsAreLetGo(t *testing.T) {
 	s := newStand(t, Config{})
 	f := s.tap("files")

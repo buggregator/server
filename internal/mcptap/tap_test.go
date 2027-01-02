@@ -48,6 +48,8 @@ func TestMain(m *testing.M) {
 		_, _ = io.Copy(os.Stderr, os.Stdin)
 	case "args":
 		_ = json.NewEncoder(os.Stdout).Encode(args)
+	case "source":
+		fmt.Printf("%q\n", os.Getenv(SourceEnv))
 	case "broken": // as a real one: a log line on stdout, then no database
 		fmt.Println("Connecting to database…")
 		fmt.Fprintln(os.Stderr, "Error: connect ECONNREFUSED 127.0.0.1:5432 password=hunter22")
@@ -316,6 +318,21 @@ func TestTap_BuggregatorReturns(t *testing.T) {
 	}
 	if s := errs.String(); strings.Count(s, "no answer") != 1 || strings.Count(s, "goes on") < 1 || strings.Count(s, "\n") != 2 {
 		t.Errorf("stderr %q", s)
+	}
+}
+
+// Only «mcp repeat» is told from an agent, and the program does not inherit it.
+func TestTap_Source(t *testing.T) {
+	for set, want := range map[string]string{"": "", "repeat": "repeat", "form": "", "Repeat": ""} {
+		t.Setenv(SourceEnv, set)
+		b := newBuggregator(t, nil)
+		code, out, _ := through(t, "source", "", "-to", b.url)
+		if code != 0 || out != "\"\"\n" {
+			t.Errorf("%q: code %d, the program sees %s", set, code, out)
+		}
+		if got := b.of(mcpwire.Start)[0].Source; got != want {
+			t.Errorf("%q: source %q, want %q", set, got, want)
+		}
 	}
 }
 

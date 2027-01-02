@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,9 +57,14 @@ const lastQuiet = 100 * time.Millisecond
 // shell.
 const notStarted = 127
 
+// SourceEnv tells mcp-tap who calls: mcpwire.ByRepeat, set by «mcp repeat». It is
+// no option: an older mcp-tap in the person's settings would not start with it.
+const SourceEnv = "MCP_TAP_SOURCE"
+
 type options struct {
 	name, to, project string
-	names             bool // without contents
+	source            string // mcpwire.ByRepeat, "" for an agent
+	names             bool   // without contents
 	trace             bool
 	version           string
 	command           []string
@@ -72,6 +78,9 @@ func Command(args []string, stdin io.Reader, stdout, stderr io.Writer, version s
 		return code
 	}
 	o.version = version
+	if os.Getenv(SourceEnv) == mcpwire.ByRepeat {
+		o.source = mcpwire.ByRepeat
+	}
 	return run(o, stdin, stdout, stderr)
 }
 
@@ -140,6 +149,9 @@ func run(o *options, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer runtime.UnlockOSThread()
 
 	cmd := exec.Command(o.command[0], o.command[1:]...) //nolint:gosec // that is what it is for
+	if _, set := os.LookupEnv(SourceEnv); set {         // of this program only: it may start agents
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, SourceEnv+"=") })
+	}
 	release := tie(cmd)
 	defer release()
 
