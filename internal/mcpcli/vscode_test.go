@@ -19,7 +19,7 @@ func TestVSCode(t *testing.T) {
 	project := b.put(filepath.Join(b.dir, ".vscode", "mcp.json"), `{"servers": {"both": {"command": "theirs"}, "team": {"command": "team"}}}`)
 	copilot := b.put(filepath.Join(b.home, ".copilot", "mcp-config.json"), `{"mcpServers": {"other": {"command": "other"}}}`)
 	said := b.must("", "attach", "vscode", "-yes")
-	b.has(said, "also reads servers from "+copilot+": they are not attached")
+	b.has(said, "also reads servers from "+copilot+": those are for «buggregator mcp attach copilot»")
 	b.has(said, "3 of 3 changed", "team: left as it is, it stands in "+project, "box: left as it is, it runs in a sandbox", "dbg: left as it is, it is set up for debugging", "sock: left as it is, its address is no http one", "signed: left as it is, it wants a sign-in")
 	b.hasNot(said+b.read(statePath(b.home)), secret)
 	b.has(b.read(path), `"--", "npx", "-y", "${input:dir}"], `+key, b.bug.url+"/mcp/shop", `"Bearer ${input:key}"`)
