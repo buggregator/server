@@ -104,6 +104,8 @@ func TestRules_Actions(t *testing.T) {
 			s.api("DELETE", "rules/"+id, 200)
 			check(t, s.call(), mark, "call", "changed")
 			check(t, s.api("GET", "status", 200), 0, "rules_on")
+			run := at(s.list("runs")[0], "id").(string)
+			check(t, s.api("GET", "runs/"+run+"/timeline", 200), mark, "rows", 0, "changed")
 		})
 	}
 }
@@ -177,6 +179,7 @@ func TestSpoiledBody_Chunks(t *testing.T) {
 		in, want string
 	}{
 		{true, "data: x\r\n\r\ndata: a\r\ndata: b\r\n\r\ndata: a\n\ndata: a\ndata: b", "data: x\r\n\r\ndata: NEW\r\n\r\ndata: a\n\ndata: a\ndata: b"},
+		{true, "data: a\rdata: b\r\rdata: a\r\r", "data: NEW\r\rdata: a\r\r"},
 		{false, "a\nb", "NEW"},
 		{false, "a\nb\n", "a\nb\n"},
 	} {
@@ -194,6 +197,42 @@ func TestSpoiledBody_Chunks(t *testing.T) {
 	long := bytes.Repeat([]byte("x"), maxKept+10)
 	if got, err := io.ReadAll(&spoiledBody{ReadCloser: io.NopCloser(bytes.NewReader(long)), change: change}); err != nil || !bytes.Equal(got, long) {
 		t.Errorf("too long: %d bytes %v", len(got), err)
+	}
+}
+
+// TestSpoiledBody_AtOnce: an event goes on when it ends, whatever ends its lines.
+func TestSpoiledBody_AtOnce(t *testing.T) {
+	for _, end := range []string{"\n", "\r\n", "\r"} {
+		in, out := io.Pipe()
+		b := &spoiledBody{ReadCloser: in, stream: true, change: func([]byte) ([]byte, bool) { return []byte("NEW"), true }}
+		go func() { _, _ = io.WriteString(out, "data: a"+end+end) }()
+		got := make(chan string, 1)
+		go func() {
+			p := make([]byte, 100)
+			n, _ := b.Read(p)
+			got <- string(p[:n])
+		}()
+		select {
+		case s := <-got:
+			if want := "data: NEW" + end + end; s != want {
+				t.Errorf("%q, want %q", s, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("an event with %q is held", end)
+		}
+		out.Close()
+	}
+}
+
+func BenchmarkSpoiledBody_ManyLines(b *testing.B) {
+	in := strings.Repeat("data: "+strings.Repeat("x", 90)+"\n", 80_000)
+	for b.Loop() {
+		body := &spoiledBody{ReadCloser: io.NopCloser(strings.NewReader(in)), stream: true, change: func([]byte) ([]byte, bool) { return nil, false }}
+		for p := make([]byte, 4096); ; {
+			if _, err := body.Read(p); err != nil {
+				break
+			}
+		}
 	}
 }
 
@@ -406,4 +445,73 @@ func TestRules_Usage(t *testing.T) {
 	check(t, tool, 1, "calls")
 	check(t, tool, 0, "failed")
 	check(t, tool, nil, "median_ms")
+}
+
+// TestRules_StoredIsInForce: who asked for a change may leave before the answer.
+func TestRules_StoredIsInForce(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		s := shop(t, func(w http.ResponseWriter, _ *http.Request) { answerJSONBody(w, 200, okAnswer) })
+		id := s.rule(`"action":"error","text":"made"`)
+		if enabled {
+			s.putRule(id, `{"enabled":false}`, 200)
+		}
+		body := `{"enabled":false}`
+		if enabled {
+			body = `{"enabled":true}`
+		}
+		for range 3000 { // the writer is busy, as with a talkative agent
+			s.m.rec.queue.Put(write{parts: []part{{call: newID(), kind: "log", body: strings.Repeat("x", 5000)}}}, 5000, false)
+		}
+		ctx, leave := context.WithCancel(t.Context())
+		go func() {
+			defer leave()
+			for range 200000 {
+				s.m.rec.queue.Put(write{parts: []part{{call: newID(), kind: "log", body: strings.Repeat("x", 5000)}}}, 5000, false)
+				var is bool
+				if s.db.QueryRow(`SELECT enabled FROM mcp_rules WHERE id = ?`, id).Scan(&is) == nil && is == enabled {
+					return
+				}
+			}
+		}()
+		resp, err := http.DefaultClient.Do(s.request(ctx, "PUT", "/api/mcp/rules/"+id, body))
+		if err == nil {
+			resp.Body.Close()
+		}
+		s.m.edit.Lock()
+		s.m.edit.Unlock()
+		_, got := s.post(callOrders)
+		list := s.api("GET", "rules", 200)
+		if acts := strings.Contains(got, "made"); acts != enabled {
+			t.Errorf("PUT %s (client: %v): the list says enabled=%v, on=%v, the agent got %s", body, err, at(list, "data", 0, "enabled"), at(list, "on"), got)
+		}
+	}
+}
+
+// TestRules_HiddenIsNotUnused: no agent can call a tool it does not see, and
+// none pays for its description.
+func TestRules_HiddenIsNotUnused(t *testing.T) {
+	f := &fakeMCP{tools: [][]string{{findOrders, `{"name":"refund","description":"` + strings.Repeat("how to refund ", 300) + `"}`}}}
+	s := shop(t, f.ServeHTTP)
+	s.send("refresh", fmt.Sprintf(`{"server":%q}`, s.id()), 200)
+	s.post(callOrders, "Mcp-Method", "tools/call")
+	s.until("protocol_error") // it has lists only
+	if s.problems("")["costly_unused shop refund"] == nil {
+		t.Fatal("not reported without a rule")
+	}
+	s.rule(`"tool":"refund","action":"hide"`)
+	if p := s.problems("")["costly_unused shop refund"]; p != nil {
+		t.Errorf("reported for a hidden tool: %v", p)
+	}
+}
+
+// TestRules_ServerDeleted: the pages hear of it also when its rules were off.
+func TestRules_ServerDeleted(t *testing.T) {
+	s := newStand(t, Config{})
+	s.put("shop", `{"url":"http://127.0.0.1:1/mcp"}`, 200)
+	s.rule(`"action":"drop","enabled":false`)
+	before := s.told.count("events.project.default", RulesEvent)
+	s.api("DELETE", "servers/"+s.id(), 200)
+	if n := s.told.count("events.project.default", RulesEvent) - before; n != 1 {
+		t.Errorf("the pages were told %d times", n)
+	}
 }

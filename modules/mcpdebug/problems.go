@@ -332,8 +332,8 @@ type seenCalls struct {
 	runs    map[string][]*seenCall // of agents, the oldest first
 	servers map[string]*serverRow
 	tools   map[toolKey]*toolMark
-	// spoiled are the tools of calls a rule changed. Those calls prove nothing
-	// about a server and are not in all.
+	// spoiled are the tools a rule hides now and those of calls a rule changed.
+	// Those calls prove nothing about a server and are not in all.
 	spoiled map[toolKey]bool
 }
 
@@ -708,6 +708,11 @@ func (m *Module) markTools(ctx context.Context, s *seenCalls) error {
 		}
 		for name, mark := range marks {
 			s.tools[toolKey{id, tools.use, name}] = mark
+		}
+		for _, r := range m.rules.of(&server{row: *s.servers[id]}) {
+			if r.Action == doHide {
+				s.spoiled[toolKey{id, tools.use, r.Tool}] = true
+			}
 		}
 	}
 	return nil

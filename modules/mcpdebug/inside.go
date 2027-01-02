@@ -451,8 +451,9 @@ type timelineRow struct {
 	GenAICallID *string `json:"genai_call_id"`
 	Model       *string `json:"model"`
 	Tokens      *tokens `json:"tokens"`
-	// AskedBy is of a call.
+	// Of a call.
 	AskedBy *askedBy `json:"asked_by"`
+	Changed any      `json:"changed"` // what a rule did to it
 }
 
 type eventRef struct {
@@ -507,7 +508,7 @@ func (m *Module) getTimeline(r *http.Request) (any, error) {
 		}
 		id := "call:" + c.ID
 		row := timelineRow{ID: id, Kind: "call", Title: cmp.Or(c.Name, c.Method), Sub: &c.ServerName, StartMs: c.Started.Sub(run.Started).Milliseconds(),
-			DurationMs: c.DurationMs, IsError: isFailed(c.State), CallID: &c.ID, AskedBy: model.asked[c.ID]}
+			DurationMs: c.DurationMs, IsError: isFailed(c.State), CallID: &c.ID, AskedBy: model.asked[c.ID], Changed: raw(c.Changed)}
 		switch {
 		case row.IsError:
 			row.Word = "failed"

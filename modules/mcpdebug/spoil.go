@@ -261,6 +261,7 @@ type spoiledBody struct {
 	stream  bool
 	change  func(message []byte) ([]byte, bool)
 	held    []byte
+	read    int // of held: whole lines of a block that has not ended
 	out     []byte
 	err     error
 	through bool // too long to be held
@@ -293,18 +294,26 @@ func (b *spoiledBody) take(chunk []byte) {
 		b.out, b.held, b.through = append(b.out, b.held...), nil, true
 		return
 	}
-	// Half of a \r\n would look like an empty line with the other half.
-	if !b.stream || !bytes.ContainsAny(chunk, "\r\n") || b.held[len(b.held)-1] == '\r' {
+	if !b.stream || !bytes.ContainsAny(chunk, "\r\n") {
 		return
 	}
-	for end := blockEnd(b.held); end > 0; end = blockEnd(b.held) {
-		block := b.held[:end]
+	for {
+		line, _, rest, whole := cutLine(b.held[b.read:])
+		if !whole || len(line) > 0 && len(rest) == 0 && b.held[len(b.held)-1] == '\r' {
+			return // the \n of this \r may come yet, and is no empty line
+		}
+		if b.read = len(b.held) - len(rest); len(line) > 0 {
+			continue
+		}
+		// The \n of an empty line may come later too. Then it goes through as a
+		// block of its own, the bytes are the same.
+		block := b.held[:b.read]
 		if data, isEvent, _ := readBlock(block); isEvent {
 			if changed, ok := b.change([]byte(data)); ok {
 				block = withData(block, string(changed))
 			}
 		}
-		b.out, b.held = append(b.out, block...), b.held[end:]
+		b.out, b.held, b.read = append(b.out, block...), rest, 0
 	}
 }
 

@@ -156,6 +156,7 @@ func (m *Module) oneRule(ctx context.Context, id string) (map[string]any, int, e
 }
 
 func (m *Module) addRule(r *http.Request) (any, error) {
+	r = r.WithContext(context.WithoutCancel(r.Context())) // who asked may leave: what is stored comes into force
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	var n int
@@ -180,6 +181,7 @@ func (m *Module) addRule(r *http.Request) (any, error) {
 
 // putRule changes the fields that are given: {"enabled": false} switches it off.
 func (m *Module) putRule(r *http.Request) (any, error) {
+	r = r.WithContext(context.WithoutCancel(r.Context())) // who asked may leave: what is stored comes into force
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	in, id := &rule{}, r.PathValue("id")
@@ -202,6 +204,7 @@ func (m *Module) putRule(r *http.Request) (any, error) {
 }
 
 func (m *Module) deleteRule(r *http.Request) (any, error) {
+	r = r.WithContext(context.WithoutCancel(r.Context())) // who asked may leave: what is stored comes into force
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	ctx, id := r.Context(), r.PathValue("id")
@@ -229,7 +232,6 @@ func (m *Module) ruleChanged(ctx context.Context, id string, was ...string) (any
 // rulesChanged reads the rules again and tells the pages of the projects of
 // these servers.
 func (m *Module) rulesChanged(ctx context.Context, servers ...string) error {
-	ctx = context.WithoutCancel(ctx) // it is stored: who asked may leave
 	if err := m.loadRules(ctx); err != nil {
 		return err
 	}

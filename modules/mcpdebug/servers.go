@@ -195,6 +195,7 @@ func (m *Module) putServer(r *http.Request) (any, error) {
 }
 
 func (m *Module) deleteServer(r *http.Request) (any, error) {
+	r = r.WithContext(context.WithoutCancel(r.Context())) // who asked may leave
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	id := r.PathValue("id")
@@ -207,7 +208,10 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	hadRules := len(m.rules.of(&server{row: row})) > 0
+	var rules int // also those that are off: the pages show them
+	if err := m.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mcp_rules WHERE server_id = ?`, id).Scan(&rules); err != nil {
+		return nil, err
+	}
 	m.taps.forget(m.rec, id)
 	m.rec.mu.Lock()
 	if s := m.servers[row.Name]; s != nil && s.row.ID == id {
@@ -229,7 +233,7 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	if left > 0 {
 		return nil, fmt.Errorf("the server is not deleted, the reason is in the log of Buggregator")
 	}
-	if hadRules {
+	if rules > 0 {
 		if err := m.loadRules(r.Context()); err != nil {
 			return nil, err
 		}

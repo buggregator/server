@@ -2709,7 +2709,7 @@ paths:
       description: >-
         For servers over HTTP. A rule acts on `tools/call`, `resources/read` and `prompts/get` of agents and of persons, one for a tool on
         `tools/call` only; `hide` also takes the tool off `tools/list`. One rule acts on a call. `hide` comes first, then a rule for the tool, then one
-        for the server, of equal ones the older. The call is marked in `changed`, and `GET /api/mcp/problems` leaves it out. Every change is sent as `mcp.rules`
+        for the server, of equal ones the older. Batches, and an answer that comes on a resumed `GET` stream, are not touched. The call is marked in `changed`, and `GET /api/mcp/problems` leaves it out. Every change is sent as `mcp.rules`
         with the number of rules that are on. 409 with a `reason` (`program`, `old_sse`, `not_connected`, `forward_off`) for a server where rules do not work, and over 200 rules.
       security:
       - authToken: []
@@ -12670,6 +12670,11 @@ components:
                 type:
                 - string
                 - 'null'
+              changed:
+                type:
+                - object
+                - 'null'
+                description: As in `MCPCall`, when a rule spoiled the call on purpose. Null for all other rows.
               event:
                 type:
                 - object
