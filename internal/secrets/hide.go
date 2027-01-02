@@ -20,9 +20,9 @@ const Mark = "***"
 // secretEndings end the name of a secret, in lower case and without
 // separators: stripe_api_key, refreshToken, X-Auth-Token.
 var secretEndings = []string{
-	"token", "password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey",
+	"token", "password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey", "subscriptionkey",
 	"accesskeyid", "secretkey", "secretkeybase", "privatekey", "authorization", "cookie", "credential", "credentials",
-	"passwords", "secrets", "apikeys", "accesskeys", "privatekeys", "cookies",
+	"passwords", "secrets", "apikeys", "accesskeys", "subscriptionkeys", "privatekeys", "cookies",
 }
 
 // plainEndings end names that only look like one: a place in a list or the
@@ -61,7 +61,7 @@ func Header(name string) bool {
 }
 
 // secretName is a name Field may know, as it stands in a text.
-const secretName = `[\w.-]*(?:token|passwords?|passwd|pwd|passphrase|secrets?|(?:api|access|private)[_.-]?keys?|access[_.-]?key[_.-]?id|secret[_.-]?key(?:[_.-]?base)?|authorization|cookies?|credentials?)`
+const secretName = `[\w.-]*(?:token|passwords?|passwd|pwd|passphrase|secrets?|(?:api|access|private|subscription)[_.-]?keys?|access[_.-]?key[_.-]?id|secret[_.-]?key(?:[_.-]?base)?|authorization|cookies?|credentials?)`
 
 var (
 	pemKey = regexp.MustCompile(`(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)

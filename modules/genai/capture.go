@@ -86,36 +86,8 @@ func looksLikeCall(name string, body object, deployment bool) bool {
 	return false
 }
 
-// providerHosts name the provider behind a host; suffixes match subdomains.
-var providerHosts = []struct{ suffix, provider string }{
-	{"openai.azure.com", "azure"},
-	{"cognitiveservices.azure.com", "azure"},
-	{"services.ai.azure.com", "azure"},
-	{"openai.com", "openai"},
-	{"anthropic.com", "anthropic"},
-	{"generativelanguage.googleapis.com", "gemini"},
-	{"aiplatform.googleapis.com", "vertex"},
-	{"openrouter.ai", "openrouter"},
-	{"groq.com", "groq"},
-	{"mistral.ai", "mistral"},
-	{"deepseek.com", "deepseek"},
-	{"x.ai", "xai"},
-	{"ollama.com", "ollama"},
-}
-
-// knownProvider is the provider whose own host u names, "" for any other host.
-func knownProvider(u *url.URL) string {
-	host := strings.ToLower(u.Hostname())
-	for _, h := range providerHosts {
-		if host == h.suffix || strings.HasSuffix(host, "."+h.suffix) {
-			return h.provider
-		}
-	}
-	return ""
-}
-
 func providerOf(apiName string, u *url.URL) string {
-	if p := knownProvider(u); p != "" {
+	if p := proxy.Provider(u.Host); p != "" {
 		return p
 	}
 	host := strings.ToLower(u.Hostname())
@@ -141,7 +113,7 @@ func (m *Module) Observe(r *http.Request) proxy.Exchange {
 	if a == nil {
 		return nil
 	}
-	ex := &exchange{m: m, name: name, api: a, start: time.Now(), atProvider: knownProvider(r.URL) != ""}
+	ex := &exchange{m: m, name: name, api: a, start: time.Now(), atProvider: proxy.Provider(r.URL.Host) != ""}
 	host := r.URL.Host
 	if h, port, err := net.SplitHostPort(host); err == nil && (port == "443" || port == "80") {
 		host = h // CONNECT adds the default port

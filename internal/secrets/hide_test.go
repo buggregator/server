@@ -10,7 +10,7 @@ import (
 
 func TestField(t *testing.T) {
 	for _, n := range []string{"token", "password", "passwd", "secret", "api_key", "apiKey", "API-KEY", "stripe_api_key", "access_key",
-		"AWS_SECRET_ACCESS_KEY", "privateKey", "authorization", "Cookie", "refreshToken", "client_secret", "secret_key", "SECRET_KEY_BASE", "api_keys", "X-Auth-Token"} {
+		"AWS_SECRET_ACCESS_KEY", "privateKey", "authorization", "Cookie", "refreshToken", "client_secret", "secret_key", "SECRET_KEY_BASE", "api_keys", "X-Auth-Token", "Ocp-Apim-Subscription-Key", "subscription-key"} {
 		if !Field(n) {
 			t.Errorf("%s is a secret", n)
 		}
