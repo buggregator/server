@@ -20,6 +20,13 @@ func millis(t time.Time) any {
 	return t.UnixMilli()
 }
 
+func transport(ws bool) string {
+	if ws {
+		return "ws"
+	}
+	return "tcp"
+}
+
 func fromMillis(ms int64) time.Time {
 	if ms == 0 {
 		return time.Time{}
@@ -260,7 +267,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		if c.gone {
 			continue
 		}
-		s.exec(saveClient, c.id, r.project, c.name, c.version, c.login, "tcp", c.source, c.live > 0, millis(c.since), c.broke, c.links,
+		s.exec(saveClient, c.id, r.project, c.name, c.version, c.login, transport(c.ws), c.source, c.live > 0, millis(c.since), c.broke, c.links,
 			orZero(c.began[2]), c.sent, c.recv, c.refused, c.breaks, c.packets, millis(c.first), millis(c.last))
 	}
 	for l := range r.dirtyLinks {
@@ -277,7 +284,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 				topic, body, qos, retain = clean(w.Topic), w.Content[:min(len(w.Content), maxWill)], w.QoS, w.Retain
 			}
 		}
-		s.exec(saveLink, l.id, l.client.id, l.addr, "tcp", l.version, l.login, keepAlive, fresh, topic, body, qos, retain, millis(l.willSent),
+		s.exec(saveLink, l.id, l.client.id, l.addr, transport(l.ws), l.version, l.login, keepAlive, fresh, topic, body, qos, retain, millis(l.willSent),
 			millis(l.at), millis(l.ended), l.endedBy, orNil(l.refusal), l.reason, millis(l.last), l.pings, millis(l.pinged), l.ackN, l.ackTime.Microseconds(), session)
 	}
 	for t := range r.dirtyTopics {
@@ -544,11 +551,11 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 	}
 	r.lastClient, r.lastLink, r.lastTopic = max(r.lastClient, lastClient), max(r.lastLink, lastLink), max(r.lastTopic, lastTopic)
 	r.lastMessage, r.lastPacket = max(r.lastMessage, lastMessage), max(r.lastPacket, lastPacket)
-	if err := each(ctx, db, `SELECT id, name, source, version, login, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at
+	if err := each(ctx, db, `SELECT id, name, source, version, login, transport = 'ws', since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at
 		FROM mqtt_clients WHERE project = ?`, r.project, func(rows *sql.Rows) error {
 		c := &client{}
 		var since, third, first, last int64
-		err := rows.Scan(&c.id, &c.name, &c.source, &c.version, &c.login, &since, &c.broke, &c.links, &third, &c.sent, &c.recv, &c.refused, &c.breaks, &c.packets, &first, &last)
+		err := rows.Scan(&c.id, &c.name, &c.source, &c.version, &c.login, &c.ws, &since, &c.broke, &c.links, &third, &c.sent, &c.recv, &c.refused, &c.breaks, &c.packets, &first, &last)
 		c.since, c.first, c.last, c.began[2] = fromMillis(since), fromMillis(first), fromMillis(last), fromMillis(third)
 		c.used = fromMillis(max(since, last))
 		r.clients[c.name] = c

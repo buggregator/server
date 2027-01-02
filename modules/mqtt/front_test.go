@@ -201,7 +201,7 @@ func TestStart(t *testing.T) {
 	}
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
-	if err := (&front{addr: ln.Addr().String(), upstream: "127.0.0.1:1"}).Start(context.Background()); err == nil {
+	if err := (&front{addr: ln.Addr().String(), upstream: &mqttwire.Address{Host: "127.0.0.1:1"}}).Start(context.Background()); err == nil {
 		t.Error("a taken port is no error")
 	} else if !strings.Contains(err.Error(), "MQTT_ADDR=off") || !strings.Contains(err.Error(), "new since v2.25.0") {
 		t.Errorf("the log does not say what to do: %v", err)
@@ -225,9 +225,18 @@ func TestStart(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"mosquitto": "mosquitto:1883", " mqtt://me:pw@broker:1884/ ": "broker:1884", "[::1]:1883": "[::1]:1883",
-		"mqtts://broker": "", "ws://broker": "", "mqtt://": "", ":1883": "",
+		"mqtts://broker": "", "http://broker": "", "mqtt://": "", ":1883": "",
+		"ws://me:pw@broker": "broker:80 ws://broker/mqtt", "ws://broker:9001/": "broker:9001 ws://broker:9001/",
+		"wss://broker/a?key=x#y": "broker:443 wss://broker/a?key=x tls",
 	} {
-		got, err := mqttwire.Upstream(in)
+		a, err := mqttwire.Upstream(in)
+		got := a.Host
+		if a.URL != "" {
+			got += " " + a.URL
+		}
+		if a.TLS {
+			got += " tls"
+		}
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%q is %q, %v; want %q", in, got, err, want)
 		}

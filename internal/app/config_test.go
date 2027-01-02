@@ -282,7 +282,7 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 ", username: shop, pa
 	}
 	// Without an upstream Buggregator is the broker; with one that cannot be used
 	// the port is not offered.
-	for upstream, on := range map[string]bool{"": true, "mosquitto": true, "mqtt://mosquitto:1883": true, "mqtts://mosquitto:8883": false} {
+	for upstream, on := range map[string]bool{"": true, "mosquitto": true, "mqtt://mosquitto:1883": true, "wss://mosquitto/mqtt": true, "mqtts://mosquitto:8883": false} {
 		if c := (MQTTConfig{Addr: ":1883", Upstream: upstream}); c.On() != on {
 			t.Errorf("mqtt.upstream %q: on is %v", upstream, !on)
 		}
