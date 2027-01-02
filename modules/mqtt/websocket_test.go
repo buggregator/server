@@ -143,6 +143,13 @@ func TestWebSocket_OnlyMQTT(t *testing.T) {
 	if w.Code != 403 {
 		t.Errorf("from another machine: %d", w.Code)
 	}
+	r.RemoteAddr = "127.0.0.1:5000"
+	r.Header.Set("X-Forwarded-For", "192.0.2.7")
+	w = httptest.NewRecorder()
+	site.Config.Handler.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Errorf("from another machine through a reverse proxy: %d", w.Code)
+	}
 	_ = s.m.front.Stop()
 	if _, resp, err := dialPage(t, site.URL+wsPath, "mqtt"); err == nil || resp.StatusCode != 503 {
 		t.Errorf("after the stop: %v, %v", resp, err)
