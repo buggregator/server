@@ -62,7 +62,8 @@ func takesProviderKey(host string) bool {
 
 // hider hides keys in the bodies of an exchange; nil leaves them as they are.
 type hider struct {
-	keys *secrets.Keys // those the request was sent with
+	keys  *secrets.Keys // those the request was sent with
+	known []string      // the same, as they are
 	// fields: also what the names of fields give away, as the tokens of a
 	// sign-in. Not in a model call: its body is the conversation.
 	fields bool
@@ -76,6 +77,22 @@ func (h *hider) body(b []byte) []byte {
 		b, _ = secrets.JSON(b)
 	}
 	return h.keys.JSON(b)
+}
+
+// withoutCutKey is the start of a longer body without the beginning of a key at
+// its end: cut, the key would not be found.
+func (h *hider) withoutCutKey(b []byte) []byte {
+	if h == nil {
+		return b
+	}
+	for _, k := range h.known {
+		for n := len(k) - 1; n >= 8; n-- {
+			if bytes.HasSuffix(b, []byte(k[:n])) {
+				return b[:len(b)-n]
+			}
+		}
+	}
+	return b
 }
 
 // headers are h without its keys, in a copy: the transport may still hold the
@@ -116,8 +133,7 @@ func isKeyParam(name string) bool { return secrets.Field(name) || strings.EqualF
 const minKey = 16
 
 // keysOf are the keys req was sent with.
-func keysOf(req *capturedRequest) *secrets.Keys {
-	var keys []string
+func keysOf(req *capturedRequest) (keys []string) {
 	add := func(v string) {
 		if len(v) >= minKey {
 			keys = append(keys, v)
@@ -143,28 +159,63 @@ func keysOf(req *capturedRequest) *secrets.Keys {
 			}
 		}
 	}
-	return secrets.NewKeys(keys)
+	return keys
 }
 
 // maskKeys hides the keys of a captured request and has DumpPayload hide them
 // in the bodies and in the answer. toProvider: it was sent to a provider's own
 // host.
 func maskKeys(req *capturedRequest, toProvider, modelCall bool) {
-	h := &hider{keys: keysOf(req), fields: toProvider && !modelCall}
+	known := keysOf(req)
+	h := &hider{keys: secrets.NewKeys(known), known: known, fields: toProvider && !modelCall}
 	req.hide, req.modelCall = h, modelCall
 	req.Headers = h.headers(req.Headers)
 	req.URL = maskURLKey(req.URL)
+	// A key the request was sent with may stand in the address too, under any name.
+	clean := h.address(req.URL)
+	req.urlMasked = clean != req.URL
+	req.URL, req.URI = clean, h.keys.Text(req.URI)
 	query := maps.Clone(req.Query)
 	for name, values := range query {
-		if isKeyParam(name) {
-			values = slices.Clone(values)
-			for i, v := range values {
+		values = slices.Clone(values)
+		for i, v := range values {
+			if isKeyParam(name) {
 				values[i] = maskSecret(v)
+			} else {
+				values[i] = h.keys.Text(v)
 			}
-			query[name] = values
 		}
+		query[name] = values
 	}
 	req.Query = query
+}
+
+// address hides the keys in a URL, however they are escaped. The parts without
+// one stay as they were sent.
+func (h *hider) address(raw string) string {
+	var b strings.Builder
+	raw = h.keys.Text(raw)
+	inQuery := false
+	for raw != "" {
+		end := strings.IndexAny(raw, "/?&=")
+		part, sep := raw, ""
+		if end >= 0 {
+			part, sep = raw[:end], raw[end:end+1]
+		}
+		raw = raw[len(part)+len(sep):]
+		decode, encode := url.PathUnescape, url.PathEscape
+		if inQuery {
+			decode, encode = url.QueryUnescape, url.QueryEscape
+		}
+		if plain, err := decode(part); err == nil {
+			if clean := h.keys.Text(plain); clean != plain {
+				part = strings.ReplaceAll(encode(clean), url.QueryEscape(secrets.Mark), secrets.Mark)
+			}
+		}
+		b.WriteString(part + sep)
+		inQuery = inQuery || sep == "?"
+	}
+	return b.String()
 }
 
 // maskURLKey masks the keys in the query; the rest of the URL stays as it was
@@ -215,14 +266,15 @@ func MaskKeysLike(req *CapturedRequest, headers http.Header, rawURL string, mode
 		u = &url.URL{}
 	}
 	toProvider := takesProviderKey(req.Host) || takesProviderKey(u.Host)
-	if modelCall || toProvider || MaskedKey(headers, u) != "" {
+	if modelCall || toProvider || MaskedKey(headers, u, false) != "" {
 		maskKeys(req, toProvider, modelCall && req.URI == u.Path)
 	}
 }
 
 // MaskedKey says where a request holds a key as maskKeys left it, "" when nowhere:
-// such a key is of no use to the API.
-func MaskedKey(h http.Header, u *url.URL) string {
+// such a key is of no use to the API. urlMasked: the dump had a key elsewhere in
+// its address than in a parameter for one.
+func MaskedKey(h http.Header, u *url.URL, urlMasked bool) string {
 	for _, name := range slices.Sorted(maps.Keys(h)) {
 		if !secrets.Field(name) {
 			continue
@@ -235,14 +287,14 @@ func MaskedKey(h http.Header, u *url.URL) string {
 	}
 	query := u.Query()
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		if !isKeyParam(name) {
-			continue
-		}
 		for _, v := range query[name] {
-			if strings.HasPrefix(v, secrets.Mark) {
+			if isKeyParam(name) && strings.HasPrefix(v, secrets.Mark) || urlMasked && strings.Contains(v, secrets.Mark) {
 				return name + " in the URL"
 			}
 		}
+	}
+	if urlMasked && strings.Contains(u.Path, secrets.Mark) {
+		return "path of the URL"
 	}
 	return ""
 }
@@ -253,7 +305,7 @@ func bodyToStore(body []byte, headers http.Header, h *hider) (stored string, mas
 	body = decodedBody(body, headers)
 	rest := ""
 	if len(body) > maxBodySize {
-		body, rest = body[:maxBodySize], truncatedMark
+		body, rest = h.withoutCutKey(body[:maxBodySize]), truncatedMark
 	}
 	clean := h.body(body)
 	return string(clean) + rest, !bytes.Equal(clean, body)

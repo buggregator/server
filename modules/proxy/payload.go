@@ -15,7 +15,8 @@ const maxBodySize = 512 * 1024 // 512KB
 // buildHTTPDumpEvent creates an http-dump event from a proxied request/response pair.
 // The payload matches the http-dump format with additional "response", "proxy",
 // "url" (the whole URL as sent), "proxy_rule" (when a rule matched),
-// "model_call", "request.body_masked" (a key was taken out of the body) and
+// "model_call", "url_masked" and "request.body_masked" (a key was taken out of
+// the address, of the body) and
 // "scheme" fields. "scheme" ("http" or "https") is the scheme the client
 // used; dumps stored before it was added have none (read them as "http").
 func buildHTTPDumpEvent(req *capturedRequest, resp *capturedResponse, durationMs float64, proxyErr string) *event.Incoming {
@@ -77,6 +78,9 @@ func DumpPayload(req *capturedRequest, resp *capturedResponse, durationMs float6
 	if req.URL != "" {
 		payload["url"] = req.URL
 	}
+	if req.urlMasked {
+		payload["url_masked"] = true
+	}
 	if req.modelCall {
 		payload["model_call"] = true
 	}
@@ -112,6 +116,7 @@ type capturedRequest struct {
 
 	hide      *hider // set by maskKeys
 	modelCall bool
+	urlMasked bool // a key was hidden in the path or under an odd name
 }
 
 // requestURL is u as the client wrote it, without the default port CONNECT

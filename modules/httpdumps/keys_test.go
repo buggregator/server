@@ -198,3 +198,49 @@ func TestKeys_OtherHostsAreLeftAlone(t *testing.T) {
 		}
 	}
 }
+
+// A key is found by the name of Azure's own header, and one that is known from a
+// header also in the address, where no name tells it.
+func TestKeys_HiddenInTheAddressAndUnderAzuresName(t *testing.T) {
+	const key = "madeup+key/0123456789=abcdefgh"
+	const escaped = "madeup%2Bkey%2F0123456789%3Dabcdefgh"
+	azure, anthropic := "http://x.cognitiveservices.azure.com/language/analyze", "http://api.anthropic.com/v1/"
+	bearer := http.Header{"Authorization": {"Bearer " + key}}
+	for name, tt := range map[string]struct {
+		url, body string
+		h         http.Header
+		where     string // what «send again» asks for once the headers are given
+	}{
+		"azure header":     {azure, "", http.Header{"Ocp-Apim-Subscription-Key": {key}}, "header Ocp-Apim-Subscription-Key"},
+		"azure and a body": {azure, `{"note":"` + key + `"}`, http.Header{"Ocp-Apim-Subscription-Key": {key}}, "a key in the body"},
+		"azure query":      {azure + "?subscription-key=" + escaped, "", http.Header{}, "subscription-key in the URL"},
+		"path":             {anthropic + "keys/" + escaped + "/info?a=%2F1", "", bearer, "path of the URL"},
+		"path, lower case": {anthropic + "keys/" + strings.ToLower(escaped[:12]) + escaped[12:] + "/info", "", bearer, "path of the URL"},
+		"odd query name":   {anthropic + "info?k=" + escaped + "&a=%2F1", "", bearer, "k in the URL"},
+		"cut body":         {anthropic + "log", strings.Repeat("a b ", proxy.MaxCapturedBody/4-5) + key, bearer, "were stored"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newMockEnv(t, nil)
+			uuid := throughProxy(t, env, &proxy.Decision{Status: 200}, "POST", tt.url, tt.h, tt.body)
+			texts := everyTable(t, env)
+			for _, format := range []string{ExportCurl, ExportHTTP, ExportHAR} {
+				texts += env.do(t, "GET", "/api/http-dumps/export?format="+format+"&uuids="+uuid, "", nil).Body.String()
+			}
+			for _, part := range []string{"madeup+key/01", "madeup%2Bkey", "madeup%2bkey", `madeup\u002bkey`} {
+				if strings.Contains(texts, part) {
+					t.Errorf("%s is in %s", part, texts[max(0, strings.Index(texts, part)-200):][:300])
+				}
+			}
+			if strings.Contains(tt.url, "a=%2F1") && !strings.Contains(texts, "a=%2F1") {
+				t.Error("the rest of the address was rewritten")
+			}
+			again := `{}`
+			if tt.h.Get("Authorization") != "" {
+				again = `{"headers":{"Authorization":"Bearer x"}}`
+			}
+			if w := env.do(t, "POST", "/api/http-dump/"+uuid+"/replay", again, jsonType); w.Code != 422 || !strings.Contains(w.Body.String(), tt.where) {
+				t.Errorf("%d %s", w.Code, w.Body)
+			}
+		})
+	}
+}

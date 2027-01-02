@@ -36,6 +36,7 @@ type dumpRequest struct {
 	// BodyLost says why Body is not what was sent; "" = it is.
 	BodyLost   string
 	ModelCall  bool // as the proxy saw it
+	URLMasked  bool // see proxy.MaskedKey
 	DurationMs float64
 	Error      string
 	Response   *dumpResponse
@@ -54,6 +55,7 @@ type dumpPayload struct {
 	URL        string  `json:"url"`
 	Proxy      bool    `json:"proxy"`
 	ModelCall  bool    `json:"model_call"`
+	URLMasked  bool    `json:"url_masked"`
 	DurationMs float64 `json:"duration_ms"`
 	Error      string  `json:"error"`
 	Request    struct {
@@ -111,7 +113,7 @@ func parseDump(raw []byte) (*dumpRequest, error) {
 	}
 	d := &dumpRequest{
 		Method: strings.ToUpper(p.Request.Method), Headers: http.Header{},
-		Body: p.Request.Body, ModelCall: p.ModelCall, DurationMs: p.DurationMs, Error: p.Error,
+		Body: p.Request.Body, ModelCall: p.ModelCall, URLMasked: p.URLMasked, DurationMs: p.DurationMs, Error: p.Error,
 	}
 	if d.Method == "" {
 		d.Method = http.MethodGet
