@@ -13,21 +13,17 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/buggregator/server/v2/internal/mcpwire"
 )
 
-// A rule spoils the answers of an HTTP server on purpose, to see what the agent
-// does then. What a rule does to an exchange is in spoil.go.
+// What a rule does to a message is in package mcpwire, to an exchange over HTTP
+// in spoil.go. A program is spoiled by its mcp-tap, which asks for the rules
+// with tapRules.
 
-// Actions of a rule.
-const (
-	doDelay = "delay" // hold the call back, then pass it on
-	doError = "error" // answer with an error, the server is not asked
-	doCut   = "cut"   // leave the first half of the text of the answer
-	doDrop  = "drop"  // cut the connection, the server is not asked
-	doHide  = "hide"  // the agent does not see the tool
-)
+const doHide = mcpwire.DoHide
 
-var ruleActions = []string{doDelay, doError, doCut, doDrop, doHide}
+var ruleActions = []string{mcpwire.DoDelay, mcpwire.DoError, mcpwire.DoCut, mcpwire.DoDrop, doHide}
 
 const (
 	maxRules     = 200
@@ -40,27 +36,39 @@ const (
 const RulesEvent = "mcp.rules"
 
 type rule struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
+	mcpwire.Rule
 	Server  string `json:"server"` // its id; the API also takes the name
-	Tool    string `json:"tool"`   // "": every call to the server
-	Action  string `json:"action"`
-	DelayMs int    `json:"delay_ms"`
-	Text    string `json:"text"`
 	Enabled bool   `json:"enabled"`
 }
 
 // ruleSet are the rules that are on, by the id of their server, the one that
 // wins first.
 type ruleSet struct {
-	mu sync.RWMutex
-	on map[string][]*rule
+	mu     sync.RWMutex
+	on     map[string][]*mcpwire.Rule
+	others chan struct{} // closed when they are others
 }
 
-func (s *ruleSet) of(srv *server) []*rule {
+func (s *ruleSet) of(srv *server) []*mcpwire.Rule {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.on[srv.row.ID]
+}
+
+// watch is of, with a channel that closes when the rules are read again.
+func (s *ruleSet) watch(srv *server) ([]*mcpwire.Rule, <-chan struct{}) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.on[srv.row.ID], s.others
+}
+
+func (s *ruleSet) set(on map[string][]*mcpwire.Rule) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.others != nil {
+		close(s.others)
+	}
+	s.on, s.others = on, make(chan struct{})
 }
 
 // loadRules reads the rules that are on. A hidden tool stays hidden whatever
@@ -72,20 +80,18 @@ func (m *Module) loadRules(ctx context.Context) error {
 		return err
 	}
 	defer rows.Close()
-	on := map[string][]*rule{}
+	on := map[string][]*mcpwire.Rule{}
 	for rows.Next() {
 		r := &rule{}
 		if err := rows.Scan(r.columns()...); err != nil {
 			return err
 		}
-		on[r.Server] = append(on[r.Server], r)
+		on[r.Server] = append(on[r.Server], &r.Rule)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	m.rules.mu.Lock()
-	m.rules.on = on
-	m.rules.mu.Unlock()
+	m.rules.set(on)
 	return nil
 }
 
@@ -125,7 +131,7 @@ func (m *Module) ruleItems(ctx context.Context) (items []map[string]any, on int,
 	for _, r := range list {
 		of := &r.of
 		var whyNot any
-		if _, no := m.askable(of); no != nil {
+		if no := m.cannotSpoil(of); no != nil {
 			whyNot = no.reason
 		} else if r.Enabled {
 			on++
@@ -267,9 +273,9 @@ func (m *Module) readRule(req *http.Request, r *rule, isNew bool) error {
 		return inputError("tool: which one to hide")
 	case utf8.RuneCountInString(r.Tool) > startLen:
 		return inputError(fmt.Sprintf("tool: up to %d characters", startLen))
-	case r.DelayMs < 0 || r.DelayMs > maxRuleDelay || r.Action == doDelay && r.DelayMs == 0:
+	case r.DelayMs < 0 || r.DelayMs > maxRuleDelay || r.Action == mcpwire.DoDelay && r.DelayMs == 0:
 		return inputError(fmt.Sprintf("delay_ms must be from 1 to %d", maxRuleDelay))
-	case r.Action == doError && strings.TrimSpace(r.Text) == "":
+	case r.Action == mcpwire.DoError && strings.TrimSpace(r.Text) == "":
 		return inputError("text: the error the agent gets")
 	case utf8.RuneCountInString(r.Text) > maxRuleText:
 		return inputError(fmt.Sprintf("text: up to %d characters", maxRuleText))
@@ -286,17 +292,25 @@ func (m *Module) readRule(req *http.Request, r *rule, isNew bool) error {
 		return err
 	}
 	// One that cannot work is no rule; switching it off always works.
-	if _, no := m.askable(row); no != nil && (isNew || r.Enabled) {
+	if no := m.cannotSpoil(row); no != nil && (isNew || r.Enabled) {
 		return &askError{reason: no.reason, text: ruleRefused(row.Name, no.reason)}
 	}
 	r.Server, r.Name = id, cmp.Or(r.Name, start(r.Action+" "+cmp.Or(r.Tool, row.Name), maxRuleName))
 	return nil
 }
 
+// cannotSpoil says why no rule can act on a server. For a program its mcp-tap
+// does it: Buggregator need not ask it.
+func (m *Module) cannotSpoil(row *serverRow) *askError {
+	if row.Transport == "stdio" {
+		return nil
+	}
+	_, no := m.askable(row)
+	return no
+}
+
 func ruleRefused(server, reason string) string {
 	switch reason {
-	case whyProgram:
-		return fmt.Sprintf("«%s» is a program: rules work for servers over HTTP only", server)
 	case whyOldSSE:
 		return fmt.Sprintf("«%s» speaks the old HTTP+SSE: rules do not work for such a server", server)
 	case whyForwardOff:

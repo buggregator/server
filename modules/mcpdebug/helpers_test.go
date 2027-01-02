@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/storage"
 )
@@ -52,6 +53,7 @@ type stand struct {
 	url  string
 	stop context.CancelFunc
 	told *notices
+	revs sync.Map // by start: the rev of the rules its tap has
 	over sync.Map // exchangeHeader: a channel, closed at the end of the exchange
 }
 
@@ -95,6 +97,9 @@ func standOn(t *testing.T, db *sql.DB, cfg Config) *stand {
 			defer close(over.(chan struct{}))
 		}
 		r.Header.Del(exchangeHeader)
+		if q := r.URL.Query(); r.URL.Path == mcpwire.RulesPath {
+			s.revs.Store(q.Get("start"), q.Get("rev"))
+		}
 		mux.ServeHTTP(w, r)
 	}))
 	s.url = srv.URL

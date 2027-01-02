@@ -168,6 +168,7 @@ func (m *Module) RegisterRoutes(_ *http.ServeMux, store event.Store) { m.feed = 
 func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 	// Not «/mcp/»: the router would send /mcp there when our own MCP is off.
 	mux.HandleFunc("POST "+mcpwire.Path, m.takeFrames)
+	mux.HandleFunc("GET "+mcpwire.RulesPath, m.tapRules)
 	mux.HandleFunc("/mcp/{name}", m.forward)
 	mux.HandleFunc("/mcp/{name}/{rest...}", m.forward)
 	m.registerAPI(mux, protect)

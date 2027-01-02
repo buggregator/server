@@ -156,6 +156,8 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"clearing a retained mqtt message", evil, "cross-site", "POST", "/api/mqtt/publish/clear", "", `{"topic":"a"}`, 403, ""},
 		{"frames of mcp-tap", evil, "cross-site", "POST", "/mcp/_tap", "", "{}", 403, ""},
 		{"frames of mcp-tap, by the tap", "", "", "POST", "/mcp/_tap", "", "{}", 400, ""},
+		{"rules for mcp-tap", evil, "cross-site", "GET", "/mcp/_tap/rules?start=x", "", "", 403, ""},
+		{"rules for mcp-tap, by the tap", "", "", "GET", "/mcp/_tap/rules?start=x", "", "", 404, ""},
 		{"mcp server, no fetch metadata", evil, "", "POST", "/mcp/shop", "", "{}", 403, ""},
 		{"mcp server, asked by an agent", "", "", "POST", "/mcp/shop", "", "{}", 404, ""},
 		{"mcp server, preflight", evil, "cross-site", "OPTIONS", "/mcp/shop", "POST", "", 403, ""},

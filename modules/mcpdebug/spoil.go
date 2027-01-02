@@ -3,92 +3,39 @@ package mcpdebug
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
-)
 
-// change says what a rule did to a call. It is stored with the call and
-// outlives the rule.
-type change struct {
-	RuleID string `json:"rule_id"`
-	Name   string `json:"name"`
-	What   string `json:"what"` // the action of the rule
-	Text   string `json:"text"`
-}
+	"github.com/buggregator/server/v2/internal/mcpwire"
+)
 
 // spoil is what the rules do to one exchange with a server. nil: nothing, and
 // then every byte goes on as it came.
 type spoil struct {
-	l      *link
-	rule   *rule            // for a call
-	hidden map[string]*rule // for a list of tools, by name
-	ask    *message
-	modern bool
+	*mcpwire.Spoil
+	l *link
 }
 
 // spoilOf finds the rules for a request. Call it before the request is
 // recorded: a call that is spoiled from its start is marked from its start.
-// What Buggregator asks for itself is left alone, and so is a batch.
+// What Buggregator asks for itself is left alone.
 func (m *Module) spoilOf(l *link, body []byte) *spoil {
-	rules := m.rules.of(l.srv)
-	if len(rules) == 0 || l.source == byUs || !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
+	if l.source == byUs {
 		return nil
 	}
-	list := readMessages(body)
-	if len(list) != 1 || !list[0].isRequest() {
+	of := mcpwire.SpoilOf(m.rules.of(l.srv), body, l.version)
+	if of == nil {
 		return nil
 	}
-	s := &spoil{l: l, ask: list[0]}
-	if s.ask.Method == tools.method {
-		s.hidden = map[string]*rule{}
-		for _, r := range rules {
-			if r.Action == doHide && s.hidden[r.Tool] == nil {
-				s.hidden[r.Tool] = r
-			}
-		}
-		if len(s.hidden) == 0 {
-			return nil
-		}
-		return s
-	}
-	if !isCall(s.ask.Method) {
-		return nil
-	}
-	var p params
-	_ = json.Unmarshal(s.ask.Params, &p)
-	s.modern = max(p.Meta.Version, l.version) >= modern
-	for _, r := range rules {
-		if r.Tool == "" || s.ask.Method == tools.use && r.Tool == p.Name {
-			s.rule = r
-			break
-		}
-	}
-	if s.rule == nil {
-		return nil
-	}
-	switch s.rule.Action {
-	case doDelay:
-		l.changed = s.rule.did(fmt.Sprintf("held back for %d ms", s.rule.DelayMs))
-	case doError:
-		l.changed = s.rule.did("answer replaced by an error")
-	case doDrop:
-		l.changed = s.rule.did("connection cut")
-	case doHide:
-		l.changed = s.rule.did("tool hidden")
-	}
-	return s
+	l.changed = of.Asked()
+	return &spoil{of, l}
 }
 
-func (r *rule) did(text string) *change { return &change{r.ID, r.Name, r.Action, text} }
-
 var (
-	errDropped   = errors.New("a rule in Buggregator cut the connection")
+	errDropped   = errors.New(mcpwire.Dropped)
 	errTakenBack = errors.New("the call was taken back before a rule in Buggregator let it go")
 )
 
@@ -98,35 +45,27 @@ func (s *spoil) send(ctx context.Context, ask func() (*http.Response, error)) (*
 	if s == nil {
 		return ask()
 	}
-	if s.rule != nil {
-		switch s.rule.Action {
-		case doDelay:
-			select {
-			case <-time.After(time.Duration(s.rule.DelayMs) * time.Millisecond):
-			case <-ctx.Done():
-				s.l.unasked = true
-				return nil, ctx.Err()
-			}
-			if s.l.allOver() { // an older agent cancels with a message
-				s.l.unasked = true
-				return nil, errTakenBack
-			}
-			return ask()
-		case doDrop:
+	switch s.Action() {
+	case mcpwire.DoDelay:
+		select {
+		case <-time.After(s.Delay()):
+		case <-ctx.Done():
 			s.l.unasked = true
-			return nil, errDropped
-		case doError:
-			s.l.unasked = true
-			if s.ask.Method == tools.use {
-				return s.toolError(), nil
-			}
-			return s.answer("error", map[string]any{"code": serverError, "message": s.rule.Text}), nil
-		case doHide:
-			s.l.unasked = true
-			var p params
-			_ = json.Unmarshal(s.ask.Params, &p)
-			return s.answer("error", map[string]any{"code": -32602, "message": fmt.Sprintf("Tool %s not found", p.Name)}), nil
+			return nil, ctx.Err()
 		}
+		if s.l.allOver() { // an older agent cancels with a message
+			s.l.unasked = true
+			return nil, errTakenBack
+		}
+		return ask()
+	case mcpwire.DoDrop:
+		s.l.unasked = true
+		return nil, errDropped
+	}
+	if body := s.Answer(); body != nil {
+		s.l.unasked = true
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(bytes.NewReader(body))}, nil
 	}
 	resp, err := ask()
 	if err != nil {
@@ -138,119 +77,18 @@ func (s *spoil) send(ctx context.Context, ask func() (*http.Response, error)) (*
 	return resp, nil
 }
 
-// toolError is an error as a tool gives it: the model reads the text.
-func (s *spoil) toolError() *http.Response {
-	result := map[string]any{"content": []any{map[string]string{"type": "text", "text": s.rule.Text}}, "isError": true}
-	if s.modern {
-		result["resultType"] = "complete"
-	}
-	return s.answer("result", result)
-}
-
-// answer is one in the server's place.
-func (s *spoil) answer(kind string, v any) *http.Response {
-	body := marshal(map[string]any{"jsonrpc": "2.0", "id": s.ask.ID, kind: v})
-	return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}},
-		Body: io.NopCloser(bytes.NewReader(body))}
-}
-
-// change spoils the message if it is the answer.
+// change spoils the message if it is the answer. The record keeps a whole list
+// of tools as what the server has.
 func (s *spoil) change(raw []byte) ([]byte, bool) {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil || m["result"] == nil || m["method"] != nil || idKey(m["id"]) != idKey(s.ask.ID) {
+	c := s.Change(raw)
+	if c == nil {
 		return nil, false
 	}
-	var result map[string]json.RawMessage
-	if json.Unmarshal(m["result"], &result) != nil {
-		return nil, false
+	if c.Hidden != nil {
+		_, s.l.whole = mcpwire.WithoutTools(raw, c.Hidden)
 	}
-	var did *change
-	if s.hidden != nil {
-		did = s.hide(result)
-	} else if cutInHalf(result) {
-		did = s.rule.did("text cut in half")
-	}
-	if did == nil {
-		return nil, false
-	}
-	s.l.mark(idKey(s.ask.ID), did)
-	m["result"] = marshal(result)
-	return marshal(m), true
-}
-
-// hide takes the hidden tools off a list. The record keeps the whole list as
-// what the server has.
-func (s *spoil) hide(result map[string]json.RawMessage) *change {
-	var all []json.RawMessage
-	if json.Unmarshal(result["tools"], &all) != nil {
-		return nil
-	}
-	left, names := []json.RawMessage{}, []string{}
-	var first *rule
-	for _, one := range all {
-		var tool struct{ Name string }
-		_ = json.Unmarshal(one, &tool)
-		r := s.hidden[tool.Name]
-		if r == nil {
-			left = append(left, one)
-			continue
-		}
-		if first == nil {
-			first = r
-		}
-		names = append(names, tool.Name)
-	}
-	if first == nil {
-		return nil
-	}
-	s.l.whole = all
-	result["tools"] = marshal(left)
-	return first.did(start("hidden: "+strings.Join(names, ", "), errorLen))
-}
-
-// cutInHalf leaves the first half of each text of an answer. The structure
-// goes: an agent that gets both takes it, and would not see the cut.
-func cutInHalf(result map[string]json.RawMessage) (cut bool) {
-	for _, field := range []string{"content", "contents", "messages"} {
-		var list []json.RawMessage
-		if json.Unmarshal(result[field], &list) != nil || list == nil {
-			continue
-		}
-		some := false
-		for i, one := range list {
-			if half, ok := halfBlock(one); ok {
-				list[i], some = half, true
-			}
-		}
-		if some {
-			result[field], cut = marshal(list), true
-		}
-	}
-	if v := result["structuredContent"]; v != nil {
-		delete(result, "structuredContent")
-		cut = cut || string(v) != "null"
-	}
-	return cut
-}
-
-// halfBlock cuts the text of a block, of the resource in it, or of the message
-// around it.
-func halfBlock(raw json.RawMessage) (json.RawMessage, bool) {
-	var b map[string]json.RawMessage
-	if json.Unmarshal(raw, &b) != nil {
-		return nil, false
-	}
-	cut := false
-	var text string
-	if json.Unmarshal(b["text"], &text) == nil && text != "" {
-		b["text"], cut = marshal(start(text, utf8.RuneCountInString(text)/2)), true
-	}
-	for _, field := range []string{"resource", "content"} {
-		if inner, ok := halfBlock(b[field]); ok {
-			b[field], cut = inner, true
-		}
-	}
-	return marshal(b), cut
+	s.l.mark(s.ID, c.Did)
+	return c.Message, true
 }
 
 // spoiledBody is the body of an answer with one message in it changed. All
@@ -318,7 +156,7 @@ func (b *spoiledBody) take(chunk []byte) {
 }
 
 // marked puts the mark of a rule on a call. r.mu is held.
-func (l *link) marked(c *call, did *change) {
+func (l *link) marked(c *call, did *mcpwire.Change) {
 	if did == nil {
 		return
 	}
@@ -327,13 +165,25 @@ func (l *link) marked(c *call, did *change) {
 }
 
 // mark is marked for the open call with this id, whose answer is being changed.
-func (l *link) mark(id string, did *change) {
+func (l *link) mark(id string, did *mcpwire.Change) {
 	l.rec.mu.Lock()
 	defer l.rec.mu.Unlock()
 	for _, c := range l.calls {
 		if c.id == id && !c.done() {
 			l.marked(c, did)
 			return
+		}
+	}
+}
+
+// markOpen marks the calls that end with the one a rule cut the connection for:
+// their fault is made, too. The rule acted once.
+func (l *link) markOpen(did *mcpwire.Change) {
+	l.rec.mu.Lock()
+	defer l.rec.mu.Unlock()
+	for _, c := range l.calls {
+		if c.Changed == "" && !c.done() && !c.parked() {
+			c.Changed = string(marshal(did))
 		}
 	}
 }

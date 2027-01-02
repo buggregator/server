@@ -44,6 +44,19 @@ func TestMain(m *testing.M) {
 		os.Exit(Command(args, os.Stdin, os.Stdout, os.Stderr, "test"))
 	case "cat":
 		_, _ = io.Copy(os.Stdout, os.Stdin)
+	case "server": // an MCP server; on stderr what it was asked
+		for in := bufio.NewScanner(os.Stdin); in.Scan(); {
+			var m line
+			_ = json.Unmarshal(in.Bytes(), &m)
+			fmt.Fprintln(os.Stderr, "asked", m.Method, string(m.ID))
+			switch {
+			case m.ID == nil:
+			case m.Method == "tools/list":
+				fmt.Printf("{\"id\":%s, \"jsonrpc\":\"2.0\",\"result\":{\"tools\":[{\"name\":\"pay\"},{\"name\":\"find\"}]}}\n", m.ID)
+			default:
+				fmt.Printf("{\"id\":%s, \"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"abcd\"}]}}\n", m.ID)
+			}
+		}
 	case "loud":
 		_, _ = io.Copy(os.Stderr, os.Stdin)
 	case "args":

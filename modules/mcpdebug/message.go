@@ -2,20 +2,16 @@ package mcpdebug
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/buggregator/server/v2/internal/mcpwire"
 )
 
-// modern is the first protocol version without sessions: every request says
-// who sends it, and a closed exchange cancels the call.
-const modern = "2026-07-28"
+const modern = mcpwire.Modern
 
 // message is one JSON-RPC message.
 type message struct {
@@ -47,27 +43,7 @@ func (m *message) hasID() bool     { return len(m.ID) > 0 && string(m.ID) != "nu
 func (m *message) isRequest() bool { return m.Method != "" && m.hasID() }
 func (m *message) isAnswer() bool  { return m.Method == "" && (m.Result != nil || m.Error != nil) }
 
-// idKey is an id, a progress token or a state to compare: each side may write
-// the same JSON its own way, "a/1" is "a\/1" and 1 is 1.0. "" stands for none.
-func idKey(raw json.RawMessage) string {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if dec.Decode(&v) != nil || v == nil {
-		return ""
-	}
-	if n, ok := v.(json.Number); ok {
-		if f, err := n.Float64(); err == nil && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
-			return strconv.FormatInt(int64(f), 10)
-		}
-	}
-	key := marshal(v)
-	if len(key) > 200 {
-		sum := sha256.Sum256(key)
-		return "sha256:" + hex.EncodeToString(sum[:])
-	}
-	return string(key)
-}
+func idKey(raw json.RawMessage) string { return mcpwire.IDKey(raw) }
 
 // readMessages reads a message or, up to 2025-03-26, a batch of them.
 func readMessages(raw []byte) []*message {
@@ -245,20 +221,7 @@ func readTraceparent(v string) (trace, span string) {
 	return strings.Clone(parts[1]), strings.Clone(parts[2])
 }
 
-// start is the beginning of s, at most n characters.
-func start(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	count := 0
-	for i := range s {
-		if count == n {
-			return strings.Clone(s[:i]) // or it holds all of s in memory
-		}
-		count++
-	}
-	return s
-}
+func start(s string, n int) string { return mcpwire.Begin(s, n) }
 
 // cutBytes is the beginning of s, at most n bytes and whole characters.
 func cutBytes(s string, n int) string {
@@ -320,11 +283,4 @@ func fit(raw []byte, room int) (out []byte, cut bool) {
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
-// marshal is JSON with <, > and & as they are.
-func marshal(v any) []byte {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
-	return bytes.TrimSpace(b.Bytes())
-}
+func marshal(v any) []byte { return mcpwire.Marshal(v) }

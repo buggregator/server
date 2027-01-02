@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/module"
 )
 
@@ -206,7 +207,7 @@ func (previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, error)
 func (previewMapper) ToSearchableText(payload json.RawMessage) string {
 	var p struct {
 		Server, Tool, State, Text string
-		Changed                   *change
+		Changed                   *mcpwire.Change
 	}
 	_ = json.Unmarshal(payload, &p)
 	name, said := p.Server, p.Text
