@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"database/sql"
@@ -343,8 +344,24 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 			l.will = &willKey{w.Topic, sha256.Sum256(w.Content), int64(len(w.Content))}
 			r.wills[*l.will] = append(r.wills[*l.will], l)
 		}
+		l.connect = small(i)
 	}
 	r.dirtyClients[c], r.dirtyLinks[l] = true, true
+}
+
+// small is what is read of a CONNECT later. The link stays for as long as its
+// will may come, and the packet may have 1 MB.
+func small(i *mqttwire.ConnectInfo) *mqttwire.ConnectInfo {
+	c := &mqttwire.ConnectInfo{Clean: i.Clean}
+	if w := i.Will; w != nil {
+		c.Will = &mqttwire.Will{Topic: w.Topic, Content: bytes.Clone(w.Content[:min(len(w.Content), maxWill)]), QoS: w.QoS, Retain: w.Retain}
+		for _, p := range w.Props {
+			if p.ID == mqttwire.WillDelay {
+				c.Will.Props = mqttwire.Props{p}
+			}
+		}
+	}
+	return c
 }
 
 func (r *recorder) row(l *link, f frame) {

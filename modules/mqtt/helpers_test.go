@@ -33,6 +33,14 @@ func wire(first byte, body ...[]byte) []byte {
 
 func str(s string) []byte { return append([]byte{byte(len(s) >> 8), byte(len(s))}, s...) }
 
+func length(n int) []byte {
+	var out []byte
+	for ; n > 127; n >>= 7 {
+		out = append(out, byte(n&127)|128)
+	}
+	return append(out, byte(n))
+}
+
 // none are the empty properties of 5.0.
 func none(v int) []byte {
 	if v == 5 {
@@ -43,8 +51,8 @@ func none(v int) []byte {
 
 type options struct {
 	user, password, willTopic, will string
-	props                           []byte
-	session                         bool // go on with that of before, and keep it
+	props, willProps                []byte // without their length
+	session                         bool   // go on with that of before, and keep it
 }
 
 func connectBytes(v int, name string, o options) []byte {
@@ -55,6 +63,9 @@ func connectBytes(v int, name string, o options) []byte {
 	if o.willTopic != "" {
 		flags |= 4
 		tail = slices.Concat(none(v), str(o.willTopic), str(o.will))
+		if o.willProps != nil {
+			tail = slices.Concat(length(len(o.willProps)), o.willProps, str(o.willTopic), str(o.will))
+		}
 	}
 	if o.user != "" {
 		flags |= 0xc0
@@ -62,7 +73,7 @@ func connectBytes(v int, name string, o options) []byte {
 	}
 	props := none(v)
 	if o.props != nil {
-		props = append([]byte{byte(len(o.props))}, o.props...)
+		props = append(length(len(o.props)), o.props...)
 	}
 	protocol := "MQTT"
 	if v == 3 {
