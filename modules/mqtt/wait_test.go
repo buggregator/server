@@ -210,6 +210,17 @@ func TestMCP_Problems(t *testing.T) {
 	}
 }
 
+// A will is cut when it is recorded: no half of a secret at its end.
+func TestMCP_ProblemsCutSecret(t *testing.T) {
+	s := newStand(t)
+	s.app(5, "gate", options{willTopic: "gate/state", will: strings.Repeat("x", maxStart-20) + " ghp_" + "abcdEFGH1234ijklMNOP5678qrstUVWX9012"}).c.Close()
+	s.until([]string{"1"}, `SELECT COUNT(*) FROM mqtt_problems`)
+	raw, _ := json.Marshal(s.ask("mqtt_problems", nil))
+	if strings.Contains(string(raw), "ghp_") || !strings.Contains(string(raw), "xxx") {
+		t.Errorf("the answer is %s", raw)
+	}
+}
+
 func TestMCP_Wait(t *testing.T) {
 	s := newStand(t)
 	shop := s.app(5, "shop", options{})

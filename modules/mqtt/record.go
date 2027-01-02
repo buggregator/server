@@ -170,6 +170,7 @@ type link struct {
 	clears  int // of the recorder when it ended
 	endedBy string
 	last    time.Time
+	said    time.Time // the last packet of the app, pings too
 	pings   int64
 	pinged  time.Time
 	ackN    int64
@@ -387,7 +388,7 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 	c.open++
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
 	r.lastLink++
-	l.id, l.client, l.last = r.lastLink, c, l.at
+	l.id, l.client, l.last, l.said = r.lastLink, c, l.at, l.at
 	l.waiting, l.asked, l.filters = map[ackKey]*packet{}, map[uint16][]mqttwire.Filter{}, map[string]sub{}
 	r.online[l] = true
 	if i := first.Connect; first.Type == mqttwire.Connect && i != nil {
@@ -441,6 +442,9 @@ func (r *recorder) row(l *link, f frame) {
 	}
 	if f.at.After(l.last) {
 		l.last = f.at
+	}
+	if f.packet.Dir == mqttwire.Up && f.at.After(l.said) {
+		l.said = f.at
 	}
 	if f.at.After(c.last) {
 		c.last = f.at

@@ -276,6 +276,12 @@ type subscriber struct {
 // first. Those of earlier connections count while the broker goes on with the
 // session. all is false when there are more than it looks through.
 func (m *Module) subscribers(ctx context.Context, client int64) (list []subscriber, all bool, err error) {
+	return m.subscriptions(ctx, client, agentSubs, func(string) bool { return true })
+}
+
+// subscriptions are those of subscribers whose filter fits. It stops once it has
+// so many as most.
+func (m *Module) subscriptions(ctx context.Context, client int64, most int, fits func(filter string) bool) (list []subscriber, all bool, err error) {
 	clients, err := m.sessions(ctx, client)
 	if err != nil {
 		return nil, false, err
@@ -310,18 +316,25 @@ func (m *Module) subscribers(ctx context.Context, client int64) (list []subscrib
 		for _, c := range some {
 			order = append(order, links[c.client]...)
 		}
-		for part := range slices.Chunk(order, 10) {
-			if len(list) >= agentSubs || time.Now().After(end) {
+		for size := 10; len(order) > 0; { // of a slice, larger while they have few subscriptions
+			part := order[:min(size, len(order))]
+			order = order[len(part):]
+			read := 0
+			if len(list) >= most || time.Now().After(end) {
 				return list, false, nil
 			}
 			found := map[any][]subscriber{}
 			if err := m.query(ctx, func(rows *sql.Rows) error {
+				read++
 				var link, c int64
 				var filter string
 				var qos int
 				var granted sql.NullInt64
 				var at int64
 				err := rows.Scan(&link, &c, &filter, &qos, &granted, &at)
+				if !fits(filter) {
+					return err
+				}
 				s := of[c]
 				s.filter, s.qos, s.granted, s.at, s.earlier = filter, qos, granted, at, link != newest[c]
 				found[link] = append(found[link], s)
@@ -329,6 +342,9 @@ func (m *Module) subscribers(ctx context.Context, client int64) (list []subscrib
 			}, `SELECT s.link_id, l.client_id, s.filter, s.qos, s.granted, s.at FROM mqtt_subs s JOIN mqtt_links l ON l.id = s.link_id
 				WHERE s.link_id IN `+marks(len(part))+` ORDER BY s.link_id, s.filter`, part...); err != nil {
 				return nil, false, err
+			}
+			if size = 10; read < 1000 {
+				size = min(2*len(part), 200)
 			}
 			for _, link := range part { // the newest of a client first
 				for _, s := range found[link] {
@@ -743,7 +759,7 @@ func hideNamed(name string, v map[string]any) {
 		}
 		if secretTopic(topic) {
 			in[k] = secrets.Mark
-		} else if name == "will" { // cut before it was hidden: no half of a secret at its end
+		} else if name == "will" || k == "text" && v["kind"] == kindWill { // cut before it was hidden: no half of a secret at its end
 			in[k], _ = mcptool.Cut(s, agentStart)
 		}
 	}

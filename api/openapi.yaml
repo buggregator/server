@@ -17833,7 +17833,7 @@ components:
               description: "`will`: how its content begins."
             silent_ms:
               type: integer
-              description: "`will`: from the last packet to the end."
+              description: "`will`: from the last packet of the app to the end."
             keep_alive_s:
               type: integer
               description: "`will`: how often the client had promised to speak. 0: never."

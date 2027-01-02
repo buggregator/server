@@ -177,7 +177,7 @@ func (r *recorder) closed(row *packet) {
 	if l.refusal != nil {
 		code = *l.refusal
 	}
-	silent := max(l.ended.Sub(l.last), 0).Milliseconds()
+	silent := max(l.ended.Sub(l.said), 0).Milliseconds()
 	if l.taken && l.will != nil {
 		facts := map[string]any{"by": l.endedBy, "seen": !l.willSent.IsZero(), "text": nil, "silent_ms": silent, "keep_alive_s": l.keepAlive}
 		if w := l.connect.Will; w != nil {
@@ -218,7 +218,8 @@ func (r *recorder) thrownOut(row *packet) bool {
 		return false
 	}
 	// An app that lost its connection and came back: the broker had not noticed.
-	if keep := time.Duration(l.keepAlive) * time.Second; keep > 0 && at.Sub(l.last) >= keep {
+	// What the broker sent meanwhile, its DISCONNECT too, says nothing of the app.
+	if keep := time.Duration(l.keepAlive) * time.Second; keep > 0 && at.Sub(l.said) >= keep {
 		return false
 	}
 	facts := map[string]any{"addresses": addresses, "code": nil}

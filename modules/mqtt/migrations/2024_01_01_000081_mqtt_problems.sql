@@ -20,3 +20,8 @@ CREATE TABLE IF NOT EXISTS mqtt_muted (
     key      TEXT PRIMARY KEY,
     muted_at INTEGER NOT NULL
 );
+
+-- 1: the broker keeps the session after the end. In 5.0 its expiry says so, not
+-- the clean start. Of older rows only the latter is known.
+ALTER TABLE mqtt_links ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+UPDATE mqtt_links SET kept = 1 WHERE clean = 0;

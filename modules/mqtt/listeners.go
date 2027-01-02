@@ -1,10 +1,8 @@
 package mqtt
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
-	"slices"
 	"strings"
 	"time"
 
@@ -178,7 +176,7 @@ func (r *recorder) loadSessions(ctx context.Context, db querier) error {
 			AND l.id >= COALESCE((SELECT id FROM mqtt_links WHERE client_id = c.id AND session = 0 ORDER BY id DESC LIMIT 1), 0)
 		JOIN mqtt_subs s ON s.link_id = l.id
 		WHERE c.project = ? AND COALESCE(s.granted, 0) < 128
-			AND (SELECT clean FROM mqtt_links WHERE client_id = c.id AND session IS NOT NULL ORDER BY id DESC LIMIT 1) = 0`, r.project, func(rows *sql.Rows) error {
+			AND (SELECT kept FROM mqtt_links WHERE client_id = c.id AND session IS NOT NULL ORDER BY id DESC LIMIT 1) = 1`, r.project, func(rows *sql.Rows) error {
 		var name, filter string
 		if err := rows.Scan(&name, &filter); err != nil {
 			return err
@@ -196,98 +194,22 @@ func (r *recorder) loadSessions(ctx context.Context, db querier) error {
 	})
 }
 
-const (
-	maxListeners = 1000 // of one topic
-	subsSlice    = 5000 // that are read at once
-)
+const maxListeners = 1000 // of one topic
 
-// listenersOf are the clients with a subscription to a topic, the connected
-// ones first. Those of earlier connections count while the broker goes on with
-// the session, as in subscribers. all is false when there are more.
+// listenersOf are the clients with a subscription to a topic, as subscribers
+// has them. all is false when there are more.
 func (m *Module) listenersOf(ctx context.Context, topic string) (list []any, all bool, err error) {
-	// First the subscriptions that fit: they are few, and their clients fewer.
-	type asked struct {
-		link    int64
-		filter  string
-		qos     int
-		granted sql.NullInt64
-		at      int64
+	subs, all, err := m.subscriptions(ctx, 0, maxListeners+1, func(filter string) bool { return covers(filter, topic) })
+	if err != nil {
+		return nil, false, err
 	}
-	of, links := map[int64][]asked{}, []int64{}
-	end, found := time.Now().Add(agentFindTime), 0
-	for last, read := (asked{}), subsSlice; read == subsSlice; {
-		if all = found < maxListeners && time.Now().Before(end); !all {
-			break
-		}
-		read = 0
-		if err := m.query(ctx, func(rows *sql.Rows) error {
-			read++
-			err := rows.Scan(&last.link, &last.filter, &last.qos, &last.granted, &last.at)
-			if covers(last.filter, topic) {
-				if len(of[last.link]) == 0 {
-					links = append(links, last.link)
-				}
-				of[last.link] = append(of[last.link], last)
-				found++
-			}
-			return err
-		}, `SELECT link_id, filter, qos, granted, at FROM mqtt_subs WHERE (link_id, filter) > (?, ?) ORDER BY link_id, filter LIMIT ?`, last.link, last.filter, subsSlice); err != nil {
-			return nil, false, err
-		}
-		all = true
-	}
-	type listener struct {
-		client, last int64
-		online       bool
-		json         map[string]any
-	}
-	type key struct {
-		client int64
-		filter string
-	}
-	seen, who := map[key]bool{}, []listener{}
-	slices.SortFunc(links, func(a, b int64) int { return cmp.Compare(b, a) }) // the newest of a client first
-	for some := range slices.Chunk(links, sliceRows) {
-		if err := m.query(ctx, func(rows *sql.Rows) error {
-			var link int64
-			var l listener
-			var name string
-			if err := rows.Scan(&link, &l.client, &name, &l.online, &l.last); err != nil {
-				return err
-			}
-			for _, a := range of[link] {
-				k := key{l.client, a.filter}
-				if seen[k] {
-					continue
-				}
-				seen[k] = true
-				code := any(nil)
-				if a.granted.Int64 >= 128 {
-					code = a.granted.Int64
-				}
-				l.json = map[string]any{"client": name, "client_id": l.client, "filter": a.filter, "qos": a.qos, "online": l.online, "code": code, "at": stamp(time.UnixMilli(a.at))}
-				who = append(who, l)
-			}
-			return nil
-		}, `SELECT l.id, c.id, c.name, c.online, c.last_at FROM mqtt_links l JOIN mqtt_clients c ON c.id = l.client_id
-			WHERE l.id IN `+marks(len(some))+` AND l.session IS NOT NULL
-				AND NOT EXISTS (SELECT 1 FROM mqtt_links n WHERE n.client_id = l.client_id AND n.id > l.id AND n.session = 0) ORDER BY l.id DESC`, anys(some)...); err != nil {
-			return nil, false, err
-		}
-	}
-	slices.SortStableFunc(who, func(a, b listener) int {
-		if a.online != b.online {
-			if a.online {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(b.last, a.last)
-	})
-	all = all && len(who) <= maxListeners
 	list = []any{}
-	for _, l := range who[:min(len(who), maxListeners)] {
-		list = append(list, l.json)
+	for _, s := range subs[:min(len(subs), maxListeners)] {
+		code := any(nil)
+		if s.refused() {
+			code = s.granted.Int64
+		}
+		list = append(list, map[string]any{"client": s.name, "client_id": s.client, "filter": s.filter, "qos": s.qos, "online": s.online, "code": code, "at": stamp(time.UnixMilli(s.at))})
 	}
-	return list, all, nil
+	return list, all && len(subs) <= maxListeners, nil
 }

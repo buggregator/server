@@ -1,7 +1,9 @@
 package mqtt
 
 import (
+	"bytes"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -132,17 +134,76 @@ func TestProblems_NoTwinsAfterSilence(t *testing.T) {
 	r := newRecorder("default", 10)
 	l := &link{addr: "1.1.1.1:1", source: sourceApp, at: time.Now().Add(-time.Hour)}
 	r.open(l, "phone", &mqttwire.Packet{Type: mqttwire.Connect, Connect: &mqttwire.ConnectInfo{Version: 5, KeepAlive: 60}})
-	l.taken, l.last = true, time.Now().Add(-61*time.Second)
+	l.taken, l.said = true, time.Now().Add(-61*time.Second)
 	l.rival = &link{addr: "2.2.2.2:1", at: time.Now()}
 	l.ended, l.endedBy, l.refusal = time.Now(), "broker", new(uint8(0x8E))
 	r.closed(r.packet(l, l.ended, mqttwire.Down, "closed"))
 	if len(r.found) != 0 {
 		t.Errorf("found %v", r.found)
 	}
-	l.last = time.Now()
+	l.said = time.Now()
 	r.closed(r.packet(l, l.ended, mqttwire.Down, "closed"))
 	if len(r.found) != 1 {
 		t.Errorf("no twins: %v", r.found)
+	}
+}
+
+// hello signs in with a keep alive, flags and properties of its own.
+func (s *stand) hello(v, keepAlive, flags byte, name string, props []byte) *app {
+	s.t.Helper()
+	c, err := net.Dial("tcp", s.addr)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { c.Close() })
+	p := none(int(v))
+	if props != nil {
+		p = append(length(len(props)), props...)
+	}
+	raw := wire(0x10, str("MQTT"), []byte{v, flags, 0, keepAlive}, p, str(name))
+	link := &mqttwire.Link{}
+	_, _ = link.Reader(mqttwire.Up, bytes.NewReader(raw)).Next() // tells the link its version
+	a := &app{t: s.t, c: c, v: int(v), r: link.Reader(mqttwire.Down, c)}
+	a.send(raw)
+	a.want(mqttwire.Connack)
+	return a
+}
+
+// The same on the wire: what the broker sends to the app, its DISCONNECT too,
+// does not make it alive.
+func TestProblems_NoTwinsAfterSilenceLive(t *testing.T) {
+	for _, v := range []byte{4, 5} {
+		for _, busy := range []bool{false, true} {
+			t.Run(fmt.Sprint(v, " busy ", busy), func(t *testing.T) {
+				s := ownStand(t)
+				s.hello(v, 2, 2, "phone", nil).subscribe("news")
+				shop := s.app(int(v), "shop", options{})
+				for range 24 { // the broker ends it after 3 s
+					if busy {
+						shop.publish("news", "1", 0)
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				s.hello(v, 2, 2, "phone", nil)
+				s.until([]string{"1"}, `SELECT COUNT(*) FROM mqtt_links WHERE ended_by = 'broker'`)
+				s.until([]string{}, `SELECT kind, sure, facts FROM mqtt_problems WHERE kind = 'twins'`)
+			})
+		}
+	}
+}
+
+// How long an app was silent before its end is not about the broker.
+func TestProblems_WillSilence(t *testing.T) {
+	r := newRecorder("default", 10)
+	began := time.Now().Add(-time.Minute)
+	l := &link{addr: "1.1.1.1:1", source: sourceApp, at: began}
+	r.open(l, "door", &mqttwire.Packet{Type: mqttwire.Connect, Connect: &mqttwire.ConnectInfo{Version: 5, KeepAlive: 20, Will: &mqttwire.Will{Topic: "gone", Content: []byte("x")}}})
+	l.taken = true
+	r.row(l, frame{link: l, at: began.Add(10 * time.Second), packet: &mqttwire.Packet{Dir: mqttwire.Up, Type: mqttwire.Pingreq}})
+	r.row(l, frame{link: l, at: began.Add(40 * time.Second), packet: &mqttwire.Packet{Dir: mqttwire.Down, Type: mqttwire.Disconnect, Codes: []byte{0x8D}}})
+	r.end(l, frame{link: l, at: began.Add(40 * time.Second), end: &ending{side: mqttwire.Down}})
+	if p := l.vanished; p == nil || p.facts["silent_ms"] != int64(30_000) {
+		t.Errorf("found %+v", p)
 	}
 }
 
@@ -214,6 +275,30 @@ func TestProblems_NobodyWithSessions(t *testing.T) {
 	again.app(4, "shop", options{}).publish("jobs/mail", "4", 1)
 	again.until([]string{"2"}, `SELECT COUNT(*) FROM mqtt_messages`)
 	again.until([]string{}, `SELECT kind FROM mqtt_problems WHERE kind = 'nobody'`)
+}
+
+// In 5.0 the expiry says whether the broker keeps a session, not the clean
+// start: the same before a restart and after it.
+func TestProblems_NobodyAfterARestart(t *testing.T) {
+	s := newStand(t).missing()
+	for name, app := range map[string]*app{
+		"kept": s.hello(5, 60, 2, "kept", []byte{0x11, 0, 0, 14, 16}), // clean start, for an hour
+		"lost": s.hello(5, 60, 0, "lost", nil),                        // goes on, but ends with the connection
+	} {
+		app.subscribe(name)
+		app.bye()
+	}
+	s.until([]string{"0"}, `SELECT SUM(online) FROM mqtt_clients`)
+	for i := 1; i <= 2; i++ {
+		shop := s.app(5, "shop", options{})
+		shop.publish("kept", fmt.Sprint(i), 1)
+		shop.publish("lost", fmt.Sprint(i), 1)
+		s.until([]string{fmt.Sprintf("nobody shop lost %d 1", i)}, theProblems)
+		if i == 1 {
+			s.stop()
+			s = startStand(t, s.db, s.broker, s.broker.ln.Addr().String()).missing()
+		}
+	}
 }
 
 // The broker delivers what was not asked for here: it was heard after all.
@@ -388,6 +473,50 @@ func TestListeners_OfATopic(t *testing.T) {
 	}
 	if got := get("admin/x"); got != "all # true <nil>, no admin/x true 128" {
 		t.Errorf("listeners: %s", got)
+	}
+}
+
+// Who listens now is there, however many connections there were before.
+func TestListeners_AfterManyConnections(t *testing.T) {
+	s := newStand(t)
+	for i := range 180 {
+		for n := range 7 {
+			worker := s.app(4, fmt.Sprint("worker", n), options{})
+			worker.subscribe("orders", "a", "b", "c", "d")
+			if i < 179 {
+				worker.bye()
+			}
+		}
+	}
+	s.app(4, "shop", options{}).publish("orders", "1", 1)
+	v := s.api("GET", "topics/"+s.topicID("orders"), 200)
+	if list := at(v, "listeners").([]any); len(list) != 7 {
+		t.Errorf("%d listeners, want 7", len(list))
+	}
+	is(t, v, `false`, "listeners_more")
+}
+
+// With more than are shown, the connected ones are shown first.
+func TestListeners_ConnectedFirst(t *testing.T) {
+	s := newStand(t)
+	s.app(4, "first", options{}).subscribe("orders")
+	s.app(4, "shop", options{}).publish("orders", "1", 1)
+	s.rows(`SELECT 1`)
+	for _, q := range []string{
+		`WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM n WHERE i < 2100)
+			INSERT INTO mqtt_clients (id, project, name, transport, source, since, first_at, last_at) SELECT i, 'default', 'away' || i, 'tcp', 'app', 1, 1, 9e15 FROM n`,
+		`INSERT INTO mqtt_links (id, client_id, addr, transport, connected_at, ended_at, last_packet_at, session) SELECT id, id, '', 'tcp', 1, 1, 1, 0 FROM mqtt_clients WHERE id >= 1000`,
+		`INSERT INTO mqtt_subs (link_id, filter, qos, at) SELECT id, 'orders', 1, 1 FROM mqtt_clients WHERE id >= 1000`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := s.api("GET", "topics/"+s.topicID("orders"), 200)
+	is(t, v, `"first"`, "listeners", 0, "client")
+	is(t, v, `true`, "listeners_more")
+	if n := len(at(v, "listeners").([]any)); n != maxListeners {
+		t.Errorf("%d listeners", n)
 	}
 }
 
