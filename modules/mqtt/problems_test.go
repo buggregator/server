@@ -308,6 +308,42 @@ func TestProblems_Mute(t *testing.T) {
 	s.api("GET", "problems?x=1", 400)
 }
 
+// The pages hear how many there are, when that changes.
+func TestProblems_Notices(t *testing.T) {
+	b, n := newBroker(t), &notices{}
+	m := New(Config{Addr: "127.0.0.1:0", Upstream: b.ln.Addr().String()})
+	m.SetBroadcaster(n)
+	s := runStand(t, openDB(t), b, m)
+	told := func(want string) {
+		t.Helper()
+		got := ""
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && got != want; time.Sleep(10 * time.Millisecond) {
+			counts := []string{}
+			for _, x := range n.of(StatusEvent) {
+				if c := fmt.Sprint(at(x.data, "problems")); len(counts) == 0 || counts[len(counts)-1] != c {
+					counts = append(counts, c)
+				}
+			}
+			got = strings.Join(counts, " ")
+		}
+		if got != want {
+			t.Fatalf("told %q, want %q", got, want)
+		}
+	}
+	shop := s.app(5, "shop", options{})
+	told("0") // the broker is reached
+	shop.publish("admin/a", "1", 1)
+	told("0 1")
+	s.call("POST", "problems/mute", `{"key":"refused","muted":true}`, 200)
+	told("0 1 0")
+	before := len(n.of(StatusEvent))
+	shop.publish("admin/a", "2", 1) // one more of the same
+	s.until([]string{"2"}, `SELECT count FROM mqtt_problems`)
+	if after := len(n.of(StatusEvent)); after != before {
+		t.Errorf("%d notices of nothing new", after-before)
+	}
+}
+
 // A kind has a limit of its own, and old ones go.
 func TestProblems_Limits(t *testing.T) {
 	r := newRecorder("default", 10)
