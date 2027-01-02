@@ -5,8 +5,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/buggregator/server/v2/internal/mqttwire"
 )
 
 // Notices on the project's channel. No message goes out one by one: at 100 a
@@ -249,7 +247,7 @@ const (
 // upstream is what is known of the broker: from the connections of apps, and
 // from a check when somebody asks. Nothing knocks on it while nobody looks.
 type upstream struct {
-	to      mqttwire.Address
+	to      remote
 	changed func()
 
 	checking sync.Mutex
@@ -298,5 +296,5 @@ func (u *upstream) json() any {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return map[string]any{"address": u.to.Host, "transport": transport(u.to.URL != ""), "tls": u.to.TLS, "state": orNull(u.state), "error": orNull(u.err), "checked_at": stamp(u.at)}
+	return map[string]any{"address": u.to.Host, "transport": transport(u.to.URL != ""), "tls": u.to.TLS, "insecure": u.to.tls != nil && u.to.tls.InsecureSkipVerify, "state": orNull(u.state), "error": orNull(u.err), "checked_at": stamp(u.at)}
 }

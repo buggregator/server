@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/buggregator/server/v2/internal/mqttwire"
 )
 
 // TLS fails for more reasons than a certificate we do not trust.
@@ -23,10 +25,10 @@ func TestDialState_TLS(t *testing.T) {
 			srv.StartTLS()
 		}
 		t.Cleanup(srv.Close)
-		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-		resp, err := client.Get("https://" + srv.Listener.Addr().String())
+		addr := srv.Listener.Addr().String()
+		c, err := dial(t.Context(), remote{mqttwire.Address{Host: addr, TLS: true, URL: "wss://" + addr + "/mqtt"}, &tls.Config{InsecureSkipVerify: true}}, dialTimeout)
 		if err == nil {
-			resp.Body.Close()
+			c.Close()
 			t.Errorf("%s: no error", name)
 			continue
 		}

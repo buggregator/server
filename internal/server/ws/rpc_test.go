@@ -84,7 +84,7 @@ func TestHandleRPC_RefusesAskingMCP(t *testing.T) {
 	reached := false
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/mcp/", func(http.ResponseWriter, *http.Request) { reached = true })
-	for _, uri := range []string{"api/mcp/%72efresh", "api/mcp/call", "/api/mcp/./c%61ll", "api/mcp/repeat", "api/mcp/repeat/stop", "api/mcp/repeat/reply", "api/mcp/rules"} {
+	for _, uri := range []string{"api/mcp/%72efresh", "api/mcp/call", "/api/mcp/./c%61ll", "api/mcp/repeat", "api/mcp/repeat/stop", "api/mcp/repeat/reply", "api/mcp/rules", "api/mcp/mocks"} {
 		raw, err := NewMuxRPCHandler(mux).HandleRPC("POST", uri, json.RawMessage(`{"server":"s"}`))
 		if err != nil || reached || !strings.Contains(string(raw), "403") {
 			t.Errorf("%s: %s %v, reached %v", uri, raw, err, reached)

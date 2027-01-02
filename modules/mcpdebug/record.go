@@ -194,9 +194,10 @@ type server struct {
 	row         serverRow
 	keep        bool // the contents, not only the names
 	url         *url.URL
-	told        face // to the pages
-	gone        bool // deleted: nothing is recorded any more
-	last        *tap // of a program: the start whose state it has, and when that began
+	told        face  // to the pages
+	mock        *mock // what answers in its place, nil for a real server
+	gone        bool  // deleted: nothing is recorded any more
+	last        *tap  // of a program: the start whose state it has, and when that began
 	lastStarted time.Time
 	key         *credentials // see remember
 	spoke       spoken       // to us
@@ -358,7 +359,13 @@ func (l *link) longText(s string) string {
 }
 
 func (r *recorder) link(srv *server, h http.Header) *link {
-	return &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: byAgents}
+	l := &link{rec: r, srv: srv, keep: srv.keep, session: h.Get("Mcp-Session-Id"), agent: h.Get("User-Agent"), version: h.Get("Mcp-Protocol-Version"), headers: h, now: r.now, source: byAgents}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if srv.mock != nil {
+		l.changed = srv.mock.mark()
+	}
+	return l
 }
 
 // by is who sends a message: the talk around a call of a person is ours.
@@ -1301,7 +1308,7 @@ func (l *link) learn(c *call, res *result) {
 	if c.Protocol != "" {
 		row.Protocol = c.Protocol
 	}
-	if row.Transport != "stdio" && l.target == row.Target { // the address may be another by now
+	if row.Transport != "stdio" && row.Transport != mockTransport && l.target == row.Target { // the address may be another by now
 		row.Transport = "http"
 		if l.sse {
 			row.Transport = "sse"

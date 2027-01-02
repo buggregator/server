@@ -1,4 +1,4 @@
-package proxy
+package localca
 
 import (
 	"crypto/tls"
@@ -42,17 +42,13 @@ func TestCertCache_DropsACertificateThatEnds(t *testing.T) {
 	}
 }
 
-func TestCertForHost_ReusesTheCertificate(t *testing.T) {
-	ca, err := generateCA()
+func TestHosts_ReusesTheCertificate(t *testing.T) {
+	h := NewHosts(New(""))
+	first, err := h.Cert("a.test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &proxyServer{ca: ca}
-	first, err := s.certForHost("a.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := s.certForHost("a.test")
+	second, err := h.Cert("a.test")
 	if err != nil {
 		t.Fatal(err)
 	}

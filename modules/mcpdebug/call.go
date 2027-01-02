@@ -650,7 +650,7 @@ func (m *Module) startCall(r *http.Request, row *serverRow, o *ownCall, key http
 		if err != nil {
 			return nil, err
 		}
-		if risk := mcpwire.Destructive(tool); risk != false && !confirmed {
+		if risk := mcpwire.Destructive(tool); risk != false && !confirmed && row.Transport != mockTransport {
 			text := fmt.Sprintf("the server does not say whether «%s» changes something: confirm the call", start(name, 100))
 			if risk == true {
 				text = fmt.Sprintf("the server says «%s» may destroy something: confirm the call", start(name, 100))

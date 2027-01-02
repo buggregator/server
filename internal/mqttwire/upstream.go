@@ -22,6 +22,7 @@ var schemes = map[string]struct {
 	ws, tls bool
 }{
 	"mqtt": {port: "1883"}, "tcp": {port: "1883"},
+	"mqtts": {port: "8883", tls: true}, "ssl": {port: "8883", tls: true},
 	"ws": {port: "80", ws: true}, "wss": {port: "443", ws: true, tls: true},
 }
 
@@ -38,7 +39,7 @@ func Upstream(v string) (Address, error) {
 	}
 	s, ok := schemes[u.Scheme]
 	if !ok {
-		return Address{}, fmt.Errorf("%s:// is not supported, only mqtt://, ws:// and wss://", u.Scheme)
+		return Address{}, fmt.Errorf("%s:// is not supported, only mqtt://, mqtts://, ws:// and wss://", u.Scheme)
 	}
 	a := Address{Host: net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), s.port)), TLS: s.tls}
 	if s.ws {

@@ -77,8 +77,13 @@ type cardNews struct {
 // SetEventService implements module.EventServiceAware.
 func (m *Module) SetEventService(es module.EventStorer) { m.feed.events = es }
 
-// RegisterRoutes has no routes to add: it keeps the store of the feed.
-func (m *Module) RegisterRoutes(_ *http.ServeMux, store event.Store) { m.feed.store = store }
+// RegisterRoutes implements module.Module.
+func (m *Module) RegisterRoutes(mux *http.ServeMux, store event.Store) {
+	m.feed.store = store
+	if m.cfg.ServeCA && m.cfg.TLSAddr != "" {
+		mux.Handle("GET /api/proxy/ca.crt", m.cfg.CA)
+	}
+}
 
 func (m *Module) PreviewMapper() event.PreviewMapper { return previewMapper{} }
 

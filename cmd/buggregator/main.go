@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/app"
+	"github.com/buggregator/server/v2/internal/localca"
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
 	"github.com/buggregator/server/v2/internal/mcpcli"
 	"github.com/buggregator/server/v2/internal/mcptap"
@@ -177,7 +178,8 @@ func run() bool {
 	})
 	vardumperMod := vardumper.New(cfg.VarDumperAddr)
 	proxyMod := proxy.New(cfg.ProxyAddr)
-	proxyMod.SetCADir(cfg.ProxyCADir)
+	ca := localca.New(cfg.ProxyCADir) // of the proxy and of MQTT over TLS
+	proxyMod.SetCA(ca)
 
 	// Start VarDumper PHP parser (only if enabled).
 	//
@@ -302,7 +304,8 @@ func run() bool {
 	// MQTT: apps reach their broker through us, or we are the broker.
 	if enabled.IsEnabled("mqtt") {
 		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Username: cfg.MQTT.Username, Password: cfg.MQTT.Password, Publish: *cfg.MQTT.Publish,
-			Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages, MaxSizeMB: *cfg.MQTT.MaxSizeMB})
+			Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages, MaxSizeMB: *cfg.MQTT.MaxSizeMB,
+			TLSAddr: cfg.MQTT.TLSAddr, CA: ca, ServeCA: !enabled.IsEnabled("proxy"), UpstreamCA: cfg.MQTT.UpstreamCA, UpstreamInsecure: cfg.MQTT.UpstreamInsecure})
 		defer mqttMod.Close()
 		registry.Register(mqttMod)
 	}

@@ -1,8 +1,9 @@
-package proxy
+package localca
 
 import (
 	"container/list"
 	"crypto/tls"
+	"strings"
 	"sync"
 	"time"
 )
@@ -64,4 +65,30 @@ func (c *certCache) put(host string, cert *tls.Certificate) {
 func (c *certCache) remove(el *list.Element) {
 	delete(c.byHost, el.Value.(hostCert).host)
 	c.recent.Remove(el)
+}
+
+// Hosts makes the certificates of hosts and keeps those used last.
+type Hosts struct {
+	ca    *Store
+	cache certCache
+}
+
+func NewHosts(ca *Store) *Hosts { return &Hosts{ca: ca} }
+
+// Cert returns the certificate of host, which also has the other names.
+func (h *Hosts) Cert(host string, also ...string) (*tls.Certificate, error) {
+	key := strings.Join(append([]string{host}, also...), " ")
+	if cert := h.cache.get(key); cert != nil {
+		return cert, nil
+	}
+	ca, err := h.ca.Get()
+	if err != nil {
+		return nil, err
+	}
+	cert, err := generateHostCert(ca, host, also...)
+	if err != nil {
+		return nil, err
+	}
+	h.cache.put(key, cert)
+	return cert, nil
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/localca"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/server/tcp"
 )
@@ -15,7 +16,7 @@ type Module struct {
 	addr         string
 	eventService EventStorer
 	observer     Observer
-	ca           *caStore
+	ca           *localca.Store
 	rules        Interceptor
 }
 
@@ -24,12 +25,12 @@ type EventStorer = module.EventStorer
 var _ module.EventServiceAware = (*Module)(nil)
 
 func New(addr string) *Module {
-	return &Module{addr: addr, ca: &caStore{}}
+	return &Module{addr: addr, ca: localca.New("")}
 }
 
-// SetCADir keeps the proxy's CA in dir, so clients trust it once. "" (the
-// default) makes a new CA on every start.
-func (m *Module) SetCADir(dir string) { m.ca = &caStore{dir: dir} }
+// SetCA sets the CA that clients of the proxy trust. Without it there is a new
+// one on every start.
+func (m *Module) SetCA(ca *localca.Store) { m.ca = ca }
 
 // SetInterceptor sets the rules asked before a request goes upstream.
 func (m *Module) SetInterceptor(i Interceptor) { m.rules = i }
@@ -41,21 +42,9 @@ func (m *Module) SetEventService(es EventStorer) {
 func (m *Module) Name() string { return "HTTP Proxy" }
 func (m *Module) Type() string { return "http-dump" }
 
-// RegisterRoutes serves the CA certificate. It is public, like any CA's
-// certificate: containers and scripts fetch it with plain curl. The key never
-// leaves the server.
+// RegisterRoutes serves the CA certificate.
 func (m *Module) RegisterRoutes(mux *http.ServeMux, _ event.Store) {
-	mux.HandleFunc("GET /api/proxy/ca.crt", func(w http.ResponseWriter, _ *http.Request) {
-		ca, err := m.ca.get()
-		if err != nil {
-			http.Error(w, "the proxy has no CA certificate", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-		w.Header().Set("Content-Disposition", `attachment; filename="buggregator-proxy-ca.crt"`)
-		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = w.Write(certPEM(ca))
-	})
+	mux.Handle("GET /api/proxy/ca.crt", m.ca)
 }
 
 func (m *Module) TCPServers() []tcp.ServerConfig {
@@ -64,7 +53,7 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 	}
 	srv := newProxyServer(m.addr, m.eventService)
 	srv.observer = m.observer
-	srv.caStore = m.ca
+	srv.ca, srv.hosts = m.ca, localca.NewHosts(m.ca)
 	srv.rules = m.rules
 	return []tcp.ServerConfig{
 		{

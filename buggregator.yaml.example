@@ -312,7 +312,11 @@ otlp:
 # the origin of a page that is not on this machine must be in server.cors_origins.
 # mqtt:
 #   addr: ${MQTT_ADDR::1883}        # "off": no port
-#   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883, mqtt://host:port, ws://host:port/path or wss://; empty: Buggregator is the broker
+#   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883, mqtt:// or mqtts://host:port, ws:// or wss://host:port/path; empty: Buggregator is the broker
+#   upstream_ca: ${MQTT_UPSTREAM_CA:}   # PEM file: the CA of a broker at mqtts:// or wss://; empty: those your system trusts
+#   upstream_insecure: ${MQTT_UPSTREAM_INSECURE:false} # true: any certificate will do
+#   tls_addr: ${MQTT_TLS_ADDR:off}  # ":8883": apps connect over TLS too, while addr is open. They must trust
+#                                   # the certificate of proxy_ca_dir, GET /api/proxy/ca.crt
 #   username: ${MQTT_USERNAME:}     # what apps must give to Buggregator as the broker; empty: anybody gets in.
 #   password: ${MQTT_PASSWORD:}     # With an upstream: how Buggregator signs in there to send messages of its own
 #   publish: ${MQTT_PUBLISH:true}   # false: nobody can send messages over the API of Buggregator
@@ -444,7 +448,7 @@ mocks_proxy_to: ${MOCKS_PROXY_TO:any}  # any (local + public) | public | off
 #     probability: 20              # percent of matching calls, default 100
 
 # The proxy's CA certificate, which clients must trust for HTTPS (get it with
-# "buggregator proxy trust" or GET /api/proxy/ca.crt). Empty: kept next to the
+# "buggregator proxy trust" or GET /api/proxy/ca.crt), and apps for MQTT over TLS. Empty: kept next to the
 # database file, else in the user's config directory. memory = a new CA on
 # every start. The directory holds a private key: do not share it.
 proxy_ca_dir: ${PROXY_CA_DIR:}
