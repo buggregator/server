@@ -332,15 +332,18 @@ type seenCalls struct {
 	runs    map[string][]*seenCall // of agents, the oldest first
 	servers map[string]*serverRow
 	tools   map[toolKey]*toolMark
+	// spoiled are the tools of calls a rule changed. Those calls prove nothing
+	// about a server and are not in all.
+	spoiled map[toolKey]bool
 }
 
 // look reads the newest calls, in parts.
 func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, error) {
-	s := &seenCalls{runs: map[string][]*seenCall{}}
+	s := &seenCalls{runs: map[string][]*seenCall{}, spoiled: map[toolKey]bool{}}
 	f := a.filter()
 	f.add(`c.service = 0`)
 	query := `SELECT c.id, c.server_id, c.run_id, c.method, c.name, c.state, c.source, c.client, c.args_hash, c.progress IS NOT NULL,
-		c.started_at, COALESCE(c.duration_ms, -1), COALESCE(c.ended_us / 1000, 0), c.rounds, c.bytes_out, c.answer_chars, COALESCE(c.answer_twice, 0), c.content
+		c.started_at, COALESCE(c.duration_ms, -1), COALESCE(c.ended_us / 1000, 0), c.rounds, c.bytes_out, c.answer_chars, COALESCE(c.answer_twice, 0), c.content, c.changed != ''
 		FROM mcp_calls c WHERE ` + f.and()
 	var last *seenCall
 	for {
@@ -353,13 +356,16 @@ func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, 
 			return nil, err
 		}
 		for rows.Next() {
-			c := &seenCall{}
+			c, changed := &seenCall{}, false
 			if err := rows.Scan(&c.id, &c.server, &c.run, &c.method, &c.name, &c.state, &c.source, &c.client, &c.hash, &c.progress,
-				&c.started, &c.took, &c.ended, &c.rounds, &c.size, &c.chars, &c.twice, &c.content); err != nil {
+				&c.started, &c.took, &c.ended, &c.rounds, &c.size, &c.chars, &c.twice, &c.content, &changed); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			n, last = n+1, c
+			if n, last = n+1, c; changed {
+				s.spoiled[c.tool()] = true
+				continue
+			}
 			if len(s.all) < searchIn {
 				s.all = append(s.all, c)
 			} else {
@@ -387,7 +393,7 @@ func (m *Module) look(ctx context.Context, a about, out *findings) (*seenCalls, 
 // around the calls count too.
 func (m *Module) failures(ctx context.Context, a about, seen *seenCalls, out *findings) error {
 	f := a.filter()
-	f.add(`c.state IN ` + failedStates)
+	f.add(`c.state IN ` + failedStates + ` AND c.changed = ''`)
 	// A new agent tries server/discover on an old server, and asks for lists a
 	// server does not have: no failure.
 	f.add(`(c.service = 0 OR c.method != 'server/discover' AND COALESCE(c.error_code, 0) != -32601)`)
@@ -664,7 +670,7 @@ func (s *seenCalls) unused() (list []*problem) {
 		whole[k.server] += mark.size
 	}
 	for k, mark := range s.tools {
-		if calls[k.server] == 0 || used[k] || tokensAbout(mark.size) < costlyFrom {
+		if calls[k.server] == 0 || used[k] || s.spoiled[k] || tokensAbout(mark.size) < costlyFrom {
 			continue
 		}
 		p := &problem{Kind: costlyUnused, Level: levelInfo, Server: s.servers[k.server], Method: k.method, Tool: k.name, Count: 1, First: mark.seen, Last: mark.seen}

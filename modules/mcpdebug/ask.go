@@ -232,6 +232,7 @@ type exchange struct {
 	headers    http.Header
 	body       []byte
 	trace      traceContext
+	spoils     *spoil
 }
 
 // ask sends a request and waits for its answer, which may have the key in it.
@@ -272,6 +273,7 @@ func (a *asker) begin(method string, params map[string]any, more http.Header, so
 			x.link.follow(x.body, !a.m.cfg.NoTrace)
 			x.trace = x.link.trace
 		}
+		x.spoils = a.m.spoilOf(x.link, x.body)
 		x.link.fromAgent(x.body, len(x.body))
 		if x.trace.resumed {
 			x.trace = x.link.resumedTrace()
@@ -303,7 +305,7 @@ func (a *asker) exchange(ctx context.Context, x *exchange) (*result, http.Header
 		return &askError{reason: whyNotReached, text: fmt.Sprintf("Buggregator got no answer from %s: %s", a.shown, why)}
 	}
 
-	resp, err := a.send(ctx, http.MethodPost, x.headers, x.body, x.trace)
+	resp, err := x.spoils.send(ctx, func() (*http.Response, error) { return a.send(ctx, http.MethodPost, x.headers, x.body, x.trace) })
 	if err != nil {
 		return nil, nil, lost(err)
 	}

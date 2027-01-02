@@ -207,6 +207,7 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	hadRules := len(m.rules.of(&server{row: row})) > 0
 	m.taps.forget(m.rec, id)
 	m.rec.mu.Lock()
 	if s := m.servers[row.Name]; s != nil && s.row.ID == id {
@@ -227,6 +228,14 @@ func (m *Module) deleteServer(r *http.Request) (any, error) {
 	}
 	if left > 0 {
 		return nil, fmt.Errorf("the server is not deleted, the reason is in the log of Buggregator")
+	}
+	if hadRules {
+		if err := m.loadRules(r.Context()); err != nil {
+			return nil, err
+		}
+		if err := m.tellRules(r.Context(), row.Project); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"status": true}, nil
 }

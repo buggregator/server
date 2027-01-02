@@ -60,6 +60,10 @@ func (m *Module) registerAPI(mux *http.ServeMux, protect func(http.Handler) http
 	mux.Handle("POST /api/mcp/repeat/reply", answer(m.stored(m.replyTo)))
 	mux.Handle("GET /api/mcp/problems", answer(m.listProblems))
 	mux.Handle("POST /api/mcp/problems/mute", answer(m.muteProblem))
+	mux.Handle("GET /api/mcp/rules", answer(m.listRules))
+	mux.Handle("POST /api/mcp/rules", answer(m.addRule))
+	mux.Handle("PUT /api/mcp/rules/{id}", answer(m.putRule))
+	mux.Handle("DELETE /api/mcp/rules/{id}", answer(m.deleteRule))
 	mux.Handle("GET /api/mcp/wait", protect(http.HandlerFunc(m.waitCall)))
 	mux.Handle("GET /api/mcp/calls/{id}/answer", protect(http.HandlerFunc(m.downloadAnswer)))
 }
@@ -132,6 +136,10 @@ func (m *Module) status(r *http.Request) (any, error) {
 		(SELECT started_at FROM mcp_calls WHERE service = 0 AND source = 'agent' ORDER BY started_at DESC LIMIT 1)`).Scan(&calls, &persons, &servers, &last); err != nil {
 		return nil, err
 	}
+	_, on, err := m.ruleItems(r.Context())
+	if err != nil {
+		return nil, err
+	}
 	content, forward := "keep", m.cfg.Forward
 	if m.cfg.Names {
 		content = "names"
@@ -146,7 +154,7 @@ func (m *Module) status(r *http.Request) (any, error) {
 	return map[string]any{
 		"enabled": true, "content": content, "calls": calls, "person_calls": persons, "servers": servers, "dropped": m.rec.queue.Dropped(),
 		"last_call_at": lastCall, "slow_ms": m.cfg.SlowMs, "forward": forward,
-		"repeat": !m.cfg.NoRepeat && m.client != nil, "rules_on": 0, // no rules yet
+		"repeat": !m.cfg.NoRepeat && m.client != nil, "rules_on": on,
 		"base_url": baseURL(r),
 	}, nil
 }
@@ -181,7 +189,7 @@ func callJSON(c *callRow) map[string]any {
 		"state": c.State, "error": failure, "http_status": c.HTTPStatus,
 		"started_at": stamp(c.Started), "duration_ms": c.DurationMs, "bytes_in": c.BytesIn, "bytes_out": c.BytesOut,
 		"rounds": c.Rounds, "progress": progress, "args_start": kept(c.ArgsStart), "answer_start": kept(c.AnswerStart),
-		"changed": nil, "content": c.Content,
+		"changed": raw(c.Changed), "content": c.Content,
 	}
 }
 
@@ -206,7 +214,7 @@ func runJSON(r *runRow) map[string]any {
 
 const callSelect = `SELECT c.id, c.project, c.server_id, COALESCE(s.name, ''), COALESCE(s.transport, ''), c.run_id, c.service, c.source, c.method, c.name, c.state,
 	c.error_code, c.error, c.http_status, c.started_at, c.duration_ms, c.bytes_in, c.bytes_out, c.rounds, c.progress, c.progress_total, c.progress_text,
-	c.client, c.client_title, c.client_version, c.protocol, c.trace_id, c.span_id, c.trace_by, c.tool_use_id, c.args_hash, c.content, c.args_start, c.answer_start, c.ended_us, c.end_seq, c.answer_chars, c.answer_twice
+	c.client, c.client_title, c.client_version, c.protocol, c.trace_id, c.span_id, c.trace_by, c.tool_use_id, c.args_hash, c.content, c.args_start, c.answer_start, c.ended_us, c.end_seq, c.answer_chars, c.answer_twice, c.changed
 	FROM mcp_calls c LEFT JOIN mcp_servers s ON s.id = c.server_id`
 
 func scanCall(row interface{ Scan(...any) error }) (*callRow, error) {
@@ -215,7 +223,7 @@ func scanCall(row interface{ Scan(...any) error }) (*callRow, error) {
 	var ended, seq sql.NullInt64
 	err := row.Scan(&c.ID, &c.Project, &c.ServerID, &c.ServerName, &c.Transport, &c.RunID, &c.Service, &c.Source, &c.Method, &c.Name, &c.State,
 		&c.ErrorCode, &c.Error, &c.HTTPStatus, &started, &c.DurationMs, &c.BytesIn, &c.BytesOut, &c.Rounds, &c.Progress, &c.ProgressTotal, &c.ProgressText,
-		&c.Client, &c.ClientTitle, &c.ClientVersion, &c.Protocol, &c.TraceID, &c.SpanID, &c.TraceBy, &c.ToolUseID, &c.ArgsHash, &c.Content, &c.ArgsStart, &c.AnswerStart, &ended, &seq, &c.AnswerChars, &c.AnswerTwice)
+		&c.Client, &c.ClientTitle, &c.ClientVersion, &c.Protocol, &c.TraceID, &c.SpanID, &c.TraceBy, &c.ToolUseID, &c.ArgsHash, &c.Content, &c.ArgsStart, &c.AnswerStart, &ended, &seq, &c.AnswerChars, &c.AnswerTwice, &c.Changed)
 	c.Started = time.UnixMilli(started)
 	if ended.Valid {
 		c.Ended = time.UnixMicro(ended.Int64)

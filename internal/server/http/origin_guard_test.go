@@ -146,6 +146,7 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"call of an mcp tool", evil, "cross-site", "POST", "/api/mcp/call", "", `{"server":"s","tool":"t","confirm":true}`, 403, ""},
 		{"repeat of an mcp call", evil, "cross-site", "POST", "/api/mcp/repeat", "", `{"call_id":"c","confirm":true}`, 403, ""},
 		{"stop of an mcp call", evil, "cross-site", "POST", "/api/mcp/repeat/stop", "", `{"call_id":"c"}`, 403, ""},
+		{"rule for an mcp server", evil, "cross-site", "POST", "/api/mcp/rules", "", `{"server":"s","action":"drop"}`, 403, ""},
 		{"reply to an mcp server", evil, "cross-site", "POST", "/api/mcp/repeat/reply", "", `{"call_id":"c","replies":{}}`, 403, ""},
 		{"frames of mcp-tap", evil, "cross-site", "POST", "/mcp/_tap", "", "{}", 403, ""},
 		{"frames of mcp-tap, by the tap", "", "", "POST", "/mcp/_tap", "", "{}", 400, ""},
