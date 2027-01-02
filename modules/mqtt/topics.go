@@ -54,8 +54,9 @@ func (m *Module) listTopics(r *http.Request, q url.Values) (any, error) {
 		return nil, err
 	}
 	limit := int(min(cmp.Or(n, usualTopics), maxTopics))
-	if v := q.Get("order"); v != "" && v != "name" {
-		return nil, inputError("order must be name")
+	order := q.Get("order")
+	if order != "" && order != "name" && order != "loud" {
+		return nil, inputError("order must be name or loud")
 	}
 	if v := strings.TrimSpace(q.Get("project")); v != "" {
 		add(`t.project = ?`, v)
@@ -71,6 +72,9 @@ func (m *Module) listTopics(r *http.Request, q url.Values) (any, error) {
 		add(`(t.name LIKE ? ESCAPE '\' OR t.last_start LIKE ? ESCAPE '\')`, v, v)
 	}
 	cond := strings.Join(where, " AND ")
+	if order == "loud" {
+		return m.loudTopics(r.Context(), cond, limit, args...)
+	}
 	// In slices too: all of them at once would hold up who writes.
 	list, name, id := []map[string]any{}, "", int64(0)
 	for len(list) <= limit {
@@ -93,6 +97,26 @@ func (m *Module) listTopics(r *http.Request, q url.Values) (any, error) {
 		}
 	}
 	return map[string]any{"data": list, "meta": map[string]any{"total": total, "more": more}}, nil
+}
+
+// loudTopics are those with the most messages now.
+func (m *Module) loudTopics(ctx context.Context, cond string, limit int, args ...any) (any, error) {
+	ids, err := m.ids(ctx, `SELECT t.id FROM mqtt_topics t WHERE `+cond+` ORDER BY t.count DESC, t.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	m.live.loudest(false, ids)
+	total := len(ids)
+	ids = ids[:min(total, limit)]
+	list := []map[string]any{}
+	for some := range slices.Chunk(ids, sliceRows) {
+		part, err := m.topics(ctx, tickStart, `t.id IN `+marks(len(some)), anys(some)...)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, part...)
+	}
+	return map[string]any{"data": inOrder(list, ids), "meta": map[string]any{"total": total, "more": total > limit}}, nil
 }
 
 func (m *Module) getTopic(r *http.Request, _ url.Values) (any, error) {
@@ -134,8 +158,11 @@ func (m *Module) getTopic(r *http.Request, _ url.Values) (any, error) {
 		}
 		return false, err
 	})
-	return map[string]any{"topic": list[0], "senders": senders, "numbers": numbers,
-		"listeners": nil}, err // not built yet
+	if err != nil {
+		return nil, err
+	}
+	listeners, all, err := m.listenersOf(ctx, list[0]["name"].(string))
+	return map[string]any{"topic": list[0], "senders": senders, "numbers": numbers, "listeners": listeners, "listeners_more": !all}, err
 }
 
 func nullText(v sql.NullString) any {

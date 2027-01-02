@@ -148,7 +148,7 @@ func TestInstructions_OfModules(t *testing.T) {
 	}
 	defer cs.Close()
 	got := cs.InitializeResult().Instructions
-	if len(got) > 1000 || !strings.Contains(got, "mqtt_messages") || !strings.Contains(got, "mqtt_connections") || !strings.Contains(got, "mcp_problems") {
+	if len(got) > 1000 || !strings.Contains(got, "mqtt_problems") || !strings.Contains(got, "mqtt_messages") || !strings.Contains(got, "mcp_problems") {
 		t.Errorf("%d bytes of instructions: %s", len(got), got)
 	}
 }

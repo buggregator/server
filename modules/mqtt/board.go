@@ -71,7 +71,12 @@ func (in chartInput) into(d *chartDef) error {
 	case d.kind == chartDelay && d.topic != "":
 		return inputError("a chart of delays has no topic")
 	}
-	parts := strings.Split(d.topic, "/")
+	return checkFilter(d.topic)
+}
+
+// checkFilter refuses a topic with + or # where they mean nothing.
+func checkFilter(topic string) error {
+	parts := strings.Split(topic, "/")
 	for i, p := range parts {
 		if strings.ContainsAny(p, "+#") && (len(p) > 1 || p == "#" && i < len(parts)-1) {
 			return inputError("in a topic + stands for one whole level, and # for all at the end")

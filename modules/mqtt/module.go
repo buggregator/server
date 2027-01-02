@@ -57,6 +57,10 @@ type Module struct {
 	rec    *recorder
 	queue  *batch.Queue[frame]
 	goesOn atomic.Bool // the next slice to delete is on its way
+	looks  atomic.Bool // a look for messages without an answer is
+
+	arrivals arrivals
+	stopped  context.Context // done: who waits is to go
 
 	upstream    *upstream // nil: Buggregator is the broker, or there is none
 	live        *live
@@ -69,6 +73,7 @@ type Module struct {
 var (
 	_ module.AgePruner                = (*Module)(nil)
 	_ module.Broadcasting             = (*Module)(nil)
+	_ module.ContextUser              = (*Module)(nil)
 	_ module.EventServiceAware        = (*Module)(nil)
 	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
 )
@@ -86,7 +91,7 @@ func New(cfg Config) *Module {
 	if cfg.CA == nil {
 		cfg.CA = localca.New("")
 	}
-	m := &Module{cfg: cfg, hosts: localca.NewHosts(cfg.CA)}
+	m := &Module{cfg: cfg, hosts: localca.NewHosts(cfg.CA), stopped: context.Background()}
 	m.live = &live{m: m}
 	m.sender = newSender(m)
 	m.feed = &feed{m: m, quiet: cardQuiet, waiting: map[string]waitingCard{}, told: map[string]toldCard{}}
@@ -130,6 +135,7 @@ func (m *Module) OnInit(db *sql.DB) error {
 	m.db = db
 	m.rec = newRecorder(m.cfg.Project, m.cfg.MaxMessages)
 	m.rec.caps.bytes = int64(m.cfg.MaxSizeMB) << 20
+	m.rec.broker, m.rec.settled = m.upstream == nil, time.Now().Add(settleTime)
 	if err := m.rec.restore(context.Background(), db); err != nil {
 		return fmt.Errorf("mqtt: %w", err)
 	}
@@ -138,6 +144,7 @@ func (m *Module) OnInit(db *sql.DB) error {
 			m.sender.name = c.name
 		}
 	}
+	m.arrivals.id = m.rec.lastMessage
 	m.queue = batch.New(10_000, 32<<20, 1000, 100*time.Millisecond, m.store)
 	m.goOn()
 	return nil
@@ -158,6 +165,9 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 	}
 	return list
 }
+
+// UntilContext implements module.ContextUser.
+func (m *Module) UntilContext(ctx context.Context) { m.stopped = ctx }
 
 // SetBroadcaster implements module.Broadcasting.
 func (m *Module) SetBroadcaster(b module.Broadcaster) { m.broadcaster = b }

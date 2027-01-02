@@ -4261,6 +4261,14 @@ paths:
           - online
           - offline
           - bad
+      - name: order
+        in: query
+        description: "`loud`: who sent the most messages in the last minute first, then by all they sent; there are no pages then. `last`, also when not given: the refused and broken ones first."
+        schema:
+          type: string
+          enum:
+          - last
+          - loud
       - name: limit
         in: query
         description: At most 500, 100 when not given.
@@ -4463,6 +4471,111 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mqtt/problems:
+    get:
+      tags:
+      - MQTT
+      operationId: listMQTTProblems
+      summary: "What went wrong between apps and the broker, as facts."
+      description: >-
+        Equal ones are counted together: one for each kind, client and topic. `level` `err` comes first, then the last seen. They are kept as long as
+        messages are, 100 of each kind, and go when all is cleared. Hidden ones are in the list with `muted: true`. Messages Buggregator sends
+        itself make none.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: "Only this project's problems."
+        schema:
+          type: string
+      - name: kind
+        in: query
+        schema:
+          $ref: '#/components/schemas/MQTTProblemKind'
+      responses:
+        '200':
+          description: The problems.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MQTTProblem'
+                  meta:
+                    type: object
+                    required:
+                    - muted_kinds
+                    - max_per_kind
+                    properties:
+                      muted_kinds:
+                        type: array
+                        description: Kinds that are hidden as a whole.
+                        items:
+                          $ref: '#/components/schemas/MQTTProblemKind'
+                      max_per_kind:
+                        type: integer
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/problems/mute:
+    post:
+      tags:
+      - MQTT
+      operationId: muteMQTTProblem
+      summary: "Hide a problem or a whole kind, or show it again."
+      description: >-
+        For everybody, until it is taken back; a clearing and a restart (with the database in a file) do not change it. What is hidden stays in
+        `GET /api/mqtt/problems` and in the tool `mqtt_problems`, marked as muted. A problem is shown when neither it nor its kind is hidden.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - key
+              - muted
+              properties:
+                key:
+                  type: string
+                  description: "The problem's `key`, or a kind."
+                muted:
+                  type: boolean
+      responses:
+        '200':
+          description: As it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - key
+                - muted
+                properties:
+                  key:
+                    type: string
+                  muted:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mqtt/publish:
     post:
       tags:
@@ -4622,11 +4735,12 @@ paths:
           type: string
       - name: order
         in: query
-        description: "By name, also when not given."
+        description: "By `name`, also when not given. `loud`: the most messages in the last minute first, then by all of them."
         schema:
           type: string
           enum:
           - name
+          - loud
       - name: limit
         in: query
         description: "At most 10,000, 2000 when not given."
@@ -4771,6 +4885,81 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mqtt/wait:
+    get:
+      tags:
+      - MQTT
+      operationId: waitForMQTTMessage
+      summary: Long-poll until a message is published.
+      description: >-
+        For tests: let the app send, then ask. Without `since` messages of the last 5 seconds count too, older ones do not: topics repeat from test to
+        test. A test that must be exact takes a time or a cursor of `/api/events/cursor` before it acts, and passes it as `since`. 408 when
+        the timeout passes. An unknown, empty, repeated or wrong parameter is 400, before anything is waited for.
+      security:
+      - authToken: []
+      parameters:
+      - name: topic
+        in: query
+        description: "The topic, or a filter with `+` and `#`. In a URL they are `%2B` and `%23`."
+        schema:
+          type: string
+      - name: client
+        in: query
+        description: Exact name of the client that published it.
+        schema:
+          type: string
+      - name: contains
+        in: query
+        description: Exactly this text is in the content.
+        schema:
+          type: string
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: since
+        in: query
+        description: 'Only messages that came then or later: RFC 3339, unix seconds or milliseconds, or a cursor of `/api/events/cursor`, whose time counts.'
+        schema:
+          type: string
+      - name: timeout
+        in: query
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: count
+        in: query
+        description: Wait for this many messages. With count the answer is `{"data":[...]}`, without it the message itself.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: The newest message, or with count the newest ones in the order they came.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/MQTTCaughtMessage'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/MQTTCaughtMessage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '408':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -16852,6 +17041,7 @@ components:
           type: integer
         problems:
           type: integer
+          description: "Of `GET /api/mqtt/problems`, without the hidden ones. Each change is sent as `mqtt.status`."
         max_messages:
           type: integer
           description: Kept of one topic.
@@ -17405,6 +17595,7 @@ components:
       - senders
       - numbers
       - listeners
+      - listeners_more
       properties:
         topic:
           $ref: '#/components/schemas/MQTTTopic'
@@ -17453,8 +17644,259 @@ components:
           items:
             type: string
         listeners:
-          type: 'null'
-          description: Not built yet.
+          type: array
+          description: "Clients with a subscription to the topic, also through `+` and `#`, the connected ones first. Only those connected through Buggregator are known. An offline one had it on its last connection."
+          items:
+            type: object
+            required:
+            - client
+            - client_id
+            - filter
+            - qos
+            - online
+            - code
+            - at
+            properties:
+              client:
+                type: string
+              client_id:
+                type: integer
+              filter:
+                type: string
+                description: As the client asked for it.
+              qos:
+                type: integer
+              online:
+                type: boolean
+              code:
+                type:
+                - integer
+                - 'null'
+                description: "Not null: the broker refused the subscription, and the client gets nothing."
+              at:
+                type: string
+                format: date-time
+                description: When it subscribed.
+        listeners_more:
+          type: boolean
+          description: There are too many subscriptions to look through, some may be missing.
+    MQTTProblemKind:
+      type: string
+      description: >-
+        `refused`: an acknowledgement, a sign-in or a subscription was answered with no. `loop`: five connections of one name from one address broke
+        within a minute. `twins`: two clients with one name, the broker ended the older connection. `will`: a connection with a will ended without
+        a goodbye. `nobody`: no client connected through Buggregator had subscribed to the topic of a message (not for retained ones, nor within 10 s after a start).
+        `no_answer`: QoS 1 or 2 without an acknowledgement for 5 s.
+      enum:
+      - refused
+      - loop
+      - twins
+      - will
+      - nobody
+      - no_answer
+    MQTTProblem:
+      type: object
+      required:
+      - key
+      - project
+      - kind
+      - level
+      - sure
+      - count
+      - first_at
+      - last_at
+      - client
+      - topic
+      - link_id
+      - packet_id
+      - message_id
+      - facts
+      - muted
+      properties:
+        key:
+          type: string
+          description: The same again after a clearing or a restart.
+        project:
+          type: string
+        kind:
+          $ref: '#/components/schemas/MQTTProblemKind'
+        level:
+          type: string
+          enum:
+          - err
+          - warn
+        sure:
+          type: boolean
+          description: "False only for `twins` with MQTT 3.1 and 3.1.1: guessed from the time, as the broker does not say."
+        count:
+          type: integer
+        first_at:
+          type: string
+          format: date-time
+        last_at:
+          type: string
+          format: date-time
+        client:
+          type: object
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type:
+              - integer
+              - 'null'
+              description: Null when it is not kept any more.
+            name:
+              type: string
+        topic:
+          type:
+          - object
+          - 'null'
+          description: "Null when it is about a connection or a subscription (`facts.filter`). For `will` the topic of the will."
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type:
+              - integer
+              - 'null'
+              description: Null when no message of it is known.
+            name:
+              type: string
+        link_id:
+          type:
+          - integer
+          - 'null'
+          description: The connection, of the last time. Null when it is not kept any more, as the next two.
+        packet_id:
+          type:
+          - integer
+          - 'null'
+          description: "For `GET /api/mqtt/packets/{id}`."
+        message_id:
+          type:
+          - integer
+          - 'null'
+          description: "For `GET /api/mqtt/messages/{id}`. Null also when it is not about a message."
+        facts:
+          type: object
+          description: "Of the last time. What is there depends on the kind, a fact that does not apply is null."
+          properties:
+            version:
+              type:
+              - string
+              - 'null'
+              description: Of MQTT.
+            type:
+              type: string
+              description: "`refused`: what was. `CONNECT`, `SUBSCRIBE` or `PUBLISH`."
+            by:
+              type: string
+              description: "`refused`: who said no, `broker`, `app` (to a delivery) or `buggregator` (the broker was not reached). `loop`, `will`: who ended the connection, `broker` or `network`. `no_answer`: who owes it, `broker` or `app`."
+            code:
+              type:
+              - integer
+              - 'null'
+              description: "The reason in numbers of the protocol. `nobody`: 16 when the broker said itself that there is no subscriber."
+            reason:
+              type:
+              - string
+              - 'null'
+              description: In the words of the broker.
+            filter:
+              type:
+              - string
+              - 'null'
+              description: "`refused`: the subscription."
+            address:
+              type: string
+              description: "`loop`: where the client connects from."
+            links:
+              type: integer
+              description: "`loop`: so many connections broke within `within_ms`."
+            within_ms:
+              type: integer
+            addresses:
+              type: array
+              description: "`twins`: of the one that was thrown out, then of the other. One only when the other is not connected through Buggregator."
+              items:
+                type: string
+            seen:
+              type: boolean
+              description: "`will`: a client connected through Buggregator got it."
+            text:
+              type:
+              - string
+              - 'null'
+              description: "`will`: how its content begins."
+            silent_ms:
+              type: integer
+              description: "`will`: from the last packet of the app to the end."
+            keep_alive_s:
+              type: integer
+              description: "`will`: how often the client had promised to speak. 0: never."
+            way:
+              type: string
+              description: "`nobody`: `broker` when Buggregator is the broker. With `proxy` there may be listeners that connect to your broker directly."
+              enum:
+              - proxy
+              - broker
+            qos:
+              type: integer
+              description: "`nobody`, `no_answer`."
+            answered_ms:
+              type:
+              - integer
+              - 'null'
+              description: "`no_answer`: the answer came after all, so late."
+        muted:
+          type: boolean
+          description: Hidden itself or with its kind.
+    MQTTCaughtMessage:
+      type: object
+      description: A message as a test wants it.
+      required:
+      - id
+      - topic
+      - client
+      - at
+      - qos
+      - retain
+      - size
+      - truncated
+      - payload
+      - base64
+      properties:
+        id:
+          type: integer
+        topic:
+          type: string
+        client:
+          type:
+          - string
+          - 'null'
+          description: Who published it, null when it did not go through Buggregator.
+        at:
+          type: string
+          format: date-time
+        qos:
+          type: integer
+        retain:
+          type: boolean
+        size:
+          type: integer
+        truncated:
+          type: boolean
+          description: "Only the first 256 KiB are kept: `payload` is a text then, also of JSON."
+        payload:
+          description: "The content: parsed when it is JSON (a number is JSON), else a text. Null for bytes."
+        base64:
+          type:
+          - string
+          - 'null'
+          description: The content when it is no text.
     MQTTMessage:
       type: object
       required:
