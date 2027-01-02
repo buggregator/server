@@ -51,8 +51,8 @@ func TestRules_Actions(t *testing.T) {
 		{"hide", `"tool":"find_orders","action":"hide"`, `{"error":{"code":-32602,"message":"Tool find_orders not found"},"id":1,"jsonrpc":"2.0"}`,
 			0, "protocol_error", "hide", "tool hidden", -32602},
 		{"cut", `"action":"cut"`,
-			`{"id":1,"jsonrpc":"2.0","result":{"_meta":{"big":12345678901234567890},"content":[{"text":"привет, 9","type":"text"},{"type":"image","data":"eA=="}]}}`,
-			1, "ok", "cut", "text cut in half", nil},
+			`{"id":1,"jsonrpc":"2.0","result":{"_meta":{"big":12345678901234567890},"content":[{"text":"привет, 9","type":"text"},{"type":"image","data":"eA=="}],"structuredContent":{"n":900}}}`,
+			1, "ok", "cut", "text cut in half, its structure has nothing to cut", nil},
 		{"delay", `"action":"delay","delay_ms":60`, both, 1, "ok", "delay", "held back for 60 ms", nil},
 		{"drop", `"action":"drop"`, "", 0, "lost", "drop", "connection cut", nil},
 	} {
