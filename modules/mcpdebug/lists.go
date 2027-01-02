@@ -363,7 +363,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		}
 		if kind == tools {
 			for i, it := range items {
-				data[i]["confirm"] = mcpwire.Destructive(it.Item) != false
+				data[i]["confirm"] = mcpwire.Destructive(it.Item) != false && srv.Transport != mockTransport
 			}
 		}
 		out["content"], out["truncated"], out["data"] = l.Content, l.Cut, data

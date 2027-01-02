@@ -588,7 +588,7 @@ func (m *Module) askable(row *serverRow) (s *server, why *askError) {
 		return nil, &askError{reason: whyOldSSE, text: fmt.Sprintf("«%s» speaks the old HTTP+SSE: Buggregator does not ask such a server itself, only an agent can", row.Name)}
 	case s == nil || s.row.ID != row.ID:
 		return nil, &askError{reason: whyNotConnected, text: fmt.Sprintf("«%s» has no address any more: add it again", row.Name)}
-	case m.client == nil:
+	case m.client == nil && s.mock == nil:
 		return nil, &askError{reason: whyForwardOff, text: "asking MCP servers is off in Buggregator (mcp_debug.forward)"}
 	}
 	return s, nil

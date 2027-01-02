@@ -165,7 +165,7 @@ type findings struct {
 func (m *Module) problems(ctx context.Context, a about) (*findings, error) {
 	out := &findings{}
 	var err error
-	if out.servers, err = m.serverRows(ctx, `? IN ('', id, name) AND ? IN ('', project)`, a.server, a.project); err != nil {
+	if out.servers, err = m.serverRows(ctx, `transport != 'mock' AND ? IN ('', id, name) AND ? IN ('', project)`, a.server, a.project); err != nil {
 		return nil, err
 	}
 	byID := map[string]*serverRow{}

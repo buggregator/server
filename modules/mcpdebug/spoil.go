@@ -30,7 +30,9 @@ func (m *Module) spoilOf(l *link, body []byte) *spoil {
 	if of == nil {
 		return nil
 	}
-	l.changed = of.Asked()
+	if did := of.Asked(); did != nil { // else the mark of a mock stays
+		l.changed = did
+	}
 	return &spoil{of, l}
 }
 

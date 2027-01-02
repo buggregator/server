@@ -77,18 +77,24 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	srv, address, shown := m.find(name)
 	rest := r.PathValue("rest")
+	if mock, ok := mockName(name, rest); ok {
+		name, rest = mock, ""
+	}
+	srv, address, shown := m.find(name)
 	session, toSession := strings.CutPrefix(rest, oldSSEPath)
 	var old *oldSession
 	if toSession && srv != nil {
 		old = m.oldSSE.find(srv, session)
 	}
 	switch {
+	case srv == nil && strings.HasPrefix(name, mockPath):
+		refuse(w, http.StatusNotFound, body, fmt.Sprintf("Buggregator has no mock at %s: make one of a server it knows, POST /api/mcp/mocks {\"from_server\": \"shop\"} is /mcp/mock/shop", r.URL.Path))
+		return
 	case srv == nil || rest != "" && !toSession:
 		refuse(w, http.StatusNotFound, body, fmt.Sprintf("Buggregator knows no MCP server at %s: add it on the page /mcp-servers, or to mcp_debug.servers in buggregator.yaml, {name: shop, url: \"http://127.0.0.1:3000/mcp\"} is /mcp/shop", r.URL.Path))
 		return
-	case m.client == nil:
+	case m.client == nil && address.Scheme != mockTransport:
 		refuse(w, http.StatusForbidden, body, "passing on to MCP servers is off in Buggregator (mcp_debug.forward)")
 		return
 	case strings.Contains(strings.Join(r.Header.Values(loopHeader), ","), m.instance):
@@ -260,6 +266,9 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 // send asks the server. It follows a redirect within the same origin: passed
 // back, the agent would leave Buggregator without a word.
 func (m *Module) send(ctx context.Context, r *http.Request, address *url.URL, query string, body []byte, trace traceContext) (*http.Response, error) {
+	if address.Scheme == mockTransport {
+		return m.answerMock(ctx, address.Host, r, body)
+	}
 	target := *address
 	if query != "" {
 		if target.RawQuery != "" {
