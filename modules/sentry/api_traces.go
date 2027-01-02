@@ -54,6 +54,31 @@ func tracesList(db *sql.DB, r *http.Request) (map[string]any, int, error) {
 	return listTraces(db, r, 0)
 }
 
+// traceFilter reads the filters of the list of traces that can be wrong. A wait
+// asks it before it begins: a short one could be over before the first look.
+func traceFilter(r *http.Request) (source string, minDuration *int, hasErrors bool, err error) {
+	source, ok := sourceParam(r)
+	if !ok {
+		return "", nil, false, errors.New("source must be sentry or otel")
+	}
+	q := r.URL.Query()
+	if v := q.Get("min_duration"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return "", nil, false, errors.New("min_duration must be milliseconds, a whole number")
+		}
+		minDuration = &n
+	}
+	switch q.Get("has_errors") {
+	case "", "0", "false":
+	case "1", "true":
+		hasErrors = true
+	default:
+		return "", nil, false, errors.New("has_errors must be 1 or 0")
+	}
+	return source, minDuration, hasErrors, nil
+}
+
 // listTraces is tracesList; with newest > 0 it lists that many traces changed
 // last, the last change first, instead of a page, and counts no total.
 func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, error) {
@@ -86,9 +111,9 @@ func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, e
 	if byID && len(ids) == 0 {
 		return withCursor(listResponse([]map[string]any{}, 0, currentPage(offset, limit), limit), now), http.StatusOK, nil
 	}
-	source, ok := sourceParam(r)
-	if !ok {
-		return nil, http.StatusBadRequest, errors.New("source must be sentry or otel")
+	source, minDuration, hasErrors, err := traceFilter(r)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
 	}
 
 	// One row per trace: its root transaction, the one with no parent span
@@ -130,13 +155,9 @@ func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, e
 		args = append(args, v)
 	}
 	// ?min_duration: the root transaction took at least this many ms.
-	if v := r.URL.Query().Get("min_duration"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			return nil, http.StatusBadRequest, errors.New("min_duration must be milliseconds, a whole number")
-		}
+	if minDuration != nil {
 		conditions = append(conditions, "t.duration_ms >= ?")
-		args = append(args, n)
+		args = append(args, *minDuration)
 	}
 	// A trace matches a source when any of its transactions or spans
 	// came from it: a mixed Sentry + OTel trace matches both.
@@ -156,14 +177,10 @@ func listTraces(db *sql.DB, r *http.Request, newest int) (map[string]any, int, e
 	}
 	// ?has_errors=1: only traces with a failed span, an exception or an
 	// error log (the summary's error_count > 0).
-	switch v := r.URL.Query().Get("has_errors"); v {
-	case "", "0", "false":
-	case "1", "true":
+	if hasErrors {
 		cond, condArgs := hasErrorsCondition(strings.TrimSpace(r.URL.Query().Get("project")))
 		conditions = append(conditions, cond)
 		args = append(args, condArgs...)
-	default:
-		return nil, http.StatusBadRequest, errors.New("has_errors must be 1 or 0")
 	}
 	// ?since: the trace got a span, a transaction or a change of its errors
 	// after the cursor.
