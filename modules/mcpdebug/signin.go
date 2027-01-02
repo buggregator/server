@@ -20,8 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/buggregator/server/v2/internal/secrets"
 )
 
 // Sign-in through the browser (OAuth 2.1, as MCP has it). A token is for one
@@ -59,8 +57,10 @@ type signIns struct {
 	asked  map[string]signInAsked // by id of the server
 	ways   map[string]string      // by address of the server: why a sign-in cannot work, "" when it can
 	tokens map[[32]byte]watched   // by hash of a token nobody has used yet
-	rows   sync.Mutex             // of list, and one write at a time; before mu
+	broke  map[string]int         // by address of the server: the step where the last sign-in failed, see stepOrder
+	rows   sync.Mutex             // of list; before mu
 	list   []*signInRow           // that go on
+	last   time.Time              // step of all
 
 	registering sync.Mutex // one client is stored at a time
 }
@@ -72,6 +72,7 @@ type signInOpen struct {
 	back                   string // address of the agent
 	state                  string // of the agent
 	as                     string // our name as a sign-in server, for the agent
+	row                    string // id of its signInRow
 	until                  time.Time
 }
 
@@ -105,11 +106,12 @@ func (e *signInError) Error() string { return e.text }
 // signInStep is one request of a sign-in.
 type signInStep struct {
 	r       *http.Request
-	id      string   // of the server
-	project string   // of the server
-	keep    bool     // what servers say, not only the names
-	address *url.URL // of the server
-	own     string   // address of the server at Buggregator
+	id      string          // of the server
+	agent   context.Context // done: nobody waits for the answer
+	project string          // of the server
+	keep    bool            // what servers say, not only the names
+	address *url.URL        // of the server
+	own     string          // address of the server at Buggregator
 	form    url.Values
 	note    signInNote
 }
@@ -163,14 +165,15 @@ func (m *Module) signIn(w http.ResponseWriter, r *http.Request, kind string, ste
 	case strings.Contains(strings.Join(r.Header.Values(loopHeader), ","), m.instance):
 		return &signInError{http.StatusLoopDetected, "server_error", fmt.Sprintf("the address of the MCP server «%s» leads back to Buggregator", name), stuckOurFault}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), signInWait)
+	agent := r.Context()
+	ctx, cancel := context.WithTimeout(agent, signInWait)
 	defer cancel()
 	defer context.AfterFunc(m.stopped, cancel)()
 	r = r.WithContext(ctx)
 	r.Body = http.MaxBytesReader(w, r.Body, maxSignInBody)
 
 	m.rec.mu.Lock()
-	s := &signInStep{r: r, id: srv.row.ID, project: srv.row.Project, keep: srv.keep, address: address, own: baseURL(r) + name}
+	s := &signInStep{r: r, agent: agent, id: srv.row.ID, project: srv.row.Project, keep: srv.keep, address: address, own: baseURL(r) + name}
 	m.rec.mu.Unlock()
 	began, held := time.Now(), &heldAnswer{ResponseWriter: w}
 	err := step(held, s)
@@ -198,8 +201,8 @@ func (m *Module) aboutServer(w http.ResponseWriter, s *signInStep) error {
 		return err
 	}
 	out := only(real.about, "scopes_supported", "bearer_methods_supported", "resource_name", "resource_documentation", "resource_policy_uri", "resource_tos_uri")
-	s.note.fact("resource", orNull(secrets.URL(real.resource)))
-	s.note.fact("sign_in_server", secrets.URL(real.Issuer))
+	s.note.fact("resource", orNull(shownURL(real.resource)))
+	s.note.fact("sign_in_server", shownURL(real.Issuer))
 	out["resource"], out["authorization_servers"] = s.own, []string{s.own + signInPath}
 	signInJSON(w, http.StatusOK, out)
 	return nil
@@ -221,7 +224,7 @@ func (m *Module) aboutSignIn(w http.ResponseWriter, s *signInStep) error {
 	if real.Register != "" {
 		out["registration_endpoint"] = own + "/register"
 	}
-	s.note.fact("sign_in_server", secrets.URL(real.Issuer))
+	s.note.fact("sign_in_server", shownURL(real.Issuer))
 	var codes []string
 	_ = json.Unmarshal(real.all["code_challenge_methods_supported"], &codes)
 	switch { // the agent reads it and goes no further
@@ -265,7 +268,7 @@ func (m *Module) signInRegister(w http.ResponseWriter, s *signInStep) error {
 	}
 	var name string
 	_ = json.Unmarshal(in["client_name"], &name)
-	s.note.fact("client_name", start(secrets.Text(name), startLen))
+	s.note.fact("client_name", shownName(name))
 	if len(in["redirect_uris"]) > maxSignInText {
 		return &signInError{http.StatusBadRequest, "invalid_redirect_uri", "the addresses the browser comes back to are too long", stuckWrongRequest}
 	}
@@ -298,7 +301,7 @@ func (m *Module) signInRegister(w http.ResponseWriter, s *signInStep) error {
 		got.pass(w)
 		return nil
 	}
-	s.note.status, s.note.client = got.status, id
+	s.note.status, s.note.client, s.note.ways = got.status, id, back
 	if err := m.keepSignInClient(s, id, real.Issuer, callback, back); err != nil {
 		return err
 	}
@@ -433,8 +436,7 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 		return err
 	}
 	client, back := q.Get("client_id"), q.Get("redirect_uri")
-	s.note.client = client
-	s.note.fact("scope", orNull(start(q.Get("scope"), startLen)))
+	s.note.client, s.note.scope, s.note.back = client, q.Get("scope"), back
 	known, err := m.signInClient(s, client, real.Issuer)
 	switch {
 	case err != nil:
@@ -455,6 +457,7 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 		return err
 	}
 	state := rand.Text()
+	s.note.state = state
 	if !m.signs.begin(state, signInOpen{server: s.id, client: client, issuer: real.Issuer, callback: known.callback, back: back, state: q.Get("state"), as: s.own + signInPath}) {
 		return &signInError{http.StatusServiceUnavailable, "temporarily_unavailable", "too many sign-ins are open: try again in ten minutes", stuckOurFault}
 	}
@@ -480,7 +483,7 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 func (m *Module) signInCallback(w http.ResponseWriter, s *signInStep) error {
 	q := s.r.URL.Query()
 	o, ok := m.signs.finish(q.Get("state"), s.id)
-	s.note.client, s.note.skip = o.client, o.client == ""
+	s.note.client, s.note.row, s.note.skip, s.note.hide = o.client, o.row, o.client == "", []string{o.state}
 	if !ok {
 		return &signInError{http.StatusBadRequest, "invalid_request", "it is not known here, was used already or is older than ten minutes. Start it again in the agent", stuckTooLate}
 	}
@@ -500,7 +503,7 @@ func (m *Module) signInCallback(w http.ResponseWriter, s *signInStep) error {
 	switch {
 	case real.Issuer != o.issuer || q.Has("iss") && iss != real.Issuer || real.SaysIss && !q.Has("iss"):
 		// An answer of another sign-in server than the one that was asked.
-		s.note.fail(stuckOtherServer, "the answer came from another sign-in server than "+o.issuer)
+		s.note.fail(stuckOtherServer, "the answer came from another sign-in server than "+shownURL(o.issuer))
 		out.Set("error", "server_error")
 		out.Set("error_description", s.note.text)
 	case q.Get("error") != "":
@@ -576,6 +579,7 @@ func (m *Module) signInToken(w http.ResponseWriter, s *signInStep) error {
 		if !ok || o.server != s.id || o.client != client || o.issuer != real.Issuer || q.Has("redirect_uri") && q.Get("redirect_uri") != o.back {
 			return &signInError{http.StatusBadRequest, "invalid_grant", "this one-time code did not come through Buggregator for this agent and address, was used already or is older than ten minutes: sign in again", stuckCodeNotKnown}
 		}
+		s.note.row = o.row
 		q.Set("redirect_uri", o.callback)
 	}
 	real.setResource(q)
@@ -602,7 +606,7 @@ func (m *Module) signInToken(w http.ResponseWriter, s *signInStep) error {
 		if expires == 0 {
 			s.note.fact("expires_in", nil)
 		}
-		s.note.fact("scope", orNull(start(token.Scope, startLen)))
+		s.note.scope, s.note.hide = token.Scope, []string{token.Access, token.Refresh}
 		s.note.fact("refresh_token", token.Refresh != "") // whether there is one
 	}
 	got.pass(w)
@@ -774,6 +778,7 @@ func (m *Module) realSignIn(s *signInStep, fresh bool) (*realSignIn, error) {
 	}
 	var e *signInError
 	switch {
+	case s.agent.Err() != nil: // it did not wait for the answer
 	case errors.As(err, &e):
 		m.signs.ways[key] = e.why
 	case err == nil && real.Register == "":
@@ -827,7 +832,7 @@ func (m *Module) readSignIn(s *signInStep, hint string) (*realSignIn, error) {
 		real.about = all
 		// Else a server could ask for tokens that are for another one.
 		if !covers(about.Resource, s.address) {
-			return nil, &signInError{http.StatusBadGateway, "invalid_target", fmt.Sprintf("the MCP server says that its address is %s, and Buggregator reaches it at another one (%s): tokens would not be for it", secrets.URL(about.Resource), origin+secrets.URL(path)), stuckWrongAddress}
+			return nil, &signInError{http.StatusBadGateway, "invalid_target", fmt.Sprintf("the MCP server says that its address is %s, and Buggregator reaches it at another one (%s): tokens would not be for it", shownURL(about.Resource), origin+shownURL(path)), stuckWrongAddress}
 		}
 		found, real.resource = true, about.Resource
 		if len(about.Servers) > 0 {
@@ -853,7 +858,7 @@ func (m *Module) readSignIn(s *signInStep, hint string) (*realSignIn, error) {
 			continue
 		}
 		if strings.TrimRight(is.Issuer, "/") != strings.TrimRight(issuer, "/") {
-			return nil, &signInError{http.StatusBadGateway, "server_error", fmt.Sprintf("the sign-in server at %s says that it is %s", issuer, cmp.Or(is.Issuer, "nobody (no issuer)")), stuckWrongName}
+			return nil, &signInError{http.StatusBadGateway, "server_error", fmt.Sprintf("the sign-in server at %s says that it is %s", shownURL(issuer), cmp.Or(shownURL(is.Issuer), "nobody (no issuer)")), stuckWrongName}
 		}
 		for _, address := range []string{is.Authorize, is.Token, is.Register} {
 			if u, err := url.Parse(address); address != "" && (err != nil || !isWeb(u)) {
@@ -867,7 +872,7 @@ func (m *Module) readSignIn(s *signInStep, hint string) (*realSignIn, error) {
 	case lastErr != nil:
 		return nil, lastErr
 	case found:
-		return nil, &signInError{http.StatusBadGateway, "server_error", "the sign-in server " + issuer + " says nothing of how to sign in", stuckNoSignInServer}
+		return nil, &signInError{http.StatusBadGateway, "server_error", "the sign-in server " + shownURL(issuer) + " says nothing of how to sign in", stuckNoSignInServer}
 	}
 	return nil, &signInError{http.StatusNotFound, "not_found", "the MCP server says nothing of a sign-in through the browser", stuckNoDescription}
 }

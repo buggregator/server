@@ -144,20 +144,22 @@ type callRow struct {
 
 // write is one step for the writer: rows as they are now, and new parts.
 type write struct {
-	server *serverRow
-	run    *runRow
-	call   *callRow
-	start  *startRow
-	list   *listRow
-	parts  []part
-	trace  *roundTrace
-	notify bool // tell the pages about the call
-	news   bool // and about the server
-	clear  *string
-	drop   *serverRow // delete it with its calls
-	moved  *moved
-	card   *card  // of the feed
-	hit    string // a rule that did something
+	server    *serverRow
+	run       *runRow
+	call      *callRow
+	start     *startRow
+	list      *listRow
+	parts     []part
+	trace     *roundTrace
+	notify    bool // tell the pages about the call
+	news      bool // and about the server
+	clear     *string
+	drop      *serverRow // delete it with its calls
+	moved     *moved
+	card      *card      // of the feed
+	hit       string     // a rule that did something
+	signIn    *signInRow // as it is when it is written, see storeSignIns
+	refreshed *signInRefresh
 }
 
 // roundTrace is the trace context a later round of a call came with.

@@ -13077,7 +13077,7 @@ components:
             - `no_answer`: `running_ms`, `stderr`
             - `stray_output`: `lines` (the first 3), `line_count`
             - `unreachable`: `text`, `http_status`
-            - `needs_key`: `text`, `http_status`, `sign_in` (through the browser: `works`, `fails`, `no_registration`, `no_description`; null: not known since the start), `advice` (what to do, in words)
+            - `needs_key`: `text`, `http_status`, `sign_in` (through the browser: `works`, `fails` (see the steps in `GET /api/mcp/servers/{id}/signins`), `no_registration`, `no_description`; null: not known since the start), `advice` (what to do, in words)
             - `failed`, `unknown_tool`, `version`: `state`, `code`, `explain`, `text`, `http_status`, `source`, `worked_call_id`
             - `big_answer`: `chars` (null: not known), `size`, `largest_call_id`, `limit_chars`, `limit_of` (`claude-code`), `client`
             - `slow`: `slowest_ms`, `slowest_call_id`, `median_ms`, `slow_ms`, `calls_total`, `progress`
@@ -13101,7 +13101,7 @@ components:
           description: "`refresh`: a token that could not be refreshed. One that could is counted in `refreshes` of its sign-in."
         agent:
           type: [string, 'null']
-          description: The name it registered with, before that its User-Agent.
+          description: The name it registered with, before that its User-Agent. `null` when only the browser was seen. Agents that are not registered here (`client_not_known`) share one entry.
         state:
           type: string
           enum: [open, done, failed, stopped]
@@ -13133,7 +13133,7 @@ components:
           description: >-
             `asked`: the server answered 401. `about_server`: the agent read where to sign in, `about_sign_in`: and how. `register`: it
             registered itself. `browser`: the browser went to the sign-in server, `back`: it came back. `token`: the code was changed for a
-            token, or a token refreshed. `call`: the first request with the new token.
+            token, or a token refreshed. `call`: the first request with the new token that the server answered with less than 500.
         state:
           type: string
           enum: [ok, failed]
@@ -13148,7 +13148,7 @@ components:
           description: Of the real server. `null` when it was not asked, or gave no answer.
         reason:
           type: [string, 'null']
-          enum: [not_reached, no_description, no_sign_in, wrong_address, wrong_name, bad_address, no_registration, no_pkce, refused, declined, back_not_allowed, back_not_known, client_not_known, wrong_request, other_server, too_late, code_not_known, token_not_taken, internal, null]
+          enum: [not_reached, no_description, no_sign_in, wrong_address, wrong_name, bad_address, no_registration, no_pkce, refused, declined, back_not_allowed, back_not_known, client_not_known, wrong_request, other_server, too_late, code_not_known, token_not_taken, not_allowed, internal, null]
           description: Why it failed. `null` when it did not.
         text:
           type: [string, 'null']
@@ -13166,8 +13166,8 @@ components:
             - `about_server`: `resource`, `sign_in_server`
             - `about_sign_in`: `sign_in_server`
             - `register`: `client_name`
-            - `browser`: `scope`
-            - `token`: `expires_in` (seconds), `scope`, `refresh_token` (whether there is one, never the token)
+            - `browser`: `scope` (null for a server of which only names, sizes and times are kept)
+            - `token`: `expires_in` (seconds), `scope` (as above, secrets hidden), `refresh_token` (whether there is one, never the token)
         times:
           type: integer
           description: How often the step was done.

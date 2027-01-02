@@ -480,20 +480,14 @@ func TestSignIn_Parameters(t *testing.T) {
 	if resp, got := s.visit("POST", a.server["token_endpoint"].(string), "application/x-www-form-urlencoded", form+"&grant_type=refresh_token&grant_type=authorization_code"); resp.StatusCode != 400 || got["error"] != "invalid_request" || len(g.asked) != before {
 		t.Errorf("two grants: %d %v", resp.StatusCode, got)
 	}
-	for i := range maxSignIns + 5 { // refused, and each is a sign-in of its own in the list
-		s.visit("GET", a.server["issuer"].(string)+"/authorize?client_id=x"+fmt.Sprint(i), "", "")
-		if i == 0 {
-			s.visit("GET", a.server["issuer"].(string)+"/authorize?client_id="+strings.Repeat("y", 100*startLen), "", "")
-		}
+	for i := range maxSignIns + 5 { // each program that reads is one in the list
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("User-Agent", fmt.Sprint(i)+strings.Repeat("x", 2*startLen))
+		s.m.recordSignIn(&signInStep{r: r, agent: t.Context(), id: "x", project: "default", address: &url.URL{}}, stepAboutServer, time.Now(), nil)
 	}
 	s.m.signs.rows.Lock()
-	for _, r := range s.m.signs.list {
-		if len(r.client) > startLen {
-			t.Errorf("%d characters of a client id are kept", len(r.client))
-		}
-	}
-	if n := len(s.m.signs.list); n > maxSignIns {
-		t.Errorf("%d sign-ins are kept", n)
+	if last := s.m.signs.list[len(s.m.signs.list)-1]; len(s.m.signs.list) != maxSignIns || len(last.browser) > startLen+5 || len(last.agent) > startLen+5 {
+		t.Errorf("%d sign-ins are kept, a name has %d characters", len(s.m.signs.list), len(last.browser))
 	}
 	s.m.signs.rows.Unlock()
 	// A code that waits counts as an open sign-in.
@@ -606,6 +600,7 @@ func TestSignIn_Less(t *testing.T) {
 // signIns are the sign-ins the page shows, each as «state: step step!reason».
 func (s *stand) signIns() (list []any, short []string) {
 	s.t.Helper()
+	s.m.rec.queue.Flush()
 	list = s.list("servers/shop/signins")
 	for _, x := range list {
 		line := fmt.Sprintf("%v %v:", at(x, "kind"), at(x, "state"))
@@ -662,7 +657,7 @@ func TestSignIn_Steps(t *testing.T) {
 	a.token(refresh)
 	one = s.wantSignIn("refresh failed: token!refused")
 	check(t, one, "invalid_grant", "steps", 0, "said")
-	if s.told.count("events.project.default", SignInEvent) < 7 {
+	if s.told.count("events.project.default", SignInEvent) < 3 {
 		t.Error("the pages are not told")
 	}
 

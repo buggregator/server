@@ -455,6 +455,7 @@ func (m *Module) clearCalls(r *http.Request) (any, error) {
 		return nil, inputError(err.Error())
 	}
 	project := strings.TrimSpace(q.Get("project"))
+	m.forgetSignIns(project)
 	m.rec.forget(project)
 	m.own.leave(func(o *ownCall) bool { return o.waiting && (project == "" || o.c.Project == project) })
 	m.rec.queue.Flush()

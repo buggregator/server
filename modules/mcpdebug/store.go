@@ -62,6 +62,7 @@ func (m *Module) storeRows(items []write) {
 	if len(items) == 0 {
 		return
 	}
+	defer m.storeSignIns(items) // in a transaction of their own, after the server
 	seq, err := m.insert(context.Background(), items)
 	if err != nil {
 		m.rec.queue.Lost(len(items))
