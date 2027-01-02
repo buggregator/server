@@ -488,6 +488,15 @@ func TestAttach_SignIn(t *testing.T) {
 	}
 }
 
+// Of a server in .mcp.json it is known only after the yes.
+func TestAttach_SignInOfProject(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.bug.signs = map[string]any{"registration_endpoint": "http://x/register"}
+	b.write(filepath.Join(b.dir, ".mcp.json"), `{"mcpServers": {"far": {"type": "http", "url": "`+mcpServer(t, 401)+`"}}}`)
+	b.has(b.must("", "attach", "claude", "-yes"), "far: it wants a sign-in through the browser: sign in once more", "1 of 1 changed")
+}
+
 func TestLikeKey(t *testing.T) {
 	t.Parallel()
 	for path, want := range map[string]bool{

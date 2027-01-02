@@ -65,6 +65,7 @@ type Module struct {
 	ends        ends
 	rules       ruleSet
 	signs       signIns
+	ownPort     func(int) bool // Buggregator listens there, nil: not told
 	broadcaster module.Broadcaster
 	models      bool               // module genai is on, see WatchModels
 	events      module.EventStorer // of the feed, nil: no cards

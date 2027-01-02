@@ -265,7 +265,7 @@ func (c *cli) planHTTP(ch *change, known *[]apiServer) (why string) {
 	ch.rec.URL = written
 	ch.shown = address + " will be reached as " + through
 	if ch.signIn {
-		ch.shown += "\n    it wants a sign-in through the browser: sign in once more in the agent after this, for the new address"
+		ch.shown += "\n    " + signInAgain
 	}
 	if likeKey(address) {
 		ch.shown += "\n    Buggregator and " + statePath(c.home) + " store this address whole"
@@ -369,6 +369,8 @@ func look(address, kind string) int {
 	return status
 }
 
+const signInAgain = "it wants a sign-in through the browser: sign in once more in the agent after this, for the new address"
+
 // apply makes one change. why tells that it was not made, for a reason of the
 // server; an error ends the command.
 func (c *cli) apply(a agent, st *state, ch *change) (why string, err error) {
@@ -398,7 +400,11 @@ func (c *cli) apply(a agent, st *state, ch *change) (why string, err error) {
 	if old := st.find(c.goos, s, ch.name); old != nil { // of an entry that is no more
 		st.drop(old)
 	}
-	return a.put(s, st, ch)
+	why, err = a.put(s, st, ch)
+	if why == "" && err == nil && ch.signIn && ch.from == fromProject { // the others were told before the yes
+		c.say("  %s: %s", ch.name, signInAgain)
+	}
+	return why, err
 }
 
 // introduce adds an HTTP server to Buggregator and looks whether it reaches it:

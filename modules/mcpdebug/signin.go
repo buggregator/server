@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,8 +40,10 @@ const (
 	signInKept    = time.Minute      // what a server says of its sign-in
 	signInWait    = 30 * time.Second // for an answer of the real sign-in server
 	maxSignInBody = 1 << 20
-	maxSignIns    = 1000 // open at a time
-	maxClients    = 500  // kept for a server, the newest
+	maxSignIns    = 1000 // open at a time, with the codes that wait
+	maxClients    = 500  // kept of a sign-in server, the newest
+	maxWaysBack   = 100  // of one client id, the newest
+	maxSignInText = 8 << 10
 )
 
 // signIns is what is known of sign-ins that go on.
@@ -50,6 +53,8 @@ type signIns struct {
 	known map[string]*realSignIn  // by address of the server
 	open  map[string]signInOpen   // by the state we gave the real sign-in server
 	codes map[[32]byte]signInOpen // by hash of the code
+
+	registering sync.Mutex // one client is stored at a time
 }
 
 // signInOpen is a sign-in the person has open in the browser, then its code.
@@ -140,6 +145,8 @@ func (m *Module) signIn(w http.ResponseWriter, r *http.Request, step func(http.R
 		return &signInError{http.StatusNotFound, "not_found", fmt.Sprintf("Buggregator knows no MCP server «%s»", name)}
 	case m.client == nil:
 		return &signInError{http.StatusForbidden, "access_denied", "passing on to MCP servers is off in Buggregator (mcp_debug.forward)"}
+	case len(r.Host) > 300:
+		return &signInError{http.StatusBadRequest, "invalid_request", "the name of this host is too long"}
 	case strings.Contains(strings.Join(r.Header.Values(loopHeader), ","), m.instance):
 		return &signInError{http.StatusLoopDetected, "server_error", fmt.Sprintf("the address of the MCP server «%s» leads back to Buggregator", name)}
 	}
@@ -230,7 +237,13 @@ func (m *Module) signInRegister(w http.ResponseWriter, s *signInStep) error {
 	if json.Unmarshal(body, &in) != nil || json.Unmarshal(in["redirect_uris"], &back) != nil || len(back) == 0 {
 		return &signInError{http.StatusBadRequest, "invalid_client_metadata", "the registration must be JSON with redirect_uris, the addresses the browser comes back to"}
 	}
+	if len(in["redirect_uris"]) > maxSignInText {
+		return &signInError{http.StatusBadRequest, "invalid_redirect_uri", "the addresses the browser comes back to are too long"}
+	}
 	for _, address := range back {
+		if m.atUs(s.r, address) {
+			return &signInError{http.StatusBadRequest, "invalid_redirect_uri", backAtUs}
+		}
 		if !backAllowed(address) {
 			return &signInError{http.StatusBadRequest, "invalid_redirect_uri", "Buggregator sends a browser back only to this machine (http://127.0.0.1, http://localhost) or to an app (cursor://…), and the agent asks for another address"}
 		}
@@ -254,13 +267,7 @@ func (m *Module) signInRegister(w http.ResponseWriter, s *signInStep) error {
 		got.pass(w)
 		return nil
 	}
-	now := time.Now().UnixMilli()
-	if _, err := m.db.ExecContext(s.r.Context(), `INSERT OR REPLACE INTO mcp_signin_clients (server_id, client_id, issuer, redirect_uris, callback, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		s.id, id, real.Issuer, string(marshal(back)), callback, now); err != nil {
-		return err
-	}
-	if _, err := m.db.ExecContext(s.r.Context(), `DELETE FROM mcp_signin_clients WHERE server_id = ?1 AND rowid NOT IN
-		(SELECT rowid FROM mcp_signin_clients WHERE server_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)`, s.id, maxClients); err != nil {
+	if err := m.keepSignInClient(s, id, real.Issuer, callback, back); err != nil {
 		return err
 	}
 	out["redirect_uris"] = marshal(back)
@@ -269,6 +276,29 @@ func (m *Module) signInRegister(w http.ResponseWriter, s *signInStep) error {
 	delete(out, "registration_client_uri")
 	signInJSON(w, got.status, out)
 	return nil
+}
+
+// keepSignInClient stores where the codes of a client may go. A sign-in server
+// may give all agents the same id: then each keeps its way back.
+func (m *Module) keepSignInClient(s *signInStep, id, issuer, callback string, back []string) error {
+	m.signs.registering.Lock()
+	defer m.signs.registering.Unlock()
+	old, err := m.signInClient(s, id, issuer)
+	var e *signInError
+	if err != nil && !errors.As(err, &e) {
+		return err
+	}
+	all := append(slices.DeleteFunc(old.back, func(b string) bool { return slices.Contains(back, b) }), back...)
+	all = all[max(0, len(all)-maxWaysBack):]
+	if _, err := m.db.ExecContext(s.r.Context(), `INSERT OR REPLACE INTO mcp_signin_clients (server_id, client_id, issuer, redirect_uris, callback, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		s.id, id, issuer, string(marshal(all)), callback, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	// Each sign-in server has its own: a new one cannot push out the clients of
+	// the old one, which say that its refresh tokens are not for the new one.
+	_, err = m.db.ExecContext(s.r.Context(), `DELETE FROM mcp_signin_clients WHERE server_id = ?1 AND issuer = ?2 AND rowid NOT IN
+		(SELECT rowid FROM mcp_signin_clients WHERE server_id = ?1 AND issuer = ?2 ORDER BY created_at DESC, rowid DESC LIMIT ?3)`, s.id, issuer, maxClients)
+	return err
 }
 
 const noRegistration = "the sign-in server of this MCP server does not let agents register themselves, so a sign-in does not work through Buggregator: give the agent a token as a header (Authorization: Bearer …)"
@@ -294,6 +324,47 @@ func backAllowed(address string) bool {
 		return loopback(u.Hostname())
 	}
 	return slices.Contains(appSchemes, u.Scheme) || strings.Contains(u.Scheme, ".")
+}
+
+const backAtUs = "the agent asks for an address of Buggregator itself as the way back: the one-time code would be stored there"
+
+// atUs reports whether an address of this machine is one where Buggregator
+// listens: a code would come into an event, or go on to another MCP server. A
+// port that Docker gives another number outside is known only for the page itself.
+func (m *Module) atUs(r *http.Request, address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || !loopback(u.Hostname()) {
+		return false
+	}
+	port, err := strconv.Atoi(cmp.Or(u.Port(), map[string]string{"http": "80", "https": "443"}[u.Scheme]))
+	if err != nil {
+		return true
+	}
+	if at, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && at.Port == port {
+		return true
+	}
+	if _, own, err := net.SplitHostPort(r.Host); err != nil {
+		if port == 80 || port == 443 {
+			return true
+		}
+	} else if n, err := strconv.Atoi(own); err != nil || n == port {
+		return true
+	}
+	return m.ownPort != nil && m.ownPort(port)
+}
+
+// SetOwnPort tells which ports Buggregator listens on besides the main one.
+func (m *Module) SetOwnPort(own func(port int) bool) { m.ownPort = own }
+
+// repeated is a parameter that is there more than once: the real server might take
+// another one than the one that was checked. OAuth allows none but resource.
+func repeated(q url.Values) error {
+	for name, values := range q {
+		if len(values) > 1 && name != "resource" {
+			return &signInError{http.StatusBadRequest, "invalid_request", "a parameter is there twice"}
+		}
+	}
+	return nil
 }
 
 func loopback(host string) bool {
@@ -322,16 +393,23 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 	if err != nil {
 		return &signInError{http.StatusBadRequest, "invalid_request", "the address cannot be read"}
 	}
+	if err := repeated(q); err != nil {
+		return err
+	}
 	real, err := m.realSignIn(s, false)
 	if err != nil {
 		return err
 	}
 	client, back := q.Get("client_id"), q.Get("redirect_uri")
-	registered, callback, err := m.signInClient(s, client, real.Issuer)
+	known, err := m.signInClient(s, client, real.Issuer)
 	switch {
 	case err != nil:
 		return err
-	case !slices.ContainsFunc(registered, func(r string) bool { return sameBack(r, back) }):
+	case m.atUs(s.r, back):
+		return &signInError{http.StatusBadRequest, "invalid_request", backAtUs}
+	case len(client)+len(back)+len(q.Get("state")) > maxSignInText:
+		return &signInError{http.StatusBadRequest, "invalid_request", "the address is too long"}
+	case !slices.ContainsFunc(known.back, func(r string) bool { return sameBack(r, back) }):
 		return &signInError{http.StatusBadRequest, "invalid_request", "the agent asks to be sent back to an address it did not register"}
 	case q.Get("response_type") != "code":
 		return &signInError{http.StatusBadRequest, "unsupported_response_type", "the agent asks for something else than a one-time code (response_type=code)"}
@@ -343,7 +421,7 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 		return err
 	}
 	state := rand.Text()
-	if !m.signs.begin(state, signInOpen{server: s.id, client: client, issuer: real.Issuer, callback: callback, back: back, state: q.Get("state"), as: s.own + signInPath}) {
+	if !m.signs.begin(state, signInOpen{server: s.id, client: client, issuer: real.Issuer, callback: known.callback, back: back, state: q.Get("state"), as: s.own + signInPath}) {
 		return &signInError{http.StatusServiceUnavailable, "temporarily_unavailable", "too many sign-ins are open: try again in ten minutes"}
 	}
 	for _, name := range []string{"response_mode", "request", "request_uri"} { // they would go around the callback
@@ -351,7 +429,7 @@ func (m *Module) signInAuthorize(w http.ResponseWriter, s *signInStep) error {
 	}
 	q.Set("client_id", client)
 	q.Set("response_type", "code")
-	q.Set("redirect_uri", callback)
+	q.Set("redirect_uri", known.callback)
 	q.Set("state", state)
 	real.setResource(q)
 	all := to.Query()
@@ -370,6 +448,10 @@ func (m *Module) signInCallback(w http.ResponseWriter, s *signInStep) error {
 	o, ok := m.signs.finish(q.Get("state"), s.id)
 	if !ok {
 		return &signInError{http.StatusBadRequest, "invalid_request", "it is not known here, was used already or is older than ten minutes. Start it again in the agent"}
+	}
+	// Again: only here it is certainly the browser that says how it reaches us.
+	if m.atUs(s.r, o.back) {
+		return &signInError{http.StatusBadRequest, "invalid_request", backAtUs}
 	}
 	real, err := m.realSignIn(s, false)
 	if err != nil {
@@ -423,6 +505,9 @@ func (m *Module) signInToken(w http.ResponseWriter, s *signInStep) error {
 	if err != nil {
 		return &signInError{http.StatusBadRequest, "invalid_request", "the request is no form"}
 	}
+	if err := repeated(q); err != nil {
+		return err
+	}
 	client := q.Get("client_id")
 	if user, _, ok := s.r.BasicAuth(); ok && client == "" {
 		if client, err = url.QueryUnescape(user); err != nil {
@@ -434,16 +519,21 @@ func (m *Module) signInToken(w http.ResponseWriter, s *signInStep) error {
 		return err
 	}
 	// Also for a refresh token: it goes only to the sign-in server it is from.
-	_, callback, err := m.signInClient(s, client, real.Issuer)
+	known, err := m.signInClient(s, client, real.Issuer)
 	if err != nil {
 		return err
 	}
-	if q.Get("grant_type") == "authorization_code" {
+	if q.Get("grant_type") != "authorization_code" {
+		if known.elsewhere {
+			return errClientNotKnown // nobody can tell which of the two gave the token
+		}
+		q.Del("code")
+	} else {
 		o, ok := m.signs.takeCode(q.Get("code"))
 		if !ok || o.server != s.id || o.client != client || o.issuer != real.Issuer || q.Has("redirect_uri") && q.Get("redirect_uri") != o.back {
 			return &signInError{http.StatusBadRequest, "invalid_grant", "this one-time code did not come through Buggregator for this agent and address, was used already or is older than ten minutes: sign in again"}
 		}
-		q.Set("redirect_uri", callback)
+		q.Set("redirect_uri", o.callback)
 	}
 	real.setResource(q)
 	got, err := m.askSignIn(s, http.MethodPost, real.Token, "application/x-www-form-urlencoded", []byte(q.Encode()), s.r.Header.Get("Authorization"))
@@ -454,19 +544,26 @@ func (m *Module) signInToken(w http.ResponseWriter, s *signInStep) error {
 	return nil
 }
 
-// signInClient is what is stored of an agent: where it may be sent back, and
-// the callback it is registered with.
-func (m *Module) signInClient(s *signInStep, client, issuer string) (back []string, callback string, err error) {
+// signInClient is what is stored of an agent.
+type signInClient struct {
+	back      []string // where it may be sent back
+	callback  string   // ours, as it is registered
+	elsewhere bool     // another sign-in server of this server gave out the same id
+}
+
+var errClientNotKnown = &signInError{http.StatusBadRequest, "invalid_client", "the agent did not register through Buggregator: let it forget this sign-in and sign in again. A client id of your own does not work here"}
+
+func (m *Module) signInClient(s *signInStep, client, issuer string) (c signInClient, err error) {
 	var list string
-	err = m.db.QueryRowContext(s.r.Context(), `SELECT redirect_uris, callback FROM mcp_signin_clients WHERE server_id = ? AND client_id = ? AND issuer = ?`,
-		s.id, client, issuer).Scan(&list, &callback)
+	err = m.db.QueryRowContext(s.r.Context(), `SELECT redirect_uris, callback, EXISTS (SELECT 1 FROM mcp_signin_clients WHERE server_id = ?1 AND client_id = ?2 AND issuer != ?3)
+		FROM mcp_signin_clients WHERE server_id = ?1 AND client_id = ?2 AND issuer = ?3`, s.id, client, issuer).Scan(&list, &c.callback, &c.elsewhere)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", &signInError{http.StatusBadRequest, "invalid_client", "the agent did not register through Buggregator: let it forget this sign-in and sign in again. A client id of your own does not work here"}
+		return c, errClientNotKnown
 	}
 	if err == nil {
-		err = json.Unmarshal([]byte(list), &back)
+		err = json.Unmarshal([]byte(list), &c.back)
 	}
-	return back, callback, err
+	return c, err
 }
 
 // setResource puts the real address in the place of ours.
@@ -488,7 +585,12 @@ func (o *signIns) begin(state string, s signInOpen) bool {
 			delete(o.open, k)
 		}
 	}
-	if len(o.open) >= maxSignIns {
+	for k, v := range o.codes {
+		if time.Now().After(v.until) {
+			delete(o.codes, k)
+		}
+	}
+	if len(o.open)+len(o.codes) >= maxSignIns {
 		return false
 	}
 	if o.open == nil {
@@ -513,11 +615,6 @@ func (o *signIns) finish(state, server string) (signInOpen, bool) {
 func (o *signIns) keepCode(code string, s signInOpen) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for k, v := range o.codes {
-		if time.Now().After(v.until) {
-			delete(o.codes, k)
-		}
-	}
 	if o.codes == nil {
 		o.codes = map[[32]byte]signInOpen{}
 	}

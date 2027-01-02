@@ -80,6 +80,21 @@ func (m *Module) SetAddress(addr string, own map[string]int) {
 	}
 }
 
+// Listens reports whether the port of a plugin is open there.
+func (m *Module) Listens(port int) bool {
+	if m.ports == nil {
+		return false
+	}
+	m.ports.mu.Lock()
+	defer m.ports.mu.Unlock()
+	for _, p := range m.ports.all {
+		if p.ln != nil && p.ln.Addr().(*net.TCPAddr).Port == port {
+			return true
+		}
+	}
+	return false
+}
+
 // SetEventService: what comes over the ports of plugins is stored with it.
 func (m *Module) SetEventService(es module.EventStorer) {
 	if m.ports != nil {
