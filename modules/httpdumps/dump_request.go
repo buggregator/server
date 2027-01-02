@@ -35,6 +35,7 @@ type dumpRequest struct {
 	Body    string
 	// BodyLost says why Body is not what was sent; "" = it is.
 	BodyLost   string
+	ModelCall  bool // as the proxy saw it
 	DurationMs float64
 	Error      string
 	Response   *dumpResponse
@@ -52,6 +53,7 @@ type dumpPayload struct {
 	Scheme     string  `json:"scheme"`
 	URL        string  `json:"url"`
 	Proxy      bool    `json:"proxy"`
+	ModelCall  bool    `json:"model_call"`
 	DurationMs float64 `json:"duration_ms"`
 	Error      string  `json:"error"`
 	Request    struct {
@@ -62,6 +64,7 @@ type dumpPayload struct {
 		Query   map[string]any      `json:"query"`
 		// Trap's payload format has this flag; nothing in this server sets it.
 		BodyTruncated bool `json:"body_truncated"`
+		BodyMasked    bool `json:"body_masked"`
 	} `json:"request"`
 	Response *struct {
 		StatusCode int                 `json:"status_code"`
@@ -108,7 +111,7 @@ func parseDump(raw []byte) (*dumpRequest, error) {
 	}
 	d := &dumpRequest{
 		Method: strings.ToUpper(p.Request.Method), Headers: http.Header{},
-		Body: p.Request.Body, DurationMs: p.DurationMs, Error: p.Error,
+		Body: p.Request.Body, ModelCall: p.ModelCall, DurationMs: p.DurationMs, Error: p.Error,
 	}
 	if d.Method == "" {
 		d.Method = http.MethodGet
@@ -134,6 +137,8 @@ func parseDump(raw []byte) (*dumpRequest, error) {
 		d.BodyLost = "only the start of the body was stored"
 	case strings.HasSuffix(d.Body, truncatedMark):
 		d.BodyLost = fmt.Sprintf("only the first %d KB of the body were stored", proxy.MaxCapturedBody>>10)
+	case p.Request.BodyMasked:
+		d.BodyLost = "a key in the body is stored masked"
 	case strings.ContainsRune(d.Body, '\uFFFD'):
 		d.BodyLost = "the body is binary and is not stored byte for byte"
 	}

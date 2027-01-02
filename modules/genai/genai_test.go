@@ -421,13 +421,17 @@ func TestProxy_MasksKeysOfModelCallsOnly(t *testing.T) {
 			t.Errorf("%s: no masked key in %s", path, dump)
 		}
 	}
+	// The conversation is stored as it was sent, but for the key itself.
+	if dump := send("/v1/chat/completions?key="+key, `{"model":"m","messages":[{"role":"user","content":"password=hunter2 `+key+`"}]}`); strings.Contains(dump, key) || !strings.Contains(dump, "password=hunter2 ***") {
+		t.Errorf("conversation: %s", dump)
+	}
 	// An app's own API on the same path is not a model call.
 	if dump := send("/v1/messages?key="+key, `{"text":"hello"}`); !strings.Contains(dump, key) {
 		t.Error("a request that is no model call was masked")
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM genai_calls`).Scan(&n); err != nil || n != 2 {
-		t.Errorf("%d calls (%v), want 2", n, err)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM genai_calls`).Scan(&n); err != nil || n != 3 {
+		t.Errorf("%d calls (%v), want 3", n, err)
 	}
 }
 
