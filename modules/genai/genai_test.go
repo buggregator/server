@@ -736,3 +736,69 @@ func TestReadAnswer_DecompressedSizeIsBounded(t *testing.T) {
 		t.Errorf("truncated %v partial %v id %q", e.call.Detail.Truncated, e.call.partial, e.call.ResponseID)
 	}
 }
+
+// The key a call was sent with is not in its record either: a provider may
+// repeat it in an error, a model in its answer.
+func TestProxy_KeyIsNotInTheRecord(t *testing.T) {
+	const key = "madeup/key+0123456789=abcdefgh"
+	long := strings.Repeat("x", previewRunes-10) + " " + key // the error is cut inside the key
+	const ask = `{"model":"m","max_tokens":9,"tools":[{"name":"t","description":"` + key + `"}],"messages":[{"role":"user","content":"my key is ` + key + `"}]}`
+	sse := func(events ...string) string { return "data: " + strings.Join(events, "\n\ndata: ") + "\n\n" }
+	for name, tt := range map[string]struct {
+		path, answer, contentType string
+		status                    int
+	}{
+		"error":           {"/v1/messages", `{"error":{"message":"Incorrect API key provided: ` + key + `"}}`, "application/json", 401},
+		"long error":      {"/v1/messages", `{"error":{"message":"` + long + `"}}`, "application/json", 401},
+		"error, no JSON":  {"/v1/messages", long, "text/plain", 401},
+		"error in stream": {"/v1/messages", sse(`{"type":"error","error":{"message":"` + long + `"}}`), "text/event-stream", 200},
+		"answer": {"/v1/chat/completions", `{"id":"1","model":"m","choices":[{"message":{"role":"assistant","content":"it is ` + key +
+			`","tool_calls":[{"id":"c1","type":"function","function":{"name":"t","arguments":"{\"k\":[\"` + key + `\"]}"}}]}}]}`, "application/json", 200},
+		"answer in pieces": {"/v1/chat/completions", sse(`{"id":"1","model":"m","choices":[{"delta":{"content":"it is `+key[:12]+`"}}]}`,
+			`{"id":"1","choices":[{"delta":{"content":"`+key[12:]+`"},"finish_reason":"stop"}]}`, "[DONE]"), "text/event-stream", 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, db := newModule(t)
+			client, d := startProxy(t, m, func(p *proxy.Module) {
+				p.SetInterceptor(interceptFunc(func() *proxy.Decision {
+					return &proxy.Decision{Action: proxy.ActionRespond, Status: tt.status, Headers: map[string]string{"Content-Type": tt.contentType}, Body: []byte(tt.answer)}
+				}))
+			})
+			req, _ := http.NewRequest("POST", "http://api.anthropic.com"+tt.path, strings.NewReader(ask))
+			req.Header.Set("Authorization", "Bearer "+key)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			d.next(t)
+			c := onlyCall(t, db)
+			var row strings.Builder
+			rows, err := db.Query(`SELECT * FROM genai_calls`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			cols, _ := rows.Columns()
+			for rows.Next() {
+				values := make([]any, len(cols))
+				for i := range values {
+					values[i] = new(any)
+				}
+				if err := rows.Scan(values...); err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range values {
+					fmt.Fprintf(&row, "%s\n", *v.(*any))
+				}
+			}
+			if text := row.String(); strings.Contains(text, key[:8]) || !strings.Contains(text, "my key is ***") {
+				t.Errorf("the record holds the key: %s", text)
+			}
+			if tt.status != 200 && c.Error == "" {
+				t.Error("no error")
+			}
+		})
+	}
+}
