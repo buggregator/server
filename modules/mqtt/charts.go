@@ -530,7 +530,7 @@ func (m *Module) histories(ctx context.Context, d chartDef, pin pinning) ([]*his
 			err = m.counts(ctx, h, chartRate, `SELECT at / 1000, 0, 0, 0, COUNT(*) FROM mqtt_messages
 				WHERE topic_id = ? AND n > 0 AND id <= ? AND at >= ? AND ? IN (0, client_id) GROUP BY 1 ORDER BY 1`, t.id, pin.lastMessage, since.UnixMilli(), party)
 			if err == nil {
-				err = m.cutPart(ctx, h, kindMessages, t.id)
+				err = m.cutPart(ctx, h, kindMessages, t.id, pin.caps.messages)
 			}
 		} else {
 			c := chart{field: d.field, from: since.UnixMilli(), step: fineStep}
@@ -578,7 +578,7 @@ func (m *Module) historyOfAll(ctx context.Context, kind string, party int64, pin
 				WHERE client_id = ? AND n > 0 AND type = 'PUBLISH' AND dir = 'up' AND message_id IS NOT NULL AND again = 0 AND id <= ? AND +at >= ?`+order, party, lastPacket, since.UnixMilli()); err != nil {
 				return nil, err
 			}
-			return h, m.cutPart(ctx, h, kindPackets, party)
+			return h, m.cutPart(ctx, h, kindPackets, party, pin.caps.packets)
 		}
 		return h, m.counts(ctx, h, kind, delays+` AND client_id = ? AND n > 0 AND +at >= ?`+order, lastPacket, now.UnixMicro(), party, since.UnixMilli())
 	}
@@ -597,9 +597,9 @@ func (m *Module) historyOfAll(ctx context.Context, kind string, party int64, pin
 		}
 	}
 	if kind == chartRate {
-		return h, m.cutUneven(ctx, h, kindMessages, pin.caps.topics)
+		return h, m.cutUneven(ctx, h, kindMessages, pin.caps.topics, pin.caps.messages)
 	}
-	return h, m.cutUneven(ctx, h, kindPackets, pin.caps.clients)
+	return h, m.cutUneven(ctx, h, kindPackets, pin.caps.clients, pin.caps.packets)
 }
 
 // wholeSteps is how far a history that lacks its beginning is cut: to the start
@@ -616,31 +616,41 @@ func (h *history) cut(before int64) {
 }
 
 // cutPart leaves out the step in which the rows of a topic or a client begin,
-// when older ones are deleted.
-func (m *Module) cutPart(ctx context.Context, h *history, k kind, owner int64) error {
-	var n, at int64
-	err := m.db.QueryRowContext(ctx, `SELECT n, at FROM `+tables[k].name+` WHERE `+tables[k].owner+` = ? ORDER BY n LIMIT 1`, owner).Scan(&n, &at)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && n == 1 {
+// when it has as many as are kept of one: older ones are deleted.
+func (m *Module) cutPart(ctx context.Context, h *history, k kind, owner int64, kept int) error {
+	var first, last, at int64
+	t := tables[k]
+	err := m.db.QueryRowContext(ctx, `SELECT n, at, (SELECT MAX(n) FROM `+t.name+` WHERE `+t.owner+` = ?) FROM `+t.name+` WHERE `+t.owner+` = ? ORDER BY n LIMIT 1`, owner, owner).
+		Scan(&first, &at, &last)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	h.cut(at)
+	if first > 1 && last-first+1 >= int64(kept) {
+		h.cut(at)
+	}
 	return err
 }
 
 // cutUneven has a history of all begin where the rows of every topic, or client,
-// are still there: a busy one keeps its newest only, a quiet one all. It is asked
-// after the rows were read, since more may have gone meanwhile. With as many
+// are still there: a busy one keeps its newest only, a quiet one all. What goes by
+// age or size goes for all up to one time, so only the first step lacks a part. It
+// is asked after the rows were read, since more may have gone meanwhile. With as many
 // owners as are kept, others went with all their rows, the longest silent first.
-func (m *Module) cutUneven(ctx context.Context, h *history, k kind, most int) error {
+func (m *Module) cutUneven(ctx context.Context, h *history, k kind, most, kept int) error {
 	owners, used := "mqtt_clients", "last_at"
 	if k == kindMessages {
 		owners, used = "mqtt_topics", "used_at"
 	}
-	var begins, silent sql.NullInt64
+	rows, newest := tables[k], "packets"
+	if k == kindMessages {
+		newest = "count"
+	}
+	var begins, first, silent sql.NullInt64
 	var count int
-	err := m.db.QueryRowContext(ctx, `SELECT MAX((SELECT CASE WHEN n > 1 THEN at ELSE 0 END FROM `+tables[k].name+` WHERE `+tables[k].owner+` = o.id ORDER BY n LIMIT 1)),
-		COUNT(*), MIN(o.`+used+`) FROM `+owners+` o`).Scan(&begins, &count, &silent)
-	h.cut(begins.Int64)
+	err := m.db.QueryRowContext(ctx, `SELECT MAX(CASE WHEN f.n > 1 AND o.`+newest+` - f.n + 1 >= ? THEN f.at END), CASE WHEN MAX(f.n) > 1 THEN MIN(f.at) END,
+		COUNT(*), MIN(o.`+used+`) FROM `+owners+` o LEFT JOIN `+rows.name+` f ON f.`+rows.owner+` = o.id
+		AND f.n = (SELECT MIN(n) FROM `+rows.name+` WHERE `+rows.owner+` = o.id)`, kept).Scan(&begins, &first, &count, &silent)
+	h.cut(max(begins.Int64, first.Int64))
 	if count >= most {
 		h.cut(silent.Int64)
 	}

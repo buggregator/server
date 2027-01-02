@@ -421,3 +421,21 @@ func TestCharts_NotFilled(t *testing.T) {
 		t.Errorf("charts: %s", got)
 	}
 }
+
+// What goes by age or by size goes for all topics at one time: a topic that
+// speaks seldom must not take the history of the others with it.
+func TestCharts_NewRateOfAllAfterPruning(t *testing.T) {
+	s := newChartStand(t)
+	s.say("a", "seldom", -5000, "1")
+	for i := range 600 {
+		s.say("a", "often", float64(i-600), fmt.Sprint(i))
+	}
+	s.say("a", "seldom", -20, "2")
+	s.m.queue.Flush()
+	if _, err := s.m.PruneBefore(t.Context(), time.Unix(s.now-4000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	s.want(s.pin(`{"kind":"rate"}`), "5m", 0, s.lines("1", "5m", 0))
+	// The topic that lost its old message by age begins with the one it has.
+	s.want(s.pin(`{"kind":"rate","topic":"seldom"}`), "1m", 0, `line 5 seldom[[-20,0.2,0.2,0.2],[-15,0,0,0],[-10,0,0,0],[-5,0,0,0]]`)
+}
