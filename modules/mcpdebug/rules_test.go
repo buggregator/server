@@ -477,10 +477,10 @@ func TestRules_StoredIsInForce(t *testing.T) {
 		if err == nil {
 			resp.Body.Close()
 		}
-		s.m.edit.Lock()
+		s.m.edit.Lock() // the change is over
+		list := s.api("GET", "rules", 200)
 		s.m.edit.Unlock()
 		_, got := s.post(callOrders)
-		list := s.api("GET", "rules", 200)
 		if acts := strings.Contains(got, "made"); acts != enabled {
 			t.Errorf("PUT %s (client: %v): the list says enabled=%v, on=%v, the agent got %s", body, err, at(list, "data", 0, "enabled"), at(list, "on"), got)
 		}
