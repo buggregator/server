@@ -338,8 +338,9 @@ func (m *Module) deleteMock(r *http.Request) (any, error) {
 }
 
 // caught is a mock of a server: the tools of its newest list, and for each the
-// answers it gave, by their arguments. What is stored has its secrets hidden, so
-// no key comes here. A call a rule or a mock answered is none of the server.
+// answers it gave, by their arguments. It is made of what is stored: a secret that
+// is hidden there is hidden here. A call a rule or a mock answered is none of the
+// server.
 func (m *Module) caught(ctx context.Context, from *serverRow) (*mock, error) {
 	var items []listItem
 	var stored string
@@ -390,7 +391,14 @@ func readTool(raw json.RawMessage) *mockTool {
 	_ = json.Unmarshal(take("name"), &t.Name)
 	_ = json.Unmarshal(take("title"), &t.Title)
 	_ = json.Unmarshal(take("description"), &t.Description)
-	t.InputSchema, t.OutputSchema, t.Annotations = take("inputSchema"), take("outputSchema"), take("annotations")
+	// An empty object of PHP comes as []: PUT would not take that back.
+	object := func(name string) json.RawMessage {
+		if v := take(name); isObject(v) {
+			return v
+		}
+		return nil
+	}
+	t.InputSchema, t.OutputSchema, t.Annotations = object("inputSchema"), object("outputSchema"), object("annotations")
 	if len(t.More) == 0 {
 		t.More = nil
 	}

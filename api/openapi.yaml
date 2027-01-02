@@ -2290,7 +2290,7 @@ paths:
       operationId: addMCPMock
       summary: Make a mock of what was caught of a server.
       description: >-
-        An agent that gets the mock's `address` works with it while the real server is off, in both versions of the protocol. It has the tools of the newest list seen, and up to 20 answers of each, the newest for each set of arguments, among the calls still kept; errors of a tool too. Secrets were hidden before they were stored, so no key comes into a mock: `***` is in its place, and an argument with one is no condition. Answers a rule or a mock gave are left out. Nobody is asked now. 409 when the tools of the server were not seen, when only names are kept of it, when the name is taken, and over 50 mocks.
+        An agent that gets the mock's `address` works with it while the real server is off, in both versions of the protocol. It has the tools of the newest list seen, and up to 20 answers of each, the newest for each set of arguments, among the calls still kept; errors of a tool too. A secret hidden in a stored call is `***` in the mock too, and an argument with one is no condition. Descriptions and schemas of tools are as the server sent them, only without the keys the agent signs in with. Answers a rule or a mock gave are left out. All answers together take up to 4 MB, in the order of the tools: with big ones the last tools may get none. After a change of the server's address the answers may be those of the old one. Nobody is asked now. 409 when the tools of the server were not seen, when only names are kept of it, when the name is taken, and over 50 mocks.
       security:
       - authToken: []
       requestBody:
