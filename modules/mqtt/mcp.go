@@ -190,6 +190,9 @@ func (m *Module) port(ctx context.Context) (any, error) {
 	for _, k := range []string{"way", "listening", "why_not", "address", "upstream", "dropped"} {
 		out[k] = s[k]
 	}
+	if s["why_not"] == "bad_upstream_ca" {
+		out["hint"] = "Apps cannot connect over MQTT: the file in MQTT_UPSTREAM_CA cannot be read or has no PEM certificate."
+	}
 	if s["way"] == "none" {
 		out["hint"] = "Apps cannot connect over MQTT: why_not is off (MQTT_ADDR) or bad_upstream (MQTT_UPSTREAM cannot be used; without it Buggregator is the broker itself)."
 	}

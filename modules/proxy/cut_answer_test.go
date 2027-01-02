@@ -89,7 +89,7 @@ func TestProxy_UpstreamCutsAnswer(t *testing.T) {
 				}
 				if tc.tls {
 					proxyCA := x509.NewCertPool()
-					proxyCA.AddCert(s.ca.Leaf)
+					proxyCA.AddCert(caLeaf(t, s))
 					conn = tls.Client(conn, &tls.Config{RootCAs: proxyCA, ServerName: "127.0.0.1"})
 					br = bufio.NewReader(conn)
 				}

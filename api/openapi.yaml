@@ -4947,7 +4947,7 @@ paths:
       - HTTP proxy
       operationId: proxyCACertificate
       summary: The HTTP proxy's CA certificate
-      description: Clients must trust it to send HTTPS through the proxy. Public also when auth is on. The private key is never served.
+      description: Clients must trust it to send HTTPS through the proxy, and apps that connect to the port for MQTT over TLS. Served while one of the two is on. Public also when auth is on. The private key is never served.
       security: []
       responses:
         '200':
@@ -16275,12 +16275,13 @@ components:
           type:
           - string
           - 'null'
-          description: "`port_taken`, `not_allowed`, `off`, `bad_upstream` or `upstream_is_buggregator`."
+          description: "`port_taken`, `not_allowed`, `off`, `bad_upstream`, `bad_upstream_ca` or `upstream_is_buggregator`."
         address:
           type: object
           required:
           - port
           - tls_port
+          - tls_why_not
           - ws_path
           properties:
             port:
@@ -16291,6 +16292,12 @@ components:
               type:
               - integer
               - 'null'
+              description: "Where apps connect over TLS (`MQTT_TLS_ADDR`). They must trust the certificate at `/api/proxy/ca.crt`."
+            tls_why_not:
+              type:
+              - string
+              - 'null'
+              description: "Why `tls_port` is `null`: `off`, `port_taken`, `not_allowed`, `no_mqtt_port` (the port without TLS is not open), `no_certificate` or `upstream_is_buggregator`."
             ws_path:
               type:
               - string
@@ -16304,6 +16311,7 @@ components:
           - address
           - transport
           - tls
+          - insecure
           - state
           - error
           - checked_at
@@ -16316,6 +16324,9 @@ components:
               description: "`tcp` or `ws`, how Buggregator connects to it."
             tls:
               type: boolean
+            insecure:
+              type: boolean
+              description: "Over TLS with any certificate (`MQTT_UPSTREAM_INSECURE`)."
             state:
               type:
               - string
@@ -16335,7 +16346,7 @@ components:
           description: Buggregator as the broker asks for a name or a password. Another broker asks for its own, this is false then.
         open_to_network:
           type: boolean
-          description: The port is open to other machines.
+          description: The port, or that for TLS, is open to other machines.
         clients:
           type: integer
         online:

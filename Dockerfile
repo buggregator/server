@@ -75,7 +75,7 @@ COPY --from=go-builder /build/buggregator /usr/local/bin/buggregator
 # --user 10001 or runAsNonRoot it never is root.
 ENV BUGGREGATOR_USER=10001
 
-EXPOSE 8000 1025 1883 8080 9912 9913 4317 4318
+EXPOSE 8000 1025 1883 8883 8080 9912 9913 4317 4318
 
 HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --start-interval=2s --retries=3 \
     CMD ["buggregator", "healthcheck"]

@@ -304,7 +304,7 @@ func TestMCP_NoSecrets(t *testing.T) {
 
 // With a port that stays closed the answer says what to do.
 func TestMCP_NoBroker(t *testing.T) {
-	m := New(Config{Addr: ":1883", Upstream: "mqtts://b"})
+	m := New(Config{Addr: ":1883", Upstream: "http://b"})
 	if err := m.OnInit(openDB(t)); err != nil {
 		t.Fatal(err)
 	}

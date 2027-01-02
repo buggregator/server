@@ -44,7 +44,7 @@ func TestProxy_ConnectRecordsHTTPS(t *testing.T) {
 	defer cancel() // before Stop, as the app does
 
 	proxyCA := x509.NewCertPool()
-	proxyCA.AddCert(s.ca.Leaf)
+	proxyCA.AddCert(caLeaf(t, s))
 	tr := &http.Transport{
 		Proxy:           http.ProxyURL(&url.URL{Scheme: "http", Host: s.listener.Addr().String()}),
 		TLSClientConfig: &tls.Config{RootCAs: proxyCA},
@@ -84,4 +84,13 @@ func TestProxy_ConnectRecordsHTTPS(t *testing.T) {
 			t.Errorf("event %d = %s %s", i, inc.Type, inc.Payload)
 		}
 	}
+}
+
+func caLeaf(t *testing.T, s *proxyServer) *x509.Certificate {
+	t.Helper()
+	ca, err := s.ca.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca.Leaf
 }

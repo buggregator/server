@@ -150,9 +150,18 @@ type MQTTConfig struct {
 	// after LoadConfig).
 	Addr string `yaml:"addr"`
 	// Upstream: the broker everything is passed on to, host:port or
-	// mqtt://host:port, ws://host:port/path, wss://. Without it Buggregator is the
+	// mqtt:// or mqtts://host:port, ws:// or wss://host:port/path. Without it Buggregator is the
 	// broker.
 	Upstream string `yaml:"upstream"`
+	// TLSAddr: where apps connect over TLS besides Addr, like ":8883"; default
+	// "off" (then empty after LoadConfig). The certificate is signed by the CA
+	// of the HTTP proxy.
+	TLSAddr string `yaml:"tls_addr"`
+	// UpstreamCA: a PEM file, the only CA whose certificate an upstream at
+	// mqtts:// or wss:// may have. Empty: those the system trusts.
+	UpstreamCA string `yaml:"upstream_ca"`
+	// UpstreamInsecure: any certificate will do.
+	UpstreamInsecure bool `yaml:"upstream_insecure"`
 	// Username and Password: what apps must give to Buggregator as the broker;
 	// without them it asks nobody. To another broker Buggregator signs in with
 	// them for the messages it sends itself.
@@ -674,6 +683,7 @@ func (c Config) ListenPorts() map[string]int {
 	add("otlp_grpc", c.OTLP.GRPCAddr, c.Modules.IsEnabled("sentry"))
 	add("otlp_http", c.OTLP.HTTPAddr, c.Modules.IsEnabled("sentry"))
 	add("mqtt", c.MQTT.Addr, c.Modules.IsEnabled("mqtt") && c.MQTT.On())
+	add("mqtt_tls", c.MQTT.TLSAddr, c.Modules.IsEnabled("mqtt") && c.MQTT.On())
 	add("xdebug", c.Xdebug.Addr, c.Xdebug.Enabled)
 	add("mcp", c.MCP.Addr, c.MCP.Listens() && c.MCP.Transport == "http")
 	return ports
@@ -900,6 +910,9 @@ func LoadConfig() Config {
 	cfg.MQTT = fileCfg.MQTT
 	cfg.MQTT.Addr = addrOrOff(coalesce(os.Getenv("MQTT_ADDR"), fileCfg.MQTT.Addr, ":1883"))
 	cfg.MQTT.Upstream = strings.TrimSpace(coalesce(os.Getenv("MQTT_UPSTREAM"), fileCfg.MQTT.Upstream))
+	cfg.MQTT.TLSAddr = addrOrOff(coalesce(os.Getenv("MQTT_TLS_ADDR"), fileCfg.MQTT.TLSAddr, "off"))
+	cfg.MQTT.UpstreamCA = coalesce(os.Getenv("MQTT_UPSTREAM_CA"), fileCfg.MQTT.UpstreamCA)
+	cfg.MQTT.UpstreamInsecure = envBool("MQTT_UPSTREAM_INSECURE", fileCfg.MQTT.UpstreamInsecure)
 	cfg.MQTT.Username = coalesce(os.Getenv("MQTT_USERNAME"), fileCfg.MQTT.Username)
 	cfg.MQTT.Password = coalesce(os.Getenv("MQTT_PASSWORD"), fileCfg.MQTT.Password)
 	cfg.MQTT.Project = coalesce(cfg.MQTT.Project, "default")

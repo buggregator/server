@@ -59,8 +59,8 @@ type ending struct {
 // It implements tcp.Starter.
 type front struct {
 	addr     string
-	upstream *mqttwire.Address // nil: Buggregator is the broker
-	username string            // that it asks for then, and the password
+	upstream *remote // nil: Buggregator is the broker
+	username string  // that it asks for then, and the password
 	password string
 	record   func(frame) bool // false: dropped
 	reached  func(error)      // whether the broker was, nil: yes
@@ -68,6 +68,9 @@ type front struct {
 	mu     sync.Mutex
 	port   int    // that is listened on, 0: none
 	whyNot string // for the API, "": it listens, or was not started
+	tls    tlsPort
+
+	broken error // why the upstream cannot be reached in the way the person wants
 
 	ln    net.Listener
 	own   *ownBroker      // nil with an upstream
@@ -78,6 +81,10 @@ type front struct {
 }
 
 func (f *front) Start(ctx context.Context) error {
+	if f.broken != nil {
+		f.listens(0, "bad_upstream_ca")
+		return f.broken
+	}
 	ln, err := net.Listen("tcp", f.addr)
 	if err != nil {
 		f.listens(0, "port_taken")
@@ -104,7 +111,7 @@ func (f *front) Start(ctx context.Context) error {
 	f.ln = ln
 	context.AfterFunc(f.ctx, func() { ln.Close() })
 	f.listens(ln.Addr().(*net.TCPAddr).Port, "")
-	f.links.Go(f.accept)
+	f.links.Go(func() { f.accept(ln, f.serve) })
 	return nil
 }
 
@@ -129,9 +136,10 @@ func (f *front) Stop() error {
 	return nil
 }
 
-func (f *front) accept() {
+// accept has each connection that comes to ln served.
+func (f *front) accept(ln net.Listener, serve func(net.Conn, *link)) {
 	for {
-		conn, err := f.ln.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			if f.ctx.Err() != nil {
 				return
@@ -147,7 +155,7 @@ func (f *front) accept() {
 		}
 		go func() {
 			defer done()
-			f.serve(conn, &link{addr: conn.RemoteAddr().String(), at: time.Now(), source: sourceApp})
+			serve(conn, &link{addr: conn.RemoteAddr().String(), at: time.Now(), source: sourceApp})
 		}()
 	}
 }

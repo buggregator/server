@@ -1,4 +1,7 @@
-package proxy
+// Package localca keeps the CA of Buggregator and signs with it the certificates
+// of the hosts it stands for: of the HTTP proxy and of MQTT over TLS. Clients
+// trust one certificate for both.
+package localca
 
 import (
 	"bytes"
@@ -9,13 +12,14 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 )
 
-// The proxy's CA is kept on disk, so a client that was told to trust it keeps
+// The CA is kept on disk, so a client that was told to trust it keeps
 // working after a restart. Without a directory, or when it cannot be used,
 // the CA lives in memory until the process ends.
 
@@ -26,22 +30,41 @@ const (
 	caRenewBefore = 30 * 24 * time.Hour
 )
 
-// caStore loads or creates the CA once.
-type caStore struct {
+// Store loads or creates the CA once.
+type Store struct {
 	dir  string // "" = memory only
 	once sync.Once
 	cert *tls.Certificate
 	err  error
 }
 
-func (c *caStore) get() (*tls.Certificate, error) {
+// New keeps the CA in dir, "" makes a new one for this run.
+func New(dir string) *Store { return &Store{dir: dir} }
+
+// ServeHTTP answers with the certificate. It is public, like any CA's:
+// containers and scripts fetch it with plain curl. The key never leaves the
+// server.
+func (c *Store) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	ca, err := c.Get()
+	if err != nil {
+		http.Error(w, "the proxy has no CA certificate", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="buggregator-proxy-ca.crt"`)
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(certPEM(ca))
+}
+
+// Get returns the CA with its key.
+func (c *Store) Get() (*tls.Certificate, error) {
 	c.once.Do(func() {
 		if c.dir != "" {
 			if c.cert, c.err = loadOrCreateCA(c.dir); c.err == nil {
-				slog.Info("proxy: CA certificate", "file", filepath.Join(c.dir, caCertFile))
+				slog.Info("CA certificate", "file", filepath.Join(c.dir, caCertFile))
 				return
 			}
-			slog.Warn("proxy: the CA cannot be kept on disk, using one for this run only", "dir", c.dir, "err", c.err)
+			slog.Warn("the CA cannot be kept on disk, using one for this run only", "dir", c.dir, "err", c.err)
 		}
 		c.cert, c.err = generateCA()
 	})
@@ -54,7 +77,7 @@ func loadOrCreateCA(dir string) (*tls.Certificate, error) {
 	switch {
 	case err == nil && time.Until(ca.Leaf.NotAfter) > caRenewBefore:
 	case err == nil:
-		slog.Warn("proxy: the CA certificate is about to expire, making a new one: clients must trust it again")
+		slog.Warn("the CA certificate is about to expire, making a new one: clients must trust it again")
 		if err := os.Remove(path); err != nil {
 			return nil, err
 		}

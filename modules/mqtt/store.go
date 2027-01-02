@@ -190,8 +190,8 @@ func insert(table, columns string) string {
 }
 
 var (
-	saveClient = upsert("mqtt_clients", "id, project, name, version, login, transport, source, online, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at")
-	saveLink   = upsert("mqtt_links", "id, client_id, addr, transport, version, login, keep_alive, clean, will_topic, will_body, will_qos, will_retain, will_sent_at, connected_at, ended_at, ended_by, end_code, end_reason, last_packet_at, pings, last_ping_at, ack_n, ack_us, session")
+	saveClient = upsert("mqtt_clients", "id, project, name, version, login, transport, tls, source, online, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at")
+	saveLink   = upsert("mqtt_links", "id, client_id, addr, transport, tls, version, login, keep_alive, clean, will_topic, will_body, will_qos, will_retain, will_sent_at, connected_at, ended_at, ended_by, end_code, end_reason, last_packet_at, pings, last_ping_at, ack_n, ack_us, session")
 	saveTopic  = upsert("mqtt_topics", "id, project, name, count, bytes, retained, first_at, last_at, last_id, last_start, last_kind, last_size, last_qos, last_client, used_at")
 
 	addMessage = insert("mqtt_messages", "id, topic_id, n, at, client_id, by, qos, retain, kind, size, heard, start, props, body")
@@ -267,7 +267,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		if c.gone {
 			continue
 		}
-		s.exec(saveClient, c.id, r.project, c.name, c.version, c.login, transport(c.ws), c.source, c.live > 0, millis(c.since), c.broke, c.links,
+		s.exec(saveClient, c.id, r.project, c.name, c.version, c.login, transport(c.ws), c.tls, c.source, c.live > 0, millis(c.since), c.broke, c.links,
 			orZero(c.began[2]), c.sent, c.recv, c.refused, c.breaks, c.packets, millis(c.first), millis(c.last))
 	}
 	for l := range r.dirtyLinks {
@@ -284,7 +284,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 				topic, body, qos, retain = clean(w.Topic), w.Content[:min(len(w.Content), maxWill)], w.QoS, w.Retain
 			}
 		}
-		s.exec(saveLink, l.id, l.client.id, l.addr, transport(l.ws), l.version, l.login, keepAlive, fresh, topic, body, qos, retain, millis(l.willSent),
+		s.exec(saveLink, l.id, l.client.id, l.addr, transport(l.ws), l.tls, l.version, l.login, keepAlive, fresh, topic, body, qos, retain, millis(l.willSent),
 			millis(l.at), millis(l.ended), l.endedBy, orNil(l.refusal), l.reason, millis(l.last), l.pings, millis(l.pinged), l.ackN, l.ackTime.Microseconds(), session)
 	}
 	for t := range r.dirtyTopics {
@@ -551,11 +551,11 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 	}
 	r.lastClient, r.lastLink, r.lastTopic = max(r.lastClient, lastClient), max(r.lastLink, lastLink), max(r.lastTopic, lastTopic)
 	r.lastMessage, r.lastPacket = max(r.lastMessage, lastMessage), max(r.lastPacket, lastPacket)
-	if err := each(ctx, db, `SELECT id, name, source, version, login, transport = 'ws', since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at
+	if err := each(ctx, db, `SELECT id, name, source, version, login, transport = 'ws', tls, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at
 		FROM mqtt_clients WHERE project = ?`, r.project, func(rows *sql.Rows) error {
 		c := &client{}
 		var since, third, first, last int64
-		err := rows.Scan(&c.id, &c.name, &c.source, &c.version, &c.login, &c.ws, &since, &c.broke, &c.links, &third, &c.sent, &c.recv, &c.refused, &c.breaks, &c.packets, &first, &last)
+		err := rows.Scan(&c.id, &c.name, &c.source, &c.version, &c.login, &c.ws, &c.tls, &since, &c.broke, &c.links, &third, &c.sent, &c.recv, &c.refused, &c.breaks, &c.packets, &first, &last)
 		c.since, c.first, c.last, c.began[2] = fromMillis(since), fromMillis(first), fromMillis(last), fromMillis(third)
 		c.used = fromMillis(max(since, last))
 		r.clients[c.name] = c

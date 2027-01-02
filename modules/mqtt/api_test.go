@@ -257,7 +257,7 @@ func TestAPI_Status(t *testing.T) {
 	_, port, _ := net.SplitHostPort(s.addr)
 	v := s.api("GET", "status", 200)
 	for name, want := range map[string]string{"enabled": "true", "way": `"proxy"`, "listening": "true", "why_not": "null", "open_to_network": "false",
-		"address": `{"port":` + port + `,"tls_port":null,"ws_path":"/mqtt"}`, "clients": "1", "online": "1", "topics": "1", "messages": "1", "max_messages": "1000", "max_size_mb": "0"} {
+		"address": `{"port":` + port + `,"tls_port":null,"tls_why_not":"off","ws_path":"/mqtt"}`, "clients": "1", "online": "1", "topics": "1", "messages": "1", "max_messages": "1000", "max_size_mb": "0"} {
 		is(t, v, want, name)
 	}
 	if n, _ := v.(map[string]any)["stored_bytes"].(float64); int64(n) != total(t, s.db) {
