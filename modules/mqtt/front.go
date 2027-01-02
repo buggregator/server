@@ -80,7 +80,8 @@ func (f *front) Start(ctx context.Context) error {
 		if errors.Is(err, os.ErrPermission) {
 			f.listens(0, "not_allowed")
 		}
-		return fmt.Errorf("mqtt: %w", err)
+		// The only line in the log: the port opens by itself, so many meet it unasked.
+		return fmt.Errorf("mqtt: %w; this port is new since v2.25.0: set MQTT_ADDR to another one, like :1884, or MQTT_ADDR=off for none", err)
 	}
 	if f.upstream == "" {
 		if f.own, err = newOwnBroker(f.username, f.password); err != nil {
