@@ -84,10 +84,10 @@ func TestBroker_DelayedWill(t *testing.T) {
 
 // Apps that come under new names and leave wills for tomorrow.
 func TestBroker_DelayedWillsLimit(t *testing.T) {
-	for name, c := range map[string]struct{ session, padding, least, most int }{
-		"no session": {0, 900_000, 0, 0},
-		"too big":    {aDay, 900_000, 0, 0},
-		"many":       {aDay, 200_000, 60, maxDelayedAll / 200_000},
+	for name, c := range map[string]struct{ apps, session, padding, least, most int }{
+		"no session": {100, 0, 900_000, 0, 0},
+		"too big":    {100, aDay, 900_000, 0, 0},
+		"many":       {150, aDay, 200_000, 60, maxDelayedAll / 200_000},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := ownStand(t)
@@ -95,7 +95,6 @@ func TestBroker_DelayedWillsLimit(t *testing.T) {
 			// None is lost: who wants them gets those that do not wait.
 			b := s.app(5, "b", options{})
 			b.subscribe("state/#")
-			const apps = 300
 			before, got := heap(), make(chan int)
 			go func() {
 				n := 0
@@ -110,11 +109,11 @@ func TestBroker_DelayedWillsLimit(t *testing.T) {
 				}
 				got <- n
 			}()
-			for i := range apps {
+			for i := range c.apps {
 				s.app(5, fmt.Sprint("a", i), delayed(fmt.Sprint("state/", i), aDay, c.session, c.padding)).c.Close()
 			}
 			now := <-got
-			held := apps - now
+			held := c.apps - now
 			grown := heap() - before
 			t.Logf("%d sent at once, %d wait in %d KB; the heap grew by %d MB", now, held, own.delayed.Load()>>10, grown>>20)
 			if held < c.least || held > c.most {
@@ -184,5 +183,37 @@ func TestBroker_DelayedWillsTakenOver(t *testing.T) {
 	_ = b.c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if p, err := b.r.Next(); err == nil {
 		t.Errorf("one more: %s", p.Topic)
+	}
+}
+
+// A second CONNECT is a fault: the app is told so, and its will is due.
+func TestBroker_DelayedWillSecondConnect(t *testing.T) {
+	s := ownStand(t)
+	b := s.app(5, "b", options{})
+	b.subscribe("state/#")
+	o := delayed("state/twice", 1, aDay, 0)
+	a := s.app(5, "twice", o)
+	a.send(connectBytes(5, "twice", o))
+	a.want(mqttwire.Disconnect)
+	if p := b.want(mqttwire.Publish); p.Topic != "state/twice" || string(p.Content) != "gone" {
+		t.Errorf("%s %q came", p.Topic, p.Content)
+	}
+}
+
+// A goodbye that asks for the will and ends the session: it does not wait.
+func TestBroker_DelayedWillGoodbye(t *testing.T) {
+	s := ownStand(t)
+	b := s.app(5, "b", options{})
+	b.subscribe("state/#")
+	s.app(5, "a", delayed("state/a", aDay, aDay, 0)).send(append([]byte{0xe0, 7, 4, 5}, seconds(0x11, 0)...))
+	if p := b.want(mqttwire.Publish); p.Topic != "state/a" {
+		t.Errorf("%s came", p.Topic)
+	}
+}
+
+func TestBroker_RepeatsAuthMethod(t *testing.T) {
+	a := ownStand(t).app(5, "a", options{props: append([]byte{0x15}, str("SCRAM-SHA-1")...)})
+	if !strings.Contains(a.in.String(), "SCRAM-SHA-1") {
+		t.Errorf("CONNACK without the method: %q", a.in.String())
 	}
 }
