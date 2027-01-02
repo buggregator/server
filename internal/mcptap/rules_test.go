@@ -430,3 +430,41 @@ func BenchmarkTap_Call(b *testing.B) {
 		})
 	}
 }
+
+// TestCopier_QuestionFirst: who gets a question may answer before the write of
+// it returns. The record has the question first all the same, both ways, and
+// nothing of what comes when the connection is cut.
+func TestCopier_QuestionFirst(t *testing.T) {
+	for _, byLine := range []bool{false, true} {
+		for _, asker := range []string{mcpwire.In, mcpwire.Out} {
+			rec := &recorder{wake: make(chan struct{}, 1)}
+			answerer := mcpwire.Out
+			if asker == mcpwire.Out {
+				answerer = mcpwire.In
+			}
+			back := &outlet{w: io.Discard}
+			answers := newCopier(back, nil, rec.lines(answerer))
+			asks := newCopier(writerFunc(func(b []byte) (int, error) {
+				return len(b), answers.take([]byte("answer\n"))
+			}), nil, rec.lines(asker))
+			for _, c := range []*copier{asks, answers} {
+				c.wants = func() bool { return byLine }
+				c.line = func(line []byte) ([]byte, passed) { return line, passed{} }
+			}
+			if err := asks.take([]byte("question\n")); err != nil {
+				t.Fatal(err)
+			}
+			if len(rec.items) != 2 || rec.items[0].kind != asker || rec.items[1].kind != answerer {
+				t.Errorf("by line %v, %s asks: the record is %+v", byLine, asker, rec.items)
+			}
+			back.close()
+			if err := answers.take([]byte("late\n")); err == nil || len(rec.items) != 2 {
+				t.Errorf("after the cut: %v, %d items", err, len(rec.items))
+			}
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }

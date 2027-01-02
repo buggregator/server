@@ -174,6 +174,7 @@ type recorder struct {
 	sessions map[string]session
 	open     map[*call]bool
 	waiting  []*call           // for a person's answer, oldest first
+	early    []earlyReply      // see replied
 	broken   []*call           // legacy: the stream ended, the answer may come on another
 	runs     []*run            // oldest first
 	pages    map[string]*pages // lists that are being read, see listed
@@ -933,7 +934,30 @@ func (l *link) asks(m *message) {
 		size, body = 0, nil
 	}
 	c.save([]part{c.round("question", size, body)}, true)
+	for i, e := range r.early {
+		if e.session == key && e.id == id {
+			r.early = slices.Delete(r.early, i, i+1)
+			if r.now().Sub(e.at) < earlyFor {
+				c.reply(id, e.size, e.body)
+			}
+			return
+		}
+	}
 }
+
+// earlyReply is an answer of the agent to a question that is not recorded yet:
+// over HTTP a question passes first, and the answer comes in another request.
+type earlyReply struct {
+	session, id string
+	at          time.Time
+	size        int
+	body        []byte
+}
+
+const (
+	earlyFor = 10 * time.Second
+	maxEarly = 20
+)
 
 // replied goes on with the call whose question id the agent answered. Without an
 // answer, m is nil, the server does not want one any more.
@@ -951,21 +975,39 @@ func (l *link) replied(id string, m *message) {
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	due := false
 	for c := range r.open {
-		if c.session != key || !c.asked[id] {
+		if c.session != key {
 			continue
 		}
-		delete(c.asked, id)
-		if len(c.asked) == 0 {
-			c.State, c.roundStart = stateRunning, c.now()
+		if c.asked[id] {
+			c.reply(id, size, body)
+			return
 		}
-		c.Rounds++
-		if !c.Content {
-			size, body = 0, nil
-		}
-		c.save([]part{c.round("reply", size, body)}, true)
+		due = due || !c.Service
+	}
+	if m == nil || !due {
 		return
 	}
+	// Answers to pings and the like end here, too, and are soon forgotten.
+	body, _ = fit(body, maxBody)
+	r.early = append(r.early, earlyReply{key, id, r.now(), size, body})
+	if len(r.early) > maxEarly {
+		r.early = slices.Delete(r.early, 0, 1)
+	}
+}
+
+// reply goes on with the call after its question id. r.mu is held.
+func (c *call) reply(id string, size int, body []byte) {
+	delete(c.asked, id)
+	if len(c.asked) == 0 {
+		c.State, c.roundStart = stateRunning, c.now()
+	}
+	c.Rounds++
+	if !c.Content {
+		size, body = 0, nil
+	}
+	c.save([]part{c.round("reply", size, body)}, true)
 }
 
 // callOf finds the open call an answer belongs to. In the legacy protocol it

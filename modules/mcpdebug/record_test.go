@@ -663,3 +663,21 @@ func TestRecord_BrokenThenTimeout(t *testing.T) {
 	check(t, s.call(), "unexpected EOF", "call", "error", "text")
 	check(t, s.list("runs")[0], 1, "failed")
 }
+
+// TestRecord_ReplyBeforeQuestion: over HTTP a question passes before it is
+// recorded, so a fast answer may be recorded first. It finds its question.
+func TestRecord_ReplyBeforeQuestion(t *testing.T) {
+	s := newStand(t, Config{})
+	f := s.tap("files")
+	f.send(f.msg(10, "in", hello), f.msg(20, "out", helloA), f.msg(100, "in", read),
+		f.msg(110, "in", `{"jsonrpc":"2.0","id":7,"result":{}}`), // to a ping
+		f.msg(120, "in", `{"jsonrpc":"2.0","id":"q","result":{"action":"accept"}}`),
+		f.msg(130, "out", `{"jsonrpc":"2.0","id":"q","method":"elicitation/create","params":{"message":"Really?"}}`))
+	c := s.call()
+	check(t, c, "running", "call", "state")
+	check(t, c, 2, "call", "rounds")
+	check(t, c, "Really?", "questions", 0, "text")
+	check(t, c, "accept", "questions", 0, "action")
+	f.send(f.msg(200, "out", readA))
+	check(t, s.call(), "ok", "call", "state")
+}

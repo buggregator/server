@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/mcpwire"
 )
 
-// copier passes one direction of the talk on: each chunk goes on first, then
-// to the record.
+// copier passes one direction of the talk on. Each chunk goes to the record just
+// before it passes: whoever gets a question may answer at once, and the answer
+// must not stand before it. The record never waits, see recorder.add.
 type copier struct {
 	dst  io.Writer
 	src  io.Reader
@@ -81,10 +83,9 @@ func (c *copier) take(chunk []byte) error {
 			line := append(c.held, chunk[:end]...)
 			c.held, chunk = nil, chunk[end:]
 			if len(line) > mcpwire.MaxLine {
-				if err := c.pass(line); err != nil {
+				if err := c.pass(line, line, passed{}); err != nil {
 					return err
 				}
-				c.seen.write(line, passed{})
 				continue
 			}
 			if err := c.one(line); err != nil {
@@ -98,10 +99,9 @@ func (c *copier) take(chunk []byte) error {
 			}
 			now, chunk, c.held = c.held, c.held, nil // too long to be held
 		}
-		if err := c.pass(now); err != nil {
+		if err := c.pass(now, now, passed{}); err != nil {
 			return err
 		}
-		c.seen.write(now, passed{})
 		c.mid, chunk = now[len(now)-1] != '\n', chunk[len(now):]
 	}
 	return nil
@@ -112,22 +112,25 @@ func (c *copier) one(line []byte) error {
 	if out == nil {
 		return nil
 	}
-	if err := c.pass(out); err != nil {
-		return err
-	}
+	kept := out
 	if how.line != nil {
-		out = how.line
+		kept = how.line
 	}
-	c.seen.write(out, how)
-	if c.seen.size > 0 { // no end of line came
-		c.seen.over(how)
+	if !bytes.HasSuffix(kept, []byte("\n")) { // no end of line came
+		kept = append(slices.Clip(kept), '\n')
 	}
-	return nil
+	return c.pass(out, kept, how)
 }
 
-func (c *copier) pass(b []byte) error {
+// pass records kept and passes b on. Once a rule cut the connection neither
+// happens.
+func (c *copier) pass(b, kept []byte, how passed) error {
 	c.writing.Store(true)
-	_, err := c.dst.Write(b)
+	err := io.ErrClosedPipe
+	if o, ok := c.dst.(*outlet); !ok || !o.shut.Load() {
+		c.seen.write(kept, how)
+		_, err = c.dst.Write(b)
+	}
 	c.last.Store(time.Now().UnixNano())
 	c.writing.Store(false)
 	if err != nil {
