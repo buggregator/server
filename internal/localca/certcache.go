@@ -19,20 +19,24 @@ const (
 // certCache keeps the certificates of the hosts used last. The zero value is ready.
 type certCache struct {
 	mu     sync.Mutex
-	byHost map[string]*list.Element
+	byHost map[hostKey]*list.Element
 	recent list.List // of hostCert, the one used last in front
 }
 
+// hostKey is what a certificate is for. host may be any text a client sent: it
+// must not pass for a host with other names.
+type hostKey struct{ host, also string }
+
 type hostCert struct {
-	host string
+	key  hostKey
 	cert *tls.Certificate
 }
 
-// get returns the certificate of host, nil when there is none or it ends soon.
-func (c *certCache) get(host string) *tls.Certificate {
+// get returns the certificate for key, nil when there is none or it ends soon.
+func (c *certCache) get(key hostKey) *tls.Certificate {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	el, ok := c.byHost[host]
+	el, ok := c.byHost[key]
 	if !ok {
 		return nil
 	}
@@ -45,25 +49,25 @@ func (c *certCache) get(host string) *tls.Certificate {
 	return cert
 }
 
-// put keeps cert for host and drops the host not used for the longest time
+// put keeps cert for key and drops the host not used for the longest time
 // when there are too many.
-func (c *certCache) put(host string, cert *tls.Certificate) {
+func (c *certCache) put(key hostKey, cert *tls.Certificate) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if el, ok := c.byHost[host]; ok {
+	if el, ok := c.byHost[key]; ok {
 		c.remove(el)
 	}
 	if c.byHost == nil {
-		c.byHost = make(map[string]*list.Element)
+		c.byHost = make(map[hostKey]*list.Element)
 	}
-	c.byHost[host] = c.recent.PushFront(hostCert{host, cert})
+	c.byHost[key] = c.recent.PushFront(hostCert{key, cert})
 	if c.recent.Len() > maxHostCerts {
 		c.remove(c.recent.Back())
 	}
 }
 
 func (c *certCache) remove(el *list.Element) {
-	delete(c.byHost, el.Value.(hostCert).host)
+	delete(c.byHost, el.Value.(hostCert).key)
 	c.recent.Remove(el)
 }
 
@@ -77,7 +81,7 @@ func NewHosts(ca *Store) *Hosts { return &Hosts{ca: ca} }
 
 // Cert returns the certificate of host, which also has the other names.
 func (h *Hosts) Cert(host string, also ...string) (*tls.Certificate, error) {
-	key := strings.Join(append([]string{host}, also...), " ")
+	key := hostKey{host, strings.Join(also, " ")}
 	if cert := h.cache.get(key); cert != nil {
 		return cert, nil
 	}
