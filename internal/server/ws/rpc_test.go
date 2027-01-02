@@ -92,6 +92,19 @@ func TestHandleRPC_RefusesAskingMCP(t *testing.T) {
 	}
 }
 
+// Nor what sends a message to the person's MQTT broker.
+func TestHandleRPC_RefusesMQTTPublish(t *testing.T) {
+	reached := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/mqtt/", func(http.ResponseWriter, *http.Request) { reached = true })
+	for _, uri := range []string{"api/mqtt/publish", "/api/mqtt/%70ublish", "api/mqtt/publish/clear"} {
+		raw, err := NewMuxRPCHandler(mux).HandleRPC("POST", uri, json.RawMessage(`{"topic":"a"}`))
+		if err != nil || reached || !strings.Contains(string(raw), "403") {
+			t.Errorf("%s: %s %v, reached %v", uri, raw, err, reached)
+		}
+	}
+}
+
 // /mcp is not reachable through the RPC bridge: the bridged request has no
 // Origin, so its checks would not see the page behind it.
 func TestRPC_RefusesMCP(t *testing.T) {

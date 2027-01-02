@@ -104,7 +104,7 @@ func (f *feed) stored(r *recorder) {
 		})
 	}
 	for c := range r.dirtyClients {
-		if c.gone {
+		if c.gone || c.source != sourceApp {
 			continue
 		}
 		key := cardKey(c.name)

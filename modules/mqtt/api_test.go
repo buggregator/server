@@ -19,15 +19,20 @@ import (
 // api asks the module's API and returns the answer.
 func (s *stand) api(method, path string, code int) any {
 	s.t.Helper()
+	return s.call(method, path, "", code)
+}
+
+func (s *stand) call(method, path, body string, code int) any {
+	s.t.Helper()
 	s.m.queue.Flush()
 	mux := http.NewServeMux()
 	guarded := 0
 	s.m.RegisterProtectedRoutes(mux, func(h http.Handler) http.Handler { guarded++; return h })
-	if guarded != 11 {
+	if guarded != 13 {
 		s.t.Fatalf("%d routes are behind the sign-in", guarded)
 	}
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest(method, "/api/mqtt/"+path, nil))
+	mux.ServeHTTP(w, httptest.NewRequest(method, "/api/mqtt/"+path, strings.NewReader(body)))
 	if w.Code != code {
 		s.t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
 	}
@@ -155,7 +160,7 @@ func TestAPI_ClientAndItsTalk(t *testing.T) {
 	is(t, hello, `null`, "payload")
 	// The other side of the same message.
 	got := s.api("GET", "clients/"+s.id("worker")+"/packets?show=messages", 200)
-	is(t, got, fmt.Sprintf(`{"client":"shop","client_id":%s,"by":"link","sure":true}`, id), "data", 0, "from")
+	is(t, got, fmt.Sprintf(`{"client":"shop","client_id":%s,"source":"app","by":"link","sure":true}`, id), "data", 0, "from")
 }
 
 func TestAPI_Breaks(t *testing.T) {

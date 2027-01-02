@@ -111,6 +111,7 @@ type owner struct {
 type client struct {
 	id                       int64
 	name                     string
+	source                   string // of its last link
 	version, login           string
 	live                     int // links the broker has taken
 	since                    time.Time
@@ -127,8 +128,14 @@ type client struct {
 // link is one connection. The front makes it with addr and at, the rest is the
 // recorder's.
 type link struct {
-	addr string
-	at   time.Time
+	addr   string
+	at     time.Time
+	source string
+
+	// Of Buggregator itself only, and the front's.
+	next    *sending // the message that comes
+	secret  int      // bytes at the end of CONNECT that nobody is to see
+	secrets []string // the same as texts, which the broker may repeat
 
 	held []frame // before the client has a name
 
@@ -176,8 +183,26 @@ type topic struct {
 	first, last  time.Time
 	used         time.Time // of the newest row that names it, a delivery too
 	lastMessage  *message  // its content is gone once it is stored
-	retained     *message
-	retainedID   int64 // also after a restart, when retained is nil
+	retained     keeping
+	// answered is the newest one that the broker has taken, or that it does not
+	// answer. It is the retained one again when the broker refuses the last.
+	answered keeping
+}
+
+// keeping is what the broker keeps for a topic.
+type keeping struct {
+	message *message // nil: nothing, or one from before a restart
+	id      int64    // of the message, 0: nothing is kept
+	by      int64    // the message that made it so, an empty one too
+}
+
+// keepingAfter is what is kept once the broker has taken a retained message. An
+// empty one says «forget the retained one».
+func keepingAfter(m *message) keeping {
+	if m.size == 0 {
+		return keeping{by: m.id}
+	}
+	return keeping{message: m, id: m.id, by: m.id}
 }
 
 // tie finds the message behind a delivery: same topic, same content.
@@ -329,6 +354,7 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 		c = &client{id: r.lastClient, name: name, first: l.at, since: l.at, last: l.at}
 		r.clients[name] = c
 	}
+	c.source = l.source
 	c.links++
 	c.open++
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
@@ -556,9 +582,33 @@ func (r *recorder) answered(l *link, f frame) {
 		if p.bad {
 			l.client.refused++
 		}
+		if p.retain && p.message != nil {
+			r.keep(p.message, !p.bad)
+		}
 	}
 	if p.stored {
 		r.acks = append(r.acks, p)
+	}
+}
+
+// keep is the answer of the broker to a retained message. Others may have come
+// since, with an answer or without.
+func (r *recorder) keep(m *message, taken bool) {
+	t := m.topic
+	was := t.retained
+	switch {
+	case taken:
+		if m.id > t.answered.by {
+			t.answered = keepingAfter(m)
+		}
+		if m.id > t.retained.by { // a later one was refused
+			t.retained = t.answered
+		}
+	case t.retained.by == m.id:
+		t.retained = t.answered
+	}
+	if t.retained != was && r.topics[t.name] == t { // not one of before a clearing
+		r.dirtyTopics[t] = true
 	}
 }
 
@@ -590,12 +640,15 @@ func (r *recorder) publish(l *link, f frame, row *packet) {
 		return
 	}
 	m := r.message(f, key, "link", l.client, tieTime)
+	if f.sending != nil {
+		f.sending.id = m.id
+	}
 	m.unsure = before != nil && (before.client != l.client || before.unsure)
 	row.message = m
 	if p.Retain {
-		t.retained, t.retainedID = m, m.id
-		if p.ContentSize == 0 { // «forget the retained one»
-			t.retained, t.retainedID = nil, 0
+		t.retained = keepingAfter(m)
+		if p.QoS == 0 {
+			t.answered = t.retained
 		}
 	}
 }
@@ -604,11 +657,11 @@ func (r *recorder) publish(l *link, f frame, row *packet) {
 func (r *recorder) source(l *link, f frame, key tie) *message {
 	p, t := f.packet, key.topic
 	if p.Retain {
-		if t.retained == nil && t.retainedID != 0 {
+		if t.retained.message == nil && t.retained.id != 0 {
 			r.readRetained(t)
 		}
-		if t.retained != nil && t.retained.key == key && !r.gone(t.retained) {
-			return t.retained
+		if k := t.retained.message; k != nil && k.key == key && !r.gone(k) {
+			return k
 		}
 	}
 	if m := r.ties[key]; m != nil && !m.until.Before(f.at) && !r.gone(m) && (m.by != "unknown" || !slices.Contains(m.hearers, l)) {
@@ -639,15 +692,16 @@ func (r *recorder) source(l *link, f frame, key tie) *message {
 	m := r.message(f, key, "unknown", nil, unknownTieTime)
 	m.hearers = []*link{l}
 	if p.Retain {
-		t.retained, t.retainedID = m, m.id
+		t.retained = keepingAfter(m)
+		t.answered = t.retained
 	}
 	return m
 }
 
 // readRetained gets the retained message from before a restart.
 func (r *recorder) readRetained(t *topic) {
-	id := t.retainedID
-	t.retainedID = 0
+	id := t.retained.id
+	t.retained.id = 0
 	m := &message{id: id, topic: t, stored: true}
 	var at int64
 	var body []byte
@@ -656,7 +710,7 @@ func (r *recorder) readRetained(t *topic) {
 	}
 	m.at = fromMillis(at)
 	m.key = tie{t, sha256.Sum256(body), m.size}
-	t.retained, t.retainedID = m, id
+	t.retained.message, t.retained.id = m, id
 }
 
 func (r *recorder) topic(name string, at time.Time) *topic {

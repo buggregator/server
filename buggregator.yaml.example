@@ -311,8 +311,9 @@ otlp:
 # mqtt:
 #   addr: ${MQTT_ADDR::1883}        # "off": no port
 #   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883 or mqtt://host:port; empty: Buggregator is the broker
-#   username: ${MQTT_USERNAME:}     # what apps must give to Buggregator as the broker; empty: anybody gets in
-#   password: ${MQTT_PASSWORD:}
+#   username: ${MQTT_USERNAME:}     # what apps must give to Buggregator as the broker; empty: anybody gets in.
+#   password: ${MQTT_PASSWORD:}     # With an upstream: how Buggregator signs in there to send messages of its own
+#   publish: ${MQTT_PUBLISH:true}   # false: nobody can send messages over the API of Buggregator
 #   project: default
 #   max_messages: 1000              # kept of one topic
 #   max_size_mb: 128                # messages and packets of all together, the oldest go first; 0 = no limit
