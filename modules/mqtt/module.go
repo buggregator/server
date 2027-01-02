@@ -60,6 +60,7 @@ type Module struct {
 	looks  atomic.Bool // a look for messages without an answer is
 
 	arrivals arrivals
+	mark     string          // of the database, for a cursor
 	stopped  context.Context // done: who waits is to go
 
 	upstream    *upstream // nil: Buggregator is the broker, or there is none
@@ -137,6 +138,9 @@ func (m *Module) OnInit(db *sql.DB) error {
 	m.rec.caps.bytes = int64(m.cfg.MaxSizeMB) << 20
 	m.rec.broker, m.rec.settled = m.upstream == nil, time.Now().Add(settleTime)
 	if err := m.rec.restore(context.Background(), db); err != nil {
+		return fmt.Errorf("mqtt: %w", err)
+	}
+	if err := db.QueryRow(`SELECT mark FROM mqtt_total`).Scan(&m.mark); err != nil {
 		return fmt.Errorf("mqtt: %w", err)
 	}
 	for _, c := range m.rec.clients {

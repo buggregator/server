@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,9 @@ const (
 	// maxLate is how many updates of stored rows wait for the next batch after
 	// one that failed.
 	maxLate = 50_000
+	// noName begins the name of a client that gave none. All of one host share
+	// it, though each connection is a client of its own.
+	noName = "(no name) "
 )
 
 // caps are how many rows are kept: packets and links of one client, messages
@@ -157,6 +161,8 @@ type link struct {
 	willUntil      time.Time // once it has ended
 	willSent       time.Time
 
+	nameless       bool
+	ear            string   // its name among the listeners
 	sticky         bool     // the broker keeps the session after the end
 	rival          *link    // that came with the same name while this one was there
 	vanished       *problem // its will, when it broke
@@ -358,7 +364,7 @@ func (r *recorder) take(f frame) {
 		if err != nil {
 			host = l.addr
 		}
-		name = "(no name) " + host
+		name, l.nameless = noName+host, true
 	}
 	r.open(l, clean(name), first)
 	held := l.held
@@ -376,7 +382,7 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 		c = &client{id: r.lastClient, name: name, first: l.at, since: l.at, last: l.at}
 		r.clients[name] = c
 	}
-	if c.open > 0 {
+	if c.open > 0 && !l.nameless {
 		for o := range r.online {
 			if o.client == c {
 				o.rival = l
@@ -389,13 +395,16 @@ func (r *recorder) open(l *link, name string, first *mqttwire.Packet) {
 	c.began = [3]time.Time{l.at, c.began[0], c.began[1]}
 	r.lastLink++
 	l.id, l.client, l.last, l.said = r.lastLink, c, l.at, l.at
+	if l.ear = name; l.nameless {
+		l.ear += "\x00" + strconv.FormatInt(l.id, 10)
+	}
 	l.waiting, l.asked, l.filters = map[ackKey]*packet{}, map[uint16][]mqttwire.Filter{}, map[string]sub{}
 	r.online[l] = true
 	if i := first.Connect; first.Type == mqttwire.Connect && i != nil {
 		l.connect, l.keepAlive, l.login = i, i.KeepAlive, clean(i.Username)
 		l.version = versions[i.Version]
 		c.version, c.login = l.version, l.login
-		l.sticky = keepsSession(first)
+		l.sticky = keepsSession(first) && !l.nameless
 		if w := i.Will; w != nil {
 			l.will = &willKey{w.Topic, sha256.Sum256(w.Content), int64(len(w.Content))}
 			r.wills[*l.will] = append(r.wills[*l.will], l)
@@ -504,6 +513,9 @@ func (r *recorder) row(l *link, f frame) {
 		}
 		if p.Dir == mqttwire.Up {
 			l.goodbye, l.willAnyway, l.refusal = true, code == 4, &code
+			if s, ok := p.Props.Num(mqttwire.SessionExpiry); ok && s == 0 {
+				l.sticky = false // the other way round is an error
+			}
 		} else {
 			l.refusal, l.reason = &code, p.Props.Text(mqttwire.ReasonString)
 		}
@@ -549,6 +561,9 @@ func (r *recorder) connack(l *link, f frame, row *packet) {
 	}
 	if s, ok := p.Props.Num(mqttwire.ServerKeepAlive); ok {
 		l.keepAlive = uint16(s)
+	}
+	if s, ok := p.Props.Num(mqttwire.SessionExpiry); ok && !l.nameless {
+		l.sticky = s > 0 // the word of the broker counts
 	}
 	if l.taken {
 		return
@@ -757,6 +772,9 @@ func (r *recorder) source(l *link, f frame, key tie) *message {
 
 // readRetained gets the retained message from before a restart.
 func (r *recorder) readRetained(t *topic) {
+	if r.tx == nil { // the batch cannot be stored
+		return
+	}
 	id := t.retained.id
 	t.retained.id = 0
 	m := &message{id: id, topic: t, stored: true}

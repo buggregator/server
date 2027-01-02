@@ -4479,7 +4479,8 @@ paths:
       summary: "What went wrong between apps and the broker, as facts."
       description: >-
         Equal ones are counted together: one for each kind, client and topic. `level` `err` comes first, then the last seen. They are kept as long as
-        messages are, 100 of each kind, and go when all is cleared. Hidden ones are in the list with `muted: true`. Messages Buggregator sends
+        messages are, 100 of each kind, and go when all is cleared. With 100 of a kind a new one takes the place of one that was not seen for a minute, or
+        of one of the client with the most; else it is left out. Hidden ones are in the list with `muted: true`. Messages Buggregator sends
         itself make none.
       security:
       - authToken: []
@@ -17041,7 +17042,7 @@ components:
           type: integer
         problems:
           type: integer
-          description: "Of `GET /api/mqtt/problems`, without the hidden ones. Each change is sent as `mqtt.status`."
+          description: "Of `GET /api/mqtt/problems`, without the hidden ones. Each change is sent as `mqtt.status`. That event leaves it out while the database is too busy to count; one with the number follows."
         max_messages:
           type: integer
           description: Kept of one topic.
@@ -17645,7 +17646,7 @@ components:
             type: string
         listeners:
           type: array
-          description: "Clients with a subscription to the topic, also through `+` and `#`, the connected ones first. Only those connected through Buggregator are known. An offline one had it on its last connection."
+          description: "Clients with a subscription to the topic, also through `+` and `#`, the connected ones first. Only those connected through Buggregator are known. Apps of one host that gave no client id share one client, and one entry for a filter. An offline one had it on its last connection."
           items:
             type: object
             required:

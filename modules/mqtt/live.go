@@ -37,7 +37,8 @@ type live struct {
 	dropped         bool            // something went over a cap, and nobody was told yet
 	toldAt          time.Time       // of something dropped
 	telling         bool            // the notice of it is on its way
-	counted         bool            // the number of problems has changed
+	counted         bool            // the number of problems may have changed
+	told            *int            // that number, as the pages have it
 	running         bool            // a tick is on its way
 	last            time.Time
 	closed          bool
@@ -175,7 +176,7 @@ func (l *live) tick() {
 	l.mu.Unlock()
 
 	if counted {
-		l.status()
+		l.tellStatus(true)
 	}
 	own := l.m.cfg.Project
 	for p := range projects {
@@ -198,7 +199,10 @@ func (l *live) tick() {
 }
 
 // status tells that the broker is reached now, or is not any more.
-func (l *live) status() {
+func (l *live) status() { l.tellStatus(false) }
+
+// tellStatus with counted: only when there are more or fewer problems.
+func (l *live) tellStatus(counted bool) {
 	l.mu.Lock()
 	closed := l.closed
 	l.mu.Unlock()
@@ -206,12 +210,28 @@ func (l *live) status() {
 		listening, _, _ := l.m.listening()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		problems, err := l.m.countProblems(ctx)
-		if err != nil {
-			return // closed or busy, and another number would be wrong
+		data := map[string]any{"upstream": l.m.upstream.json(), "listening": listening, "rules_on": 0}
+		if problems, err := l.m.countProblems(ctx); err == nil {
+			l.mu.Lock()
+			news := l.told == nil || *l.told != problems
+			l.told = &problems
+			l.mu.Unlock()
+			if counted && !news {
+				return
+			}
+			data["problems"] = problems
+		} else { // busy: again with the next tick
+			if !counted { // the pages have no number then, and get it even if it is the same
+				l.mu.Lock()
+				l.told = nil
+				l.mu.Unlock()
+			}
+			l.recount()
+			if counted {
+				return
+			}
 		}
-		to.Broadcast("events.project."+l.m.cfg.Project, StatusEvent, map[string]any{
-			"upstream": l.m.upstream.json(), "listening": listening, "rules_on": 0, "problems": problems})
+		to.Broadcast("events.project."+l.m.cfg.Project, StatusEvent, data)
 	}
 }
 
