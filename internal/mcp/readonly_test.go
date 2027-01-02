@@ -13,6 +13,7 @@ import (
 	"github.com/buggregator/server/v2/modules/genai"
 	"github.com/buggregator/server/v2/modules/httpdumps"
 	"github.com/buggregator/server/v2/modules/luaplugins"
+	"github.com/buggregator/server/v2/modules/mcpdebug"
 	"github.com/buggregator/server/v2/modules/mqtt"
 	"github.com/buggregator/server/v2/modules/ray"
 	"github.com/buggregator/server/v2/modules/sms"
@@ -42,6 +43,7 @@ func fullServer(t *testing.T) *sdkmcp.Server {
 		genai.New(nil),
 		luaplugins.New(t.TempDir(), nil),
 		mqtt.New(mqtt.Config{}),
+		mcpdebug.New(mcpdebug.Config{}),
 	}
 	reg := module.NewRegistry()
 	for _, m := range mods {
@@ -146,7 +148,7 @@ func TestInstructions_OfModules(t *testing.T) {
 	}
 	defer cs.Close()
 	got := cs.InitializeResult().Instructions
-	if len(got) > 1000 || !strings.Contains(got, "mqtt_messages") || !strings.Contains(got, "mqtt_connections") {
+	if len(got) > 1000 || !strings.Contains(got, "mqtt_messages") || !strings.Contains(got, "mqtt_connections") || !strings.Contains(got, "mcp_problems") {
 		t.Errorf("%d bytes of instructions: %s", len(got), got)
 	}
 }

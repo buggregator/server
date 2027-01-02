@@ -2,6 +2,7 @@ package mcptap
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -160,4 +161,29 @@ func wordName(word string) string {
 		dir = path.Dir(dir)
 	}
 	return name
+}
+
+// Program is the name of a program without its folder and .exe.
+func Program(path string) string { return baseName(path) }
+
+// NameOf names a server by its command.
+func NameOf(command, environ []string) string {
+	return nameOf(command, newHider(environ, false).text)
+}
+
+// Shown is a command as a person may see it, without the secrets in it and in
+// these variables.
+func Shown(command, environ []string) []string { return newHider(environ, false).command(command) }
+
+// Recorded tells under which name and project the command of an agent's
+// settings is recorded; ok is false when mcp-tap does not stand in it.
+func Recorded(command []string) (name, project string, ok bool) {
+	if len(command) < 3 || command[1] != "mcp-tap" {
+		return "", "", false
+	}
+	o, _ := parse(command[2:], io.Discard)
+	if o == nil {
+		return "", "", false
+	}
+	return o.name, o.project, true
 }

@@ -33,6 +33,7 @@ var ReadTools = []string{
 	"genai_calls_list", "genai_call_get", "genai_chats_list", "genai_chat_get", "genai_stats",
 	"xdebug_traces", "xdebug_trace_summary", "xdebug_trace_calls", "xdebug_trace_call",
 	"mqtt_messages", "mqtt_topics", "mqtt_connections",
+	"mcp_problems", "mcp_calls", "mcp_call", "mcp_servers", "mcp_wait",
 }
 
 // MakeReadOnly removes the write tools from the server.

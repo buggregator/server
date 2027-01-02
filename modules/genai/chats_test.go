@@ -442,6 +442,21 @@ chat
 chat
   4 first: u E => a F
 `},
+		{"only what is new, then the whole history", []*Call{
+			with(turnCall("1", 0, "c toolu_01 find", "s sys", "u A"), func(c *Call) { c.ResponseID = "m1" }),
+			with(turnCall("2", 10, "a D", "s sys", "r toolu_01 C", "u Tool loaded."), func(c *Call) {
+				c.ResponseID, c.Detail.Params = "m2", object{"previous_message_id": "m1"}
+			}),
+			with(turnCall("3", 20, "a F", "s sys", "u E"), func(c *Call) {
+				c.ResponseID, c.Detail.Params = "m3", object{"previous_message_id": "m2"}
+			}),
+			turnCall("4", 30, "a H", "s sys", "u A", "c toolu_01 find", "r toolu_01 C", "u Tool loaded.", "a D", "u E", "a F", "u G"),
+		}, `chat
+  1 first: s sys, u A => c toolu_01 find
+  2<1 next: r toolu_01 C, u Tool loaded. => a D
+  3<2 next: u E => a F
+  4<3 next: u G => a H
+`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

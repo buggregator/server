@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/testport"
 	"github.com/buggregator/server/v2/modules/proxy"
 )
 
@@ -166,9 +167,7 @@ func TestReplay_ShowsRedirectsAndFailures(t *testing.T) {
 	if res, _ := replay(t, env, proxied(t, env, "GET", up.URL+"/redirect", nil, ""), ""); res.StatusCode != 302 {
 		t.Fatalf("a redirect was followed: %+v", res)
 	}
-	dead := httptest.NewServer(nil)
-	uuid := proxied(t, env, "GET", dead.URL+"/", nil, "")
-	dead.Close()
+	uuid := proxied(t, env, "GET", "http://"+testport.Nobody+"/", nil, "")
 	if res, _ := replay(t, env, uuid, ""); res.Error == "" || res.StatusCode != 0 || res.UUID == "" {
 		t.Fatalf("no answer: %+v", res)
 	}

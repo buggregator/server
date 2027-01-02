@@ -13,6 +13,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/app"
 	mcpserver "github.com/buggregator/server/v2/internal/mcp"
+	"github.com/buggregator/server/v2/internal/mcpcli"
 	"github.com/buggregator/server/v2/internal/mcptap"
 	"github.com/buggregator/server/v2/internal/metrics"
 	"github.com/buggregator/server/v2/internal/module"
@@ -54,8 +55,13 @@ func main() {
 		return
 	}
 
+	// "buggregator mcp attach", "detach", "repeat"; any other word is an error.
+	if len(os.Args) > 2 && os.Args[1] == "mcp" {
+		os.Exit(mcpcli.Command(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, version))
+	}
+
 	// MCP proxy subcommand: "buggregator mcp" bridges stdio to the running instance.
-	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		socketPath := os.Getenv("MCP_SOCKET_PATH")
 		if socketPath == "" {
 			socketPath = "/tmp/buggregator-mcp.sock"
@@ -288,11 +294,14 @@ func run() bool {
 	if enabled.IsEnabled("mcp-debug") {
 		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug, cfg.Auth.Enabled))
 		defer mcpDebugMod.Close()
+		if genaiMod != nil {
+			mcpDebugMod.WatchModels(genaiMod)
+		}
 		registry.Register(mcpDebugMod)
 	}
 	// MQTT: apps reach their broker through us.
 	if enabled.IsEnabled("mqtt") {
-		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages})
+		mqttMod := mqtt.New(mqtt.Config{Addr: cfg.MQTT.Addr, Upstream: cfg.MQTT.Upstream, Project: cfg.MQTT.Project, MaxMessages: cfg.MQTT.MaxMessages, MaxSizeMB: *cfg.MQTT.MaxSizeMB})
 		defer mqttMod.Close()
 		registry.Register(mqttMod)
 	}

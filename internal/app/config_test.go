@@ -54,8 +54,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 	t.Run("all enabled by default", func(t *testing.T) {
 		cfg := ModulesConfig{}
 		types := cfg.EnabledTypes()
-		if len(types) != 15 {
-			t.Errorf("len = %d, want 15", len(types))
+		if len(types) != 16 {
+			t.Errorf("len = %d, want 16", len(types))
 		}
 	})
 
@@ -63,8 +63,8 @@ func TestModulesConfig_EnabledTypes(t *testing.T) {
 		f := false
 		cfg := ModulesConfig{Sentry: &f, SMTP: &f}
 		types := cfg.EnabledTypes()
-		if len(types) != 13 {
-			t.Errorf("len = %d, want 13", len(types))
+		if len(types) != 14 {
+			t.Errorf("len = %d, want 14", len(types))
 		}
 		for _, typ := range types {
 			if typ == "sentry" || typ == "smtp" {
@@ -277,7 +277,7 @@ mqtt: {addr: "127.0.0.1:18830", upstream: " mosquitto:1883 "}
 	if c := cfg.MCPDebug; c.Forward != "any" || c.Content != "names" || c.SlowMs != 5000 || *c.MaxCalls != 0 || *c.MaxSizeMB != 256 || !*c.Trace || *c.Repeat || len(c.Servers) != 2 || c.Servers[0].Content != "names" || c.Servers[1].Content != "keep" {
 		t.Errorf("mcp_debug = %+v", c)
 	}
-	if cfg.MQTT != (MQTTConfig{Addr: "127.0.0.1:18830", Upstream: "mosquitto:1883", Project: "default", MaxMessages: 1000}) || cfg.ListenPorts()["mqtt"] != 18830 {
+	if c := cfg.MQTT; c.Addr != "127.0.0.1:18830" || c.Upstream != "mosquitto:1883" || c.Project != "default" || c.MaxMessages != 1000 || *c.MaxSizeMB != 128 || cfg.ListenPorts()["mqtt"] != 18830 {
 		t.Errorf("mqtt = %+v, ports %v", cfg.MQTT, cfg.ListenPorts())
 	}
 	// The port is not offered when nothing can be passed on.
@@ -433,7 +433,7 @@ func TestModulesConfig_Disable(t *testing.T) {
 		t.Error("xdebug-trace should be disabled")
 	}
 	types := cfg.Modules.EnabledTypes()
-	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 14 {
+	if strings.Contains(strings.Join(types, ","), "xdebug-trace") || len(types) != 15 {
 		t.Errorf("EnabledTypes = %v", types)
 	}
 }

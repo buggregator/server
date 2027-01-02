@@ -54,18 +54,29 @@ func TestFromHTML(t *testing.T) {
 }
 
 // A broken mail must not stall the list: reading it takes time in proportion
-// to its size. Quadratic, one of these takes minutes.
+// to its size. Eight times the text takes about 8 times as long, and would take
+// 64 times if quadratic. Seconds alone say nothing on a busy machine.
 func TestFromHTML_BrokenIsFast(t *testing.T) {
-	const size = 2 << 20
+	const small, times = 16 << 10, 8
 	for _, tc := range []struct{ open, unit string }{
 		{"<style>", "</a "}, {"<style>", "</stylex "}, {"<script>", "</"}, {"", "<"}, {"", "</ "}, {"", "<!--"}, {"", "<a "},
 		{"<div hidden>", "<div>"}, {"", `<p style="`}, {"", "&"}, {"<i ", ` style="`},
 		{"", "<p hidden>"}, {"<td hidden>", "<table>"}, {"", "<pre>\n"},
 	} {
-		start := time.Now()
-		FromHTML(tc.open+strings.Repeat(tc.unit, size/len(tc.unit)), 4000)
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%s%s…: %s", tc.open, tc.unit, d)
+		// The fastest of some runs, the two sizes in turn: the one that other
+		// programs disturbed least.
+		fastest := [2]time.Duration{time.Hour, time.Hour}
+		for range 7 {
+			for i, size := range []int{small, small * times} {
+				s := tc.open + strings.Repeat(tc.unit, size/len(tc.unit))
+				start := time.Now()
+				FromHTML(s, 4000)
+				fastest[i] = min(fastest[i], time.Since(start))
+			}
+		}
+		// Under 10 ms no quadratic fault hides, only the noise of the clock.
+		if fastest[1] > 10*time.Millisecond && fastest[1] > 3*times*fastest[0] {
+			t.Errorf("%s%s…: %s, and %s for %d times the text", tc.open, tc.unit, fastest[0], fastest[1], times)
 		}
 	}
 }

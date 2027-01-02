@@ -28,7 +28,18 @@ func fromMillis(ms int64) time.Time {
 }
 
 // store records a batch in one transaction. The queue calls it, one at a time.
+// Where the slice was smaller than what came, more of them follow at once: what
+// comes meanwhile waits in the queue, which drops what it cannot hold.
 func (m *Module) store(frames []frame) {
+	m.write(frames)
+	for m.rec.debt > repayFrom {
+		time.Sleep(repayPause)
+		m.write([]frame{{at: time.Now()}})
+	}
+	m.goOn()
+}
+
+func (m *Module) write(frames []frame) {
 	ctx := context.Background()
 	err := func() error {
 		tx, err := m.db.BeginTx(ctx, nil)
@@ -40,6 +51,14 @@ func (m *Module) store(frames []frame) {
 		for _, f := range frames {
 			if f.clear != nil {
 				m.rec.clear(f.clear.project)
+				continue
+			}
+			if f.aging != nil {
+				m.rec.goneTo = max(m.rec.goneTo, f.aging.before.UnixMilli()-1)
+				if f.aging.begins {
+					continue
+				}
+				m.rec.cutoff, m.rec.aged = f.aging.before, m.rec.aged || f.aging.rows > 0
 				continue
 			}
 			m.take(f)
@@ -63,15 +82,13 @@ func (m *Module) store(frames []frame) {
 	if err != nil {
 		m.queue.Lost(len(frames))
 		slog.Warn("mqtt: packets are not stored", "err", err)
-		return
 	}
-	m.goOn()
 }
 
 // goOn has the next slice deleted also when nothing else comes. After a batch
 // that failed the next packet does it.
 func (m *Module) goOn() {
-	if len(m.rec.purges) == 0 || m.queue == nil || m.goesOn.Swap(true) {
+	if m.rec.failed || !m.rec.left() || m.queue == nil || m.goesOn.Swap(true) {
 		return
 	}
 	// The pause is for other writers: in a hurry the queue makes none.
@@ -98,7 +115,10 @@ func (m *Module) take(f frame) {
 // clients, links, topics, subscriptions and updates are written with the next
 // batch.
 func (r *recorder) saved(ok bool) {
-	r.tx = nil
+	r.tx, r.failed = nil, !ok
+	if !ok {
+		r.debt = 0
+	}
 	for _, m := range r.messages {
 		m.body, m.props, m.stored = nil, "", true
 	}
@@ -117,7 +137,7 @@ func (r *recorder) saved(ok bool) {
 		for l := range r.dirtyLinks {
 			l.trimmed = false
 		}
-		c.goneClients, c.goneTopics, c.cleared = r.goneClients, r.goneTopics, r.cleared
+		c.goneClients, c.goneTopics, c.cleared, c.aged = r.goneClients, r.goneTopics, r.cleared, r.aged
 		c.updates = updates{acks: newest(r.acks), heard: newest(r.heard), subs: newest(r.subs), wills: newest(r.updates.wills), cuts: newest(r.cuts)}
 	}
 	r.changes = c
@@ -149,7 +169,7 @@ func insert(table, columns string) string {
 var (
 	saveClient = upsert("mqtt_clients", "id, project, name, version, login, transport, source, online, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at")
 	saveLink   = upsert("mqtt_links", "id, client_id, addr, transport, version, login, keep_alive, clean, will_topic, will_body, will_qos, will_retain, will_sent_at, connected_at, ended_at, ended_by, end_code, end_reason, last_packet_at, pings, last_ping_at, ack_n, ack_us, session")
-	saveTopic  = upsert("mqtt_topics", "id, project, name, count, bytes, retained, first_at, last_at, last_id, last_start, last_kind, last_size, last_qos, last_client")
+	saveTopic  = upsert("mqtt_topics", "id, project, name, count, bytes, retained, first_at, last_at, last_id, last_start, last_kind, last_size, last_qos, last_client, used_at")
 
 	addMessage = insert("mqtt_messages", "id, topic_id, n, at, client_id, by, qos, retain, kind, size, heard, start, props, body")
 	addPacket  = insert("mqtt_packets", "id, client_id, n, link_id, at, dir, type, message_id, topic_id, qos, retain, again, size, code, ack_us, bad, sure, head, info")
@@ -250,9 +270,11 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 			last = &message{}
 		}
 		s.exec(saveTopic, t.id, r.project, t.name, t.count, t.bytes, t.retainedID, millis(t.first), millis(t.last),
-			last.id, last.start, last.kind, last.size, last.qos, last.sender())
+			last.id, last.start, last.kind, last.size, last.qos, last.sender(), orZero(t.used))
 	}
+	added := int64(0)
 	for _, m := range r.messages {
+		added += m.weight()
 		var from any
 		if m.client != nil {
 			from = m.client.id
@@ -267,6 +289,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		if p.link.client.gone {
 			continue
 		}
+		added += p.weight()
 		var message, topic, ack any
 		if p.message != nil {
 			message = p.message.id
@@ -290,6 +313,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		s.exec(`UPDATE mqtt_links SET will_sent_at = ? WHERE id = ?`, millis(l.willSent), l.id)
 	}
 	for _, p := range r.cuts {
+		added += int64(len(`{"error":""}`) + len(mqttwire.ErrCut.Error()))
 		s.exec(`UPDATE mqtt_packets SET bad = 1, info = json_set(CASE info WHEN '' THEN '{}' ELSE info END, '$.error', ?) WHERE id = ?`, mqttwire.ErrCut.Error(), p.id)
 	}
 	for _, b := range r.subs {
@@ -303,7 +327,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		}
 		s.sub(b)
 	}
-	r.trim(s)
+	r.trim(s, added)
 	return s.err
 }
 
@@ -311,76 +335,75 @@ func (s *statements) sub(b sub) {
 	s.exec(`INSERT OR REPLACE INTO mqtt_subs (link_id, filter, qos, granted, at) VALUES (?, ?, ?, ?, ?)`, b.link.id, b.filter, b.qos, orNil(b.granted), millis(b.at))
 }
 
-// wipe deletes the rows of a project. Those of open connections are written
-// again: clear has marked them, but for the subscriptions.
+// wipe deletes the topics and clients of a project. Those who are connected are
+// written again, as new ones: clear has marked them and their links.
 func (r *recorder) wipe(s *statements, project string) {
-	const clients = `(SELECT id FROM mqtt_clients WHERE ? IN ('', project))`
-	// Messages and packets are left to purge: clear gives who stays a new id.
+	// The rest is left to purge: clear gives who stays a new id.
 	s.each(`SELECT id, 0 FROM mqtt_topics WHERE ? IN ('', project)`, func(id, _ int64) bool {
-		r.purges[owner{id: id}] = math.MaxInt64
+		r.purges[owner{kindMessages, id}] = math.MaxInt64
 		return true
 	}, project)
 	s.each(`SELECT id, 0 FROM mqtt_clients WHERE ? IN ('', project)`, func(id, _ int64) bool {
-		r.purges[owner{client: true, id: id}] = math.MaxInt64
+		r.purgeClient(id)
 		return true
 	}, project)
 	s.exec(`DELETE FROM mqtt_topics WHERE ? IN ('', project)`, project)
-	s.exec(`DELETE FROM mqtt_subs WHERE link_id IN (SELECT id FROM mqtt_links WHERE client_id IN `+clients+`)`, project)
-	s.exec(`DELETE FROM mqtt_links WHERE client_id IN `+clients, project)
 	s.exec(`DELETE FROM mqtt_clients WHERE ? IN ('', project)`, project)
-	if project != "" && project != r.project {
-		return
-	}
-	for l := range r.online {
-		for _, b := range l.filters {
-			s.sub(b)
-		}
-	}
 }
 
-// What one batch deletes of messages at most: other writers wait for it.
-const (
-	purgeRows  = 5000
-	purgeBytes = 64 << 20
-)
+// purgeClient leaves all rows of a client to purge.
+func (r *recorder) purgeClient(id int64) {
+	r.purges[owner{kindPackets, id}] = math.MaxInt64
+	r.purges[owner{kindLinks, id}] = math.MaxInt64
+}
 
-// purge deletes a slice of the messages and packets that are over the cap or
-// without an owner, those of the topics of this batch first.
-func (r *recorder) purge(s *statements) {
-	rows, bytes := 0, int64(0)
-	left := func() bool { return s.err == nil && rows < purgeRows && bytes < purgeBytes }
+// left tells whether there is more to delete, for the batches to come.
+func (r *recorder) left() bool { return len(r.purges) > 0 || r.over || !r.cutoff.IsZero() }
+
+// purge deletes a slice of the rows that are over the cap of their owner or
+// have none any more, those of the topics and clients of this batch first.
+func (r *recorder) purge(s *statements, gone *slice) {
+	left := func() bool { return s.err == nil && !gone.full() }
 	of := func(o owner, upTo int64) {
-		rest, query := `mqtt_messages WHERE topic_id = ? AND n <= ?`, `SELECT n, size FROM `
-		if o.client {
-			rest, query = `mqtt_packets WHERE client_id = ? AND n <= ?`, `SELECT n, 0 FROM `
-		}
-		rows++ // looking costs too
+		t := tables[o.kind]
+		rest := t.name + ` WHERE ` + t.owner + ` = ? AND ` + t.n + ` <= ?`
+		gone.rows++ // looking costs too
 		last, all := int64(-1), true
-		s.each(query+rest+` ORDER BY n`, func(n, size int64) bool {
+		s.each(`SELECT `+t.n+`, `+t.weight+` FROM `+rest+` ORDER BY `+t.n, func(n, weight int64) bool {
 			if !left() {
 				all = false
 				return false
 			}
 			last = n
-			rows++
-			bytes += min(size, maxStored)
+			gone.add(o.kind, weight)
 			return true
 		}, o.id, upTo)
 		if last >= 0 {
+			if o.kind == kindLinks {
+				s.exec(`DELETE FROM mqtt_subs WHERE link_id IN (SELECT id FROM `+rest+`)`, o.id, last)
+			}
 			s.exec(`DELETE FROM `+rest, o.id, last)
 		}
 		if all {
 			r.purged = append(r.purged, o)
 		}
 	}
+	var first []owner
 	for t := range r.dirtyTopics {
 		if over := t.count - int64(r.caps.messages); over > 0 {
-			r.purges[owner{id: t.id}] = over
+			first = append(first, owner{kindMessages, t.id})
+			r.purges[first[len(first)-1]] = over
 		}
 	}
-	for t := range r.dirtyTopics {
-		if upTo := r.purges[owner{id: t.id}]; upTo > 0 && left() {
-			of(owner{id: t.id}, upTo)
+	for c := range r.dirtyClients {
+		if over := c.packets - int64(r.caps.packets); over > 0 && !c.gone {
+			first = append(first, owner{kindPackets, c.id})
+			r.purges[first[len(first)-1]] = over
+		}
+	}
+	for _, o := range first {
+		if left() {
+			of(o, r.purges[o])
 		}
 	}
 	tried := r.purged
@@ -395,13 +418,11 @@ func (r *recorder) purge(s *statements) {
 }
 
 // trim deletes what is over the caps, in the transaction that adds.
-func (r *recorder) trim(s *statements) {
-	r.purge(s)
-	for c := range r.dirtyClients {
-		if over := c.packets - int64(r.caps.packets); over > 0 && !c.gone {
-			s.exec(`DELETE FROM mqtt_packets WHERE client_id = ? AND n <= ?`, c.id, over)
-		}
-	}
+func (r *recorder) trim(s *statements, added int64) {
+	gone, started := r.nextSlice(added), time.Now()
+	r.purge(s, gone)
+	r.shrink(s, gone, added)
+	r.paced(gone, time.Since(started))
 	for l := range r.dirtyLinks {
 		if c := l.client; !c.gone && c.links > int64(r.caps.links) && !l.trimmed {
 			l.trimmed = true
@@ -413,16 +434,13 @@ func (r *recorder) trim(s *statements) {
 	r.deleteGone(s)
 }
 
-// deleteGone deletes the topics and clients that forget has dropped. The
-// messages of a topic are left to purge, its name is free at once.
+// deleteGone deletes the topics and clients that forget has dropped. Their rows
+// are left to purge, their names are free at once.
 func (r *recorder) deleteGone(s *statements) {
 	for _, id := range r.goneTopics {
 		s.exec(`DELETE FROM mqtt_topics WHERE id = ?`, id)
 	}
 	for _, id := range r.goneClients {
-		s.exec(`DELETE FROM mqtt_packets WHERE client_id = ?`, id)
-		s.exec(`DELETE FROM mqtt_subs WHERE link_id IN (SELECT id FROM mqtt_links WHERE client_id = ?)`, id)
-		s.exec(`DELETE FROM mqtt_links WHERE client_id = ?`, id)
 		s.exec(`DELETE FROM mqtt_clients WHERE id = ?`, id)
 	}
 }
@@ -466,44 +484,61 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	// Messages and packets whose owner went before them. Each step finds the
-	// next owner in the index, so that not all rows are read.
-	for client, q := range map[bool]string{false: `mqtt_messages topic_id mqtt_topics`, true: `mqtt_packets client_id mqtt_clients`} {
-		f := strings.Fields(q)
-		if err := each(ctx, db, strings.NewReplacer("ROWS", f[0], "OWNER", f[1], "LIST", f[2]).Replace(`WITH RECURSIVE k(id) AS (SELECT MIN(OWNER) FROM ROWS UNION ALL
+	stored, err := storedBytes(ctx, db)
+	if err != nil {
+		return err
+	}
+	r.setOver(stored)
+	// Rows whose owner went before them. Each step finds the next owner in the
+	// index, so that not all rows are read.
+	for k, t := range tables {
+		list := "mqtt_clients"
+		if kind(k) == kindMessages {
+			list = "mqtt_topics"
+		}
+		if err := each(ctx, db, strings.NewReplacer("ROWS", t.name, "OWNER", t.owner, "LIST", list).Replace(`WITH RECURSIVE k(id) AS (SELECT MIN(OWNER) FROM ROWS UNION ALL
 			SELECT (SELECT MIN(OWNER) FROM ROWS WHERE OWNER > k.id) FROM k WHERE k.id IS NOT NULL)
 			SELECT id FROM k WHERE id > ? AND id NOT IN (SELECT id FROM LIST)`), 0, func(rows *sql.Rows) error {
 			var id int64
 			err := rows.Scan(&id)
-			r.purges[owner{client: client, id: id}] = math.MaxInt64
+			r.purges[owner{kind(k), id}] = math.MaxInt64
 			return err
 		}); err != nil {
 			return err
 		}
 	}
-	if err := db.QueryRowContext(ctx, `SELECT MAX(COALESCE((SELECT MAX(id) FROM mqtt_clients), 0), COALESCE((SELECT MAX(client_id) FROM mqtt_packets), 0)), COALESCE((SELECT MAX(id) FROM mqtt_links), 0),
+	if err := db.QueryRowContext(ctx, `SELECT MAX(COALESCE((SELECT MAX(id) FROM mqtt_clients), 0), COALESCE((SELECT MAX(client_id) FROM mqtt_packets), 0), COALESCE((SELECT MAX(client_id) FROM mqtt_links), 0)), COALESCE((SELECT MAX(id) FROM mqtt_links), 0),
 		MAX(COALESCE((SELECT MAX(id) FROM mqtt_topics), 0), COALESCE((SELECT MAX(topic_id) FROM mqtt_messages), 0)), COALESCE((SELECT MAX(id) FROM mqtt_messages), 0), COALESCE((SELECT MAX(id) FROM mqtt_packets), 0)`).
 		Scan(&r.lastClient, &r.lastLink, &r.lastTopic, &r.lastMessage, &r.lastPacket); err != nil {
 		return err
 	}
+	// Rows that are gone had ids that others still have.
+	var lastClient, lastLink, lastTopic, lastMessage, lastPacket int64
+	if err := db.QueryRowContext(ctx, `SELECT last_client, last_link, last_topic, last_message, last_packet FROM mqtt_total`).
+		Scan(&lastClient, &lastLink, &lastTopic, &lastMessage, &lastPacket); err != nil {
+		return err
+	}
+	r.lastClient, r.lastLink, r.lastTopic = max(r.lastClient, lastClient), max(r.lastLink, lastLink), max(r.lastTopic, lastTopic)
+	r.lastMessage, r.lastPacket = max(r.lastMessage, lastMessage), max(r.lastPacket, lastPacket)
 	if err := each(ctx, db, `SELECT id, name, version, login, since, broke, links, third_at, sent, recv, refused, breaks, packets, first_at, last_at
 		FROM mqtt_clients WHERE project = ?`, r.project, func(rows *sql.Rows) error {
 		c := &client{}
 		var since, third, first, last int64
 		err := rows.Scan(&c.id, &c.name, &c.version, &c.login, &since, &c.broke, &c.links, &third, &c.sent, &c.recv, &c.refused, &c.breaks, &c.packets, &first, &last)
 		c.since, c.first, c.last, c.began[2] = fromMillis(since), fromMillis(first), fromMillis(last), fromMillis(third)
+		c.used = fromMillis(max(since, last))
 		r.clients[c.name] = c
 		return err
 	}); err != nil {
 		return err
 	}
-	return each(ctx, db, `SELECT id, name, count, bytes, retained, first_at, last_at, last_id, last_start, last_kind, last_size, last_qos, last_client
+	return each(ctx, db, `SELECT id, name, count, bytes, retained, first_at, last_at, last_id, last_start, last_kind, last_size, last_qos, last_client, used_at
 		FROM mqtt_topics WHERE project = ?`, r.project, func(rows *sql.Rows) error {
 		t, last := &topic{}, &message{stored: true}
-		var firstAt, lastAt int64
+		var firstAt, lastAt, usedAt int64
 		var from string
-		err := rows.Scan(&t.id, &t.name, &t.count, &t.bytes, &t.retainedID, &firstAt, &lastAt, &last.id, &last.start, &last.kind, &last.size, &last.qos, &from)
-		t.first, t.last, t.lastMessage = fromMillis(firstAt), fromMillis(lastAt), last
+		err := rows.Scan(&t.id, &t.name, &t.count, &t.bytes, &t.retainedID, &firstAt, &lastAt, &last.id, &last.start, &last.kind, &last.size, &last.qos, &from, &usedAt)
+		t.first, t.last, t.used, t.lastMessage = fromMillis(firstAt), fromMillis(lastAt), fromMillis(max(usedAt, lastAt)), last
 		if from != "" {
 			last.client = &client{name: from}
 		}

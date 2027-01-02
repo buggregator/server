@@ -32,6 +32,7 @@ type frame struct {
 	end    *ending
 	ours   bool // the packet is an answer of Buggregator, not of the broker
 	clear  *clearing
+	aging  *aging
 
 	cut bool // the last PUBLISH of dir ended half way
 	dir mqttwire.Direction

@@ -72,7 +72,11 @@ func (r *Registry) Init(db *sql.DB, mux *http.ServeMux, store event.Store) error
 		}
 
 		if pm := m.PreviewMapper(); pm != nil {
-			r.previews.Register(m.Type(), pm)
+			eventType := m.Type()
+			if t, ok := m.(EventTyper); ok {
+				eventType = t.EventType()
+			}
+			r.previews.Register(eventType, pm)
 		}
 	}
 

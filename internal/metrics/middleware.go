@@ -41,13 +41,17 @@ func HTTPMiddleware(next http.Handler, m *Collector) http.Handler {
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, statusCode: 200}
 
+		// Deferred: a handler that breaks its answer off panics with
+		// http.ErrAbortHandler, and that request counts too.
+		defer func() {
+			duration := time.Since(start).Seconds()
+			path := normalizePath(r.URL.Path)
+
+			m.HTTPRequestsTotal.WithLabelValues(r.Method, path, fmt.Sprintf("%d", rw.statusCode)).Inc()
+			m.HTTPRequestDuration.WithLabelValues(r.Method, path).Observe(duration)
+		}()
+
 		next.ServeHTTP(rw, r)
-
-		duration := time.Since(start).Seconds()
-		path := normalizePath(r.URL.Path)
-
-		m.HTTPRequestsTotal.WithLabelValues(r.Method, path, fmt.Sprintf("%d", rw.statusCode)).Inc()
-		m.HTTPRequestDuration.WithLabelValues(r.Method, path).Observe(duration)
 	})
 }
 

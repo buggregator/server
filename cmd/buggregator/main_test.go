@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // TestMain runs the server itself when a test starts this binary as one.
@@ -94,12 +97,7 @@ func TestProxyModuleOffLeavesItsPort(t *testing.T) {
 	})
 
 	t.Run("off", func(t *testing.T) {
-		free, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := free.Addr().String()
-		free.Close()
+		addr := testport.Hold(t)
 		cmd, out := start(t, addr, "ray")
 		exited := make(chan struct{})
 		go func() { _ = cmd.Wait(); close(exited) }()
@@ -131,4 +129,98 @@ func TestProxyModuleOffLeavesItsPort(t *testing.T) {
 		}
 		t.Fatal("the server did not answer in 30 s")
 	})
+}
+
+// «buggregator mcp» alone is the bridge to the socket; a word after it is a
+// command, and an unknown one an error.
+func TestMCPWords(t *testing.T) {
+	dir, err := os.MkdirTemp("", "b") // short: a socket's path is
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := dir + "/s"
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, "from the socket")
+			c.Close()
+		}
+	}()
+	for _, tt := range []struct {
+		args []string
+		code int
+		out  string
+	}{
+		{[]string{"mcp"}, 0, "from the socket"},
+		{[]string{"mcp", "atach", "claude"}, 2, `Unknown command: buggregator mcp "atach"`},
+		{[]string{"mcp", "--help"}, 0, "buggregator mcp attach claude"},
+	} {
+		cmd := exec.Command(os.Args[0], tt.args...)
+		cmd.Env = append(os.Environ(), "BUGGREGATOR_TEST_MAIN=1", "MCP_SOCKET_PATH="+socket, "HOME="+dir)
+		// Open until the program ends, as a client keeps it.
+		if _, err := cmd.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := cmd.CombinedOutput()
+		if code := cmd.ProcessState.ExitCode(); code != tt.code || !strings.Contains(string(out), tt.out) {
+			t.Errorf("%v: %d %s", tt.args, code, out)
+		}
+	}
+}
+
+// The bridge waits for an answer after the end of its input, and Ctrl+C ends it
+// at once all the same.
+func TestMCPBridge_CtrlC(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Ctrl+C for another process")
+	}
+	dir, err := os.MkdirTemp("", "b") // short: a socket's path is
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := net.Listen("unix", dir+"/s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	cmd := exec.Command(os.Args[0], "mcp")
+	cmd.Env = append(os.Environ(), "BUGGREGATOR_TEST_MAIN=1", "MCP_SOCKET_PATH="+dir+"/s", "HOME="+dir)
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Read(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		t.Fatalf("it did not wait for the answer: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still there after Ctrl+C")
+	}
 }

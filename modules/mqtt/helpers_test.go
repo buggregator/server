@@ -16,6 +16,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/mqttwire"
 	"github.com/buggregator/server/v2/internal/storage"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 func wire(first byte, body ...[]byte) []byte {
@@ -88,7 +89,7 @@ type broker struct {
 
 func newBroker(t *testing.T) *broker {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", testport.Hold(t))
 	if err != nil {
 		t.Fatal(err)
 	}

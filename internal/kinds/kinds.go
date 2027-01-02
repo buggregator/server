@@ -38,6 +38,7 @@ var sources = []struct{ module, kind, table, project, query, where string }{
 	{"sentry", "crons", "cron_monitors", "project_id", `COUNT(*), MAX(last_checkin_at)`, ""},
 	{"genai", "llm", "genai_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`, ""},
 	{"mcp-debug", "mcp", "mcp_calls", "project", `COUNT(*), MAX(started_at) / 1000.0`, "service = 0"},
+	{"mqtt", "mqtt", "mqtt_clients", "project", `COUNT(*), MAX(last_at) / 1000.0`, ""},
 }
 
 // Register adds GET /api/kinds; enabled tells whether a module is on, protect
@@ -77,8 +78,9 @@ func List(ctx context.Context, db *sql.DB, enabled func(module string) bool, pro
 		out = append(out, k)
 	}
 
-	// The cards of MQTT clients are not counted beside the clients.
-	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "type != 'mqtt'", project)
+	// The kind mcp is the calls, below: the cards of the failed ones are not
+	// counted beside them, nor those of MQTT clients beside the clients.
+	feed, err := read(ctx, db, "events", "project", "type", "COUNT(*), MAX(timestamp)", "type NOT IN ('mcp', 'mqtt')", project)
 	if err != nil {
 		return nil, err
 	}

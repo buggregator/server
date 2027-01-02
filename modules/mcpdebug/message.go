@@ -215,6 +215,26 @@ func (r *result) text() string {
 	return strings.Join(texts, "\n")
 }
 
+// chars is how many characters a model reads: those of the texts, else of the
+// structure.
+func (r *result) chars() int {
+	if n := utf8.RuneCountInString(r.text()); n > 0 || string(r.Structured) == "null" {
+		return n
+	}
+	return utf8.RuneCount(r.Structured)
+}
+
+// failed: the message says that a request went wrong.
+func (m *message) failed() bool {
+	if !m.isAnswer() || m.Error != nil {
+		return m.isAnswer()
+	}
+	var res struct {
+		IsError bool `json:"isError"`
+	}
+	return json.Unmarshal(m.Result, &res) == nil && res.IsError
+}
+
 // readTraceparent takes the ids out of a W3C traceparent.
 func readTraceparent(v string) (trace, span string) {
 	parts := strings.Split(strings.ToLower(strings.TrimSpace(v)), "-")

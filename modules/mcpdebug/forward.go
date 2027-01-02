@@ -2,6 +2,7 @@ package mcpdebug
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,7 +167,13 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	out := http.NewResponseController(w)
 	_ = out.Flush() // an open stream may say nothing for long
 
-	events := &sseReader{event: func(data kept) { safely(func() { l.fromServer(data) }) }}
+	left := false // the agent closed the exchange: of what comes then only a failure counts
+	record := func(data kept) {
+		if !left || slices.ContainsFunc(readMessages(data.body), (*message).failed) {
+			safely(func() { l.fromServer(data) })
+		}
+	}
+	events := &sseReader{event: record}
 	isStream := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	gate := &endpointGate{open: !isStream || r.Method != http.MethodGet}
 	gate.rewrite = func(named string) (string, error) {
@@ -176,6 +184,20 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		return mapped, err
 	}
 	var whole kept
+	// wholeRead records an answer that is no stream.
+	wholeRead := func() {
+		if !isStream && whole.size > 0 {
+			whole = unpacked(whole, resp.Header.Get("Content-Encoding"))
+			record(whole)
+		}
+	}
+	// refusal is what an error over HTTP says, as far as it came.
+	refusal := func() string {
+		if resp.StatusCode < 400 {
+			return ""
+		}
+		return cmp.Or(strings.TrimSpace(string(whole.body[:min(len(whole.body), maxBody)])), resp.Status)
+	}
 	buf := make([]byte, 32<<10)
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -189,40 +211,40 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 				_ = out.Flush()
 				return
 			}
-			if _, err := w.Write(chunk); err != nil {
-				by = byAgent
-				return
+			_, err := w.Write(chunk)
+			if err == nil {
+				_ = out.Flush()
 			}
-			_ = out.Flush()
+			left = err != nil
 			if isStream {
 				events.write(buf[:n])
 			} else {
 				whole.add(buf[:n])
+			}
+			if left {
+				wholeRead()
+				by, why = byAgent, refusal()
+				return
 			}
 		}
 		if readErr == nil {
 			continue
 		}
 		_, _ = w.Write(gate.held)
-		if !isStream && whole.size > 0 {
-			whole = unpacked(whole, resp.Header.Get("Content-Encoding"))
-			safely(func() { l.fromServer(whole) })
-		}
 		by = whoEnded()
+		wholeRead()
 		if readErr != io.EOF {
 			why = reason(readErr)
+			if by == byAgent {
+				why = cmp.Or(refusal(), why)
+			}
 			if by == byServer || by == byStop && !isStream { // half a JSON is no answer
 				safely(func() { l.end(by, why) })
 				panic(http.ErrAbortHandler) // the agent sees it broken, too
 			}
 			return
 		}
-		if resp.StatusCode >= 400 {
-			why = strings.TrimSpace(string(whole.body[:min(len(whole.body), maxBody)]))
-			if why == "" {
-				why = resp.Status
-			}
-		}
+		why = refusal()
 		return
 	}
 }

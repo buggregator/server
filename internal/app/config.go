@@ -154,6 +154,9 @@ type MQTTConfig struct {
 	Upstream    string `yaml:"upstream"`
 	Project     string `yaml:"project"`      // default: "default"
 	MaxMessages int    `yaml:"max_messages"` // kept of one topic, default 1000
+	// MaxSizeMB: messages and packets together take this much at most, the
+	// oldest go first; default 128, 0 = no limit.
+	MaxSizeMB *int `yaml:"max_size_mb"`
 }
 
 // On reports whether the port is listened on: an upstream that cannot be used
@@ -543,8 +546,8 @@ type ModulesConfig struct {
 	// GenAI is the LLM inspector: model calls from the HTTP proxy and gen_ai
 	// spans. It is no event type of its own.
 	GenAI *bool `yaml:"genai"`
-	// MCPDebug is the debugger of MCP servers. Its calls are no events, so it is
-	// not in EnabledTypes.
+	// MCPDebug is the debugger of MCP servers. Its calls are no events; it is in
+	// EnabledTypes for the menu.
 	MCPDebug *bool `yaml:"mcp-debug"`
 	// MQTT keeps what apps and an MQTT broker say. Its events are a card per
 	// client, a message is none.
@@ -615,7 +618,7 @@ func (m *ModulesConfig) Disable(moduleType string) {
 
 // EnabledTypes returns a list of enabled module type strings.
 func (m ModulesConfig) EnabledTypes() []string {
-	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai", "mqtt"}
+	all := []string{"sentry", "ray", "var-dump", "inspector", "monolog", "smtp", "sms", "csp", "html", "broadcast", "http-dump", "profiler", "xdebug-trace", "genai", "mcp-debug", "mqtt"}
 	var enabled []string
 	for _, t := range all {
 		if m.IsEnabled(t) {
@@ -890,6 +893,9 @@ func LoadConfig() Config {
 	cfg.MQTT.Project = coalesce(cfg.MQTT.Project, "default")
 	if cfg.MQTT.MaxMessages <= 0 {
 		cfg.MQTT.MaxMessages = 1000
+	}
+	if cfg.MQTT.MaxSizeMB == nil {
+		cfg.MQTT.MaxSizeMB = new(128)
 	}
 
 	// Set shortcuts.

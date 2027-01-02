@@ -63,7 +63,11 @@ tags:
 - name: Traces
   description: Traces from Sentry and OpenTelemetry under a neutral address
 - name: MCP debugger
-  description: Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug)
+  description: >-
+    Calls of agents to MCP servers behind `/mcp/{name}` or `buggregator mcp-tap` (module mcp-debug). Calls are no events. A
+    failure has one, of the type `mcp`, updated in place by its `replace_key`: `mcp:run:<run id>` for a run with a failed
+    call, `mcp:start:<server id>` for a program that ended before its first answer. A call a person makes
+    has none.
 - name: MQTT
   description: >-
     Talks of apps with the MQTT broker behind Buggregator (module mqtt). Messages are no events. Each client has one event,
@@ -1446,7 +1450,7 @@ paths:
       summary: List chats, the last active first.
       description: >-
         A chat is the calls that continue each other. Calls belong together when they carry the same conversation id,
-        when one names the answer of the other (`previous_response_id`), or when the messages of one begin with the
+        when one names the answer of the other (`previous_response_id`, `thread.previous_message_id`), or when the messages of one begin with the
         messages and the answer of the other. The filters take a chat when one of its calls matches; its numbers cover
         all its calls.
       security:
@@ -2252,6 +2256,112 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/problems:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPProblems
+      summary: List what is wrong between agents and MCP servers, each with its proof.
+      description: >-
+        Worked out from what is stored, nobody is asked. What is sure comes first, then `level` `err`, `warn`, `info`, then the last seen.
+        At most 200. Problems a person has hidden are in the list with `muted: true`.
+      security:
+      - authToken: []
+      parameters:
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: server
+        in: query
+        description: The server's `id` or name.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The problems.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPProblem'
+                  meta:
+                    type: object
+                    required:
+                    - calls
+                    - truncated
+                    - left_out
+                    properties:
+                      calls:
+                        type: integer
+                        description: Calls that were looked at, the newest 20,000 at most.
+                      truncated:
+                        type: boolean
+                        description: There are more calls than that, or more than 1,000 failed ones.
+                      left_out:
+                        type: integer
+                        description: Problems over the 200 of the list.
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/problems/mute:
+    post:
+      tags:
+      - MCP debugger
+      operationId: muteMCPProblem
+      summary: Hide a problem, or show it again.
+      description: >-
+        For everybody, until it is taken back or the server is deleted. The problem stays in `GET /api/mcp/problems` and in the tool
+        `mcp_problems`, marked as muted. Showing one again works also when its server is gone.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - key
+              - muted
+              properties:
+                key:
+                  type: string
+                  description: The problem's `key`.
+                muted:
+                  type: boolean
+      responses:
+        '200':
+          description: As it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - key
+                - muted
+                properties:
+                  key:
+                    type: string
+                  muted:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/refresh:
     post:
       tags:
@@ -2647,7 +2757,8 @@ paths:
       operationId: getMCPRunTimeline
       summary: Get a run on one scale of time.
       description: >-
-        Its calls in their order, each followed by what happened inside it. At most 500 rows.
+        Its requests to the model and its calls in their order, each call followed by what happened inside
+        it. At most 500 rows.
       security:
       - authToken: []
       parameters:
@@ -2974,6 +3085,88 @@ paths:
               schema:
                 $ref: '#/components/schemas/MCPStatus'
         '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/wait:
+    get:
+      tags:
+      - MCP debugger
+      operationId: waitForMCPCall
+      summary: Long-poll until a call is over.
+      description: >-
+        For tests: take a time or a cursor of `/api/events/cursor`, let the agent work, then wait with it as `since`. Calls of agents
+        and of persons count, service messages do not. Without `since` a stored call matches at once, the one that ended last. 408 when
+        the timeout passes. An unknown, empty or repeated parameter is 400.
+      security:
+      - authToken: []
+      parameters:
+      - name: server
+        in: query
+        description: The server's `id` or name.
+        schema:
+          type: string
+      - name: tool
+        in: query
+        description: Exact name of the tool, the address of a resource or the name of a prompt.
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: "How it ended. `failed`: `tool_error`, `protocol_error` or `lost`."
+        schema:
+          type: string
+          enum:
+          - failed
+          - ok
+          - tool_error
+          - protocol_error
+          - cancelled
+          - lost
+      - name: project
+        in: query
+        description: Project key.
+        schema:
+          type: string
+      - name: since
+        in: query
+        description: 'Only calls whose end Buggregator stored after this: RFC 3339, unix seconds or milliseconds, or a cursor of `/api/events/cursor`, whose time counts. It hears of the end of a call in a program a moment later.'
+        schema:
+          type: string
+      - name: timeout
+        in: query
+        description: 'How long to wait: a duration (`10s`, `500ms`) or seconds. Capped at 60s.'
+        schema:
+          type: string
+          default: 15s
+      - name: count
+        in: query
+        description: Wait for this many calls. With count the answer is `{"data":[...]}`, without it the call itself.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: The call, or with count the newest calls in the order in which their ends were stored.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/MCPEndedCall'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/MCPEndedCall'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '408':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -11479,16 +11672,23 @@ components:
           type: string
         title:
           type: string
-          description: Names of the called tools.
+          description: >-
+            Names of the called tools. Of a run by `model`, the beginning of the question, at most 300
+            characters with secrets hidden, unless one of its servers is kept without contents.
         by:
           type: string
-          description: "`trace` or `time`: how the calls were found to belong together. `person`: calls of persons, never in one run with those of an agent."
+          description: >-
+            How the calls were found to belong together. `model`: they work on one question to the agent,
+            known from the answers of its model that Buggregator saw. `trace`, `time`: by those. `person`:
+            calls of persons, never in one run with those of an agent. A call may move to a run by `model`
+            when the answer that asked for it is stored later; a run left empty is deleted.
         client:
           $ref: '#/components/schemas/MCPClient'
         project:
           type: string
         started_at:
           type: string
+          description: Of a run by `model`, the first request to the model.
         duration_ms:
           type: integer
         calls_total:
@@ -11507,6 +11707,7 @@ components:
           type:
           - string
           - 'null'
+          description: Of a run by `model`, its chat in `/api/genai/chats/{id}`.
         calls:
           type: array
           description: The newest 50.
@@ -11531,6 +11732,68 @@ components:
           type:
           - string
           - 'null'
+    MCPEndedCall:
+      type: object
+      description: A call that is over. Secrets are hidden as `***`.
+      properties:
+        id:
+          type: string
+        server:
+          type: string
+          description: Its name.
+        method:
+          type: string
+          enum:
+          - tools/call
+          - resources/read
+          - prompts/get
+        tool:
+          type: string
+          description: Name of the tool, address of the resource or name of the prompt.
+        project:
+          type: string
+        source:
+          type: string
+          enum:
+          - agent
+          - form
+          - repeat
+          description: Who made it, as in `MCPCall`.
+        state:
+          type: string
+          enum:
+          - ok
+          - tool_error
+          - protocol_error
+          - cancelled
+          - lost
+        is_error:
+          type: boolean
+          description: "`tool_error`, `protocol_error` or `lost`."
+        error_code:
+          type:
+          - integer
+          - 'null'
+          description: Of a protocol error.
+        duration_ms:
+          type:
+          - integer
+          - 'null'
+          description: Without the time a person was asked.
+        ended_at:
+          type: string
+        arguments:
+          description: As they were sent. Null when contents are not kept.
+        answer:
+          type:
+          - string
+          - 'null'
+          description: Its text, at most 64 KB; the structured content when it has no text. Null when contents are not kept or no answer came.
+        structured:
+          description: The structured content, or null.
+        truncated:
+          type: boolean
+          description: The arguments or the answer are not whole here.
     MCPCall:
       type: object
       properties:
@@ -11643,6 +11906,138 @@ components:
         content:
           type: boolean
           description: "`false`: only names, sizes and times were kept."
+    MCPProblem:
+      type: object
+      required:
+      - key
+      - kind
+      - sure
+      - level
+      - server
+      - method
+      - tool
+      - count
+      - first_at
+      - last_at
+      - call_id
+      - calls
+      - start_id
+      - facts
+      - muted
+      properties:
+        key:
+          type: string
+          description: Opaque. The same problem keeps it; for `POST /api/mcp/problems/mute`.
+        kind:
+          type: string
+          enum:
+          - did_not_start
+          - broke_down
+          - no_answer
+          - stray_output
+          - unreachable
+          - needs_key
+          - failed
+          - unknown_tool
+          - version
+          - big_answer
+          - slow
+          - answered_twice
+          - cancelled
+          - queue
+          - wrong_argument
+          - same_again
+          - costly_unused
+          description: >-
+            `broke_down`: a program answered, then ended with an error. `no_answer`: it runs for over 5 s and has not answered.
+            `stray_output`: it writes to stdout what is no message. `failed`: failed calls with the same error text counted together; another number in the text makes another problem. `version`: of the protocol.
+            `big_answer`: over 50,000 characters, which Claude Code puts into a file. `answered_twice`: the same data as text and as structure.
+            Guesses: `queue` (calls of a tool without a «read only» mark, one right after the other), `wrong_argument` (a failed call and the next
+            good one differ in this argument only), `same_again` (the same arguments after the call had gone well), `costly_unused` (a long
+            description of a tool no agent called).
+        sure:
+          type: boolean
+          description: "`false`: a guess. Look at the calls before you act on it."
+        level:
+          type: string
+          enum:
+          - err
+          - warn
+          - info
+        server:
+          type: object
+          required:
+          - id
+          - name
+          - project
+          - transport
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            project:
+              type: string
+            transport:
+              type: string
+        method:
+          type:
+          - string
+          - 'null'
+        tool:
+          type:
+          - string
+          - 'null'
+          description: The tool, resource or prompt.
+        count:
+          type: integer
+        first_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        call_id:
+          type:
+          - string
+          - 'null'
+          description: The call to open first.
+        calls:
+          type: array
+          maxItems: 20
+          description: The calls that prove it, the newest first. Of `wrong_argument` the one that `facts` tells about comes first.
+          items:
+            type: string
+        start_id:
+          type:
+          - string
+          - 'null'
+          description: The start that proves it, of `GET /api/mcp/servers/{id}/starts`.
+        facts:
+          type: object
+          additionalProperties: true
+          description: |-
+            By `kind`. Texts are null for a server of which only names, sizes and times are kept.
+
+            - `did_not_start`, `broke_down`: `exit_code`, `signal`, `error`, `stderr` (its end), `end_seen`, `lived_ms`, `starts`, `failed_starts`
+            - `no_answer`: `running_ms`, `stderr`
+            - `stray_output`: `lines` (the first 3), `line_count`
+            - `unreachable`, `needs_key`: `text`, `http_status`
+            - `failed`, `unknown_tool`, `version`: `state`, `code`, `explain`, `text`, `http_status`, `source`, `worked_call_id`
+            - `big_answer`: `chars` (null: not known), `size`, `largest_call_id`, `limit_chars`, `limit_of` (`claude-code`), `client`
+            - `slow`: `slowest_ms`, `slowest_call_id`, `median_ms`, `slow_ms`, `calls_total`, `progress`
+            - `answered_twice`: `calls_total`, `chars`
+            - `cancelled`: `calls_total`, `longest_ms`
+            - `queue`: `in_a_row`, `total_ms`, `longest_ms`
+            - `wrong_argument`: `argument`, `sent`, `worked`, `sent_missing`, `worked_missing`, `schema`, `runs`, `worked_call_id`
+            - `same_again`: `first_call_id`, `first_at`, `destructive` (null: not marked)
+            - `costly_unused`: `tokens_about`, `size`, `server_tokens_about`, `calls_of_server`, `seen_at`
+        muted:
+          type: boolean
     MCPStart:
       type: object
       properties:
@@ -11969,7 +12364,22 @@ components:
           type: string
           enum:
           - none
-          description: "`none`: the requests to the model are not part of it."
+          - proxy
+          - traces
+          description: "How the requests to the model were seen. `traces`: only as `gen_ai` spans. `none`: there are none."
+        model_why_not:
+          type:
+          - string
+          - 'null'
+          enum:
+          - 'off'
+          - no_id
+          - not_seen
+          - null
+          description: >-
+            Why `model` is `none`. `off`: the module `genai` is off. `no_id`: the agent does not send the id
+            its model gave the use of a tool. `not_seen`: it does, but its requests to the model did not pass
+            Buggregator, or are deleted. Null otherwise, and for a run of a person.
         truncated:
           type: boolean
         rows:
@@ -11987,17 +12397,18 @@ components:
               kind:
                 type: string
                 enum:
+                - model
                 - call
                 - inside
                 - error
-                description: "`error`: an exception inside a call."
+                description: "`model`: a request to the model, without its texts. `error`: an exception inside a call."
               title:
                 type: string
               sub:
                 type:
                 - string
                 - 'null'
-                description: The server of a call.
+                description: The server of a call, the provider of a model.
               start_ms:
                 type: integer
                 description: Since the start of the run.
@@ -12012,12 +12423,12 @@ components:
                 type:
                 - string
                 - 'null'
-                description: "`failed` or the state of a call that is not `ok`; the HTTP status of a request."
+                description: "`failed` or the state of a call that is not `ok`; the HTTP status of a request, also of a failed one to the model."
               tie:
                 type:
                 - string
                 - 'null'
-                description: "`trace` or `time`, as in `/api/mcp/calls/{id}/inside`. Null for a call."
+                description: "`trace` or `time`, as in `/api/mcp/calls/{id}/inside`. Null for a call and for a request to the model."
               call_id:
                 type:
                 - string
@@ -12032,6 +12443,50 @@ components:
                     type: string
                   id:
                     type: string
+              genai_call_id:
+                type:
+                - string
+                - 'null'
+                description: Of a request to the model, its id in `/api/genai/calls/{id}`.
+              model:
+                type:
+                - string
+                - 'null'
+              tokens:
+                type:
+                - object
+                - 'null'
+                description: Of a request to the model. `in` includes `cached`.
+                properties:
+                  in:
+                    type:
+                    - integer
+                    - 'null'
+                  cached:
+                    type:
+                    - integer
+                    - 'null'
+                  out:
+                    type:
+                    - integer
+                    - 'null'
+              asked_by:
+                type:
+                - object
+                - 'null'
+                description: The answer of the model that asked for a call. Null when it is not known.
+                properties:
+                  row:
+                    type: string
+                    description: The `id` of its row.
+                  tie:
+                    type: string
+                    enum:
+                    - id
+                    - guess
+                    description: >-
+                      `id`: certain, that answer alone has the id the call came with. `guess`: the id is no unique
+                      one; it is the nearest earlier answer that names the tool, ended at most 10 minutes before.
     GenAICall:
       type: object
       properties:
@@ -15371,6 +15826,12 @@ components:
         max_messages:
           type: integer
           description: Kept of one topic.
+        max_size_mb:
+          type: integer
+          description: "`mqtt.max_size_mb`: messages and packets together take this much at most, the oldest go first. 0: no limit."
+        stored_bytes:
+          type: integer
+          description: About what messages and packets take now.
       required:
       - enabled
     MQTTClient:

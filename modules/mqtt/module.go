@@ -29,6 +29,7 @@ type Config struct {
 	Upstream    string // the broker: host, host:port or mqtt://host:port
 	Project     string
 	MaxMessages int // kept of one topic
+	MaxSizeMB   int // of messages and packets together, 0: any size
 }
 
 // Module keeps the talks of apps with an MQTT broker. A message is no event of
@@ -50,6 +51,7 @@ type Module struct {
 }
 
 var (
+	_ module.AgePruner                = (*Module)(nil)
 	_ module.Broadcasting             = (*Module)(nil)
 	_ module.EventServiceAware        = (*Module)(nil)
 	_ module.ProtectedRoutesRegistrar = (*Module)(nil)
@@ -98,6 +100,7 @@ func (m *Module) RegisterMigrations(migrator *storage.Migrator) error {
 func (m *Module) OnInit(db *sql.DB) error {
 	m.db = db
 	m.rec = newRecorder(m.cfg.Project, m.cfg.MaxMessages)
+	m.rec.caps.bytes = int64(m.cfg.MaxSizeMB) << 20
 	if err := m.rec.restore(context.Background(), db); err != nil {
 		return fmt.Errorf("mqtt: %w", err)
 	}

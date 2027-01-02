@@ -2,7 +2,6 @@ package app
 
 import (
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/metrics"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 const browserAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -32,12 +32,7 @@ func TestRegisterMetrics(t *testing.T) {
 		return mux
 	}
 
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := free.Addr().String()
-	free.Close()
+	addr := testport.Hold(t)
 
 	shared, separate := routes(""), routes(addr)
 	for _, tt := range []struct {
@@ -65,6 +60,7 @@ func TestRegisterMetrics(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/metrics", nil)
 	req.Header.Set("Accept", browserAccept)
 	var resp *http.Response
+	var err error
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if resp, err = http.DefaultClient.Do(req); err == nil {
 			break

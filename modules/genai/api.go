@@ -62,11 +62,11 @@ func registerAPI(mux *http.ServeMux, db *sql.DB, protect func(http.Handler) http
 			respond(w, nil, inputError(err.Error()))
 			return
 		}
-		where, args := "", []any{}
+		where, args := "1 = 1", []any{}
 		if p := strings.TrimSpace(q.Get("project")); p != "" {
-			where, args = " WHERE project = ?", append(args, p)
+			where, args = "project = ?", append(args, p)
 		}
-		_, err = db.ExecContext(r.Context(), `DELETE FROM genai_calls`+where, args...)
+		_, err = deleteCalls(r.Context(), db, where, args...)
 		respond(w, map[string]any{"status": true}, err)
 	})))
 }

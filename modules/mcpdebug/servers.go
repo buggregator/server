@@ -83,9 +83,9 @@ func (m *Module) loadServer(ctx context.Context, row *serverRow) (transport stri
 	var seen sql.NullInt64
 	var target, added string
 	old := *row
-	err = m.db.QueryRowContext(ctx, `SELECT id, transport, target, title, version, protocol, instructions, capabilities, last_seen, state, tools, resources, prompts, url
+	err = m.db.QueryRowContext(ctx, `SELECT id, transport, target, title, version, protocol, instructions, capabilities, last_seen, state, tools, resources, prompts, url, state_call
 		FROM mcp_servers WHERE project = ? AND name = ?`, row.Project, row.Name).Scan(&old.ID, &transport, &target, &old.Title, &old.Version, &old.Protocol,
-		&old.Instructions, &old.Capabilities, &seen, &old.State, &old.Tools, &old.Resources, &old.Prompts, &added)
+		&old.Instructions, &old.Capabilities, &seen, &old.State, &old.Tools, &old.Resources, &old.Prompts, &added, &old.StateCall)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -318,7 +318,7 @@ func (m *Module) serverItems(r *http.Request, where string, args ...any) ([]serv
 
 func (m *Module) serverRows(ctx context.Context, where string, args ...any) ([]serverRow, error) {
 	rows, err := m.db.QueryContext(ctx, `SELECT id, project, name, transport, source, target, title, version, protocol, instructions, capabilities, last_seen,
-		state, tools, resources, prompts FROM mcp_servers WHERE `+where+` ORDER BY name, project`, args...)
+		state, tools, resources, prompts, state_call FROM mcp_servers WHERE `+where+` ORDER BY name, project`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +328,7 @@ func (m *Module) serverRows(ctx context.Context, where string, args ...any) ([]s
 		var s serverRow
 		var seen sql.NullInt64
 		if err := rows.Scan(&s.ID, &s.Project, &s.Name, &s.Transport, &s.Source, &s.Target, &s.Title, &s.Version, &s.Protocol, &s.Instructions, &s.Capabilities, &seen,
-			&s.State, &s.Tools, &s.Resources, &s.Prompts); err != nil {
+			&s.State, &s.Tools, &s.Resources, &s.Prompts, &s.StateCall); err != nil {
 			return nil, err
 		}
 		if seen.Valid {

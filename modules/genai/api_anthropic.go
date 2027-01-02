@@ -44,6 +44,10 @@ func (p *anthropicMessages) request(c *Call, body object) {
 	}
 	c.Detail.Params = params(body, "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "thinking",
 		"output_config", "tool_choice", "service_tier", "speed", "container")
+	// Claude Code sends the history once, then only what is new after an answer.
+	if previous := str(obj(body["thread"])["previous_message_id"]); previous != "" {
+		c.Detail.Params["previous_message_id"] = previous
+	}
 }
 
 func anthropicContent(v any) []Part {

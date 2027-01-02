@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // TestForward_SameBytes: the agent gets the bytes of the server and the
@@ -189,11 +190,10 @@ func TestForward_Redirect(t *testing.T) {
 // TestForward_Refused: what is not passed on is answered as JSON-RPC with the
 // id of the request.
 func TestForward_Refused(t *testing.T) {
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
-	s := newStand(t, Config{Servers: []ServerConfig{{Name: "down", URL: down.URL + "/?key=abc"}}})
-	off := newStand(t, Config{Forward: "off", Servers: []ServerConfig{{Name: "shop", URL: down.URL}}})
-	public := newStand(t, Config{Forward: "public", Servers: []ServerConfig{{Name: "shop", URL: down.URL}}})
+	const down = "http://" + testport.Nobody
+	s := newStand(t, Config{Servers: []ServerConfig{{Name: "down", URL: down + "/?key=abc"}}})
+	off := newStand(t, Config{Forward: "off", Servers: []ServerConfig{{Name: "shop", URL: down}}})
+	public := newStand(t, Config{Forward: "public", Servers: []ServerConfig{{Name: "shop", URL: down}}})
 	metadata := newStand(t, Config{Servers: []ServerConfig{{Name: "shop", URL: "http://169.254.169.254/"}}})
 	for _, tt := range []struct {
 		name, path string

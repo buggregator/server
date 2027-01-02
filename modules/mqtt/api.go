@@ -186,6 +186,10 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		(SELECT COUNT(*) FROM mqtt_topics), (SELECT COUNT(*) FROM mqtt_messages WHERE topic_id IN (SELECT id FROM mqtt_topics))`).Scan(&clients, &online, &topics, &messages); err != nil {
 		return nil, err
 	}
+	stored, err := storedBytes(r.Context(), m.db)
+	if err != nil {
+		return nil, err
+	}
 	way := "none"
 	if m.upstream != nil {
 		way = "proxy"
@@ -202,7 +206,7 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		"upstream": m.upstream.json(), "password": false, "open_to_network": open,
 		"clients": clients, "online": online, "topics": topics, "messages": messages, "dropped": m.queue.Dropped(),
 		"publish": false, "rules_on": 0, "problems": 0, // not built yet
-		"max_messages": m.cfg.MaxMessages,
+		"max_messages": m.cfg.MaxMessages, "max_size_mb": m.cfg.MaxSizeMB, "stored_bytes": stored,
 	}, nil
 }
 
