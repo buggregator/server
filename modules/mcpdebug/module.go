@@ -62,7 +62,9 @@ type Module struct {
 	taps        taps
 	oldSSE      oldSessions
 	own         ownCalls
+	ends        ends
 	broadcaster module.Broadcaster
+	models      bool               // module genai is on, see WatchModels
 	events      module.EventStorer // of the feed, nil: no cards
 	feed        event.Store
 	stopped     context.Context // done: open exchanges end

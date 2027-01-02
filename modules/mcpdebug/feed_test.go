@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/batch"
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/module"
@@ -264,5 +266,74 @@ func TestFeed_OldSSE(t *testing.T) {
 	}
 	for _, c := range s.cards() {
 		check(t, c, "lost", "state")
+	}
+}
+
+// TestFeed_Moved: the answer of the model is stored after the calls, which go to
+// its run then. The cards follow, however the writes fall into batches.
+func TestFeed_Moved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		good, bad bool // which of the two calls the answer asked for
+		wantRuns  string
+		oldCard   bool // the run that had the card keeps it
+	}{
+		"both":            {true, true, "model Pay order 77 2/1 2", false},
+		"the failed one":  {false, true, "model Pay order 77 1/1 1; time find 1/0 1", false},
+		"the other one":   {true, false, "model Pay order 77 1/0 1; time pay 1/1 1", true},
+		"none of the two": {false, false, "time find, pay 2/1 2", true},
+	} {
+		for _, size := range []int{200, 1} {
+			t.Run(fmt.Sprintf("%s, batches of %d", name, size), func(t *testing.T) {
+				s := newModelStand(t, Config{})
+				s.feed()
+				s.m.rec.queue.Close()
+				s.m.rec.queue = batch.New(2000, 64<<20, size, time.Millisecond, s.m.store)
+				a, b := use(), use()
+				answered := s.asks("Pay order 77")
+				s.calls("shop", "find", a)
+				s.calls("bad", "pay", b)
+				runs, _ := s.runs()
+				old := "mcp:run:" + at(runs[0], "id").(string)
+				if cards := s.cards(); len(cards) != 1 || cards[old] == nil {
+					t.Fatalf("cards before the answer: %v", cards)
+				}
+				var asked []string
+				if tc.good {
+					asked = append(asked, a+" mcp__shop__find")
+				}
+				if tc.bad {
+					asked = append(asked, b+" mcp__bad__pay")
+				}
+				if len(asked) == 0 {
+					asked = []string{"Nothing to do"}
+				}
+				answered(asked...)
+				runs, got := s.runs()
+				all := strings.Split(got, "; ") // two of one millisecond come in any order
+				slices.Sort(all)
+				if got = strings.Join(all, "; "); got != tc.wantRuns {
+					t.Fatalf("runs %s, want %s", got, tc.wantRuns)
+				}
+				cards := s.cards()
+				if len(cards) != 1 || (cards[old] != nil) != tc.oldCard {
+					t.Fatalf("cards after the answer: %v", cards)
+				}
+				for _, r := range runs {
+					card := cards["mcp:run:"+at(r, "id").(string)]
+					if at(r, "failed") == 0.0 {
+						if card != nil {
+							t.Errorf("a card of a run where all went well: %v", card)
+						}
+						continue
+					}
+					if card == nil {
+						t.Fatalf("no card of the run %v", r)
+					}
+					check(t, card, at(r, "id"), "run_id")
+					check(t, card, at(r, "calls_total"), "calls_total")
+					check(t, card, at(r, "failed"), "failed")
+				}
+			})
+		}
 	}
 }

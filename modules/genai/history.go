@@ -28,6 +28,9 @@ type history struct {
 	points []point
 	// partial: the provider keeps the history, the call sent only what is new.
 	partial bool
+	// added are the messages and the answer of a call that names the answer before
+	// it. Not stored either. See linker.goOn.
+	added []group
 }
 
 // point is a place in the messages of a call where an earlier one may have ended.
@@ -176,6 +179,9 @@ func (c *Call) readHistory() {
 				h.request = next(h.request, g)
 			}
 		}
+		if answer := answerOf(c.Detail.Output); answer != nil {
+			h.added = append(groups, *answer)
+		}
 		return
 	}
 	if h.partial || len(groups) == 0 {
@@ -223,8 +229,10 @@ func answerOf(output []Message) *group {
 }
 
 // previousResponse is the answer this call names as the one before it (OpenAI
-// Responses).
-func (c *Call) previousResponse() string { return str(c.Detail.Params["previous_response_id"]) }
+// Responses, threads of Anthropic).
+func (c *Call) previousResponse() string {
+	return first(str(c.Detail.Params["previous_response_id"]), str(c.Detail.Params["previous_message_id"]))
+}
 
 func leadingSystem(msgs []Message) int {
 	n := 0

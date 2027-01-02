@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/metrics"
+	"github.com/buggregator/server/v2/internal/testport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -28,17 +30,6 @@ type fakeStarter struct {
 
 func (s *fakeStarter) Start(context.Context) error { s.started = true; return s.err }
 func (s *fakeStarter) Stop() error                 { s.stopped = true; return nil }
-
-// freeAddr returns a local address nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -67,7 +58,7 @@ func TestManager_ServesCountsAndStops(t *testing.T) {
 	defer cancel()
 	// Not NewCollector: it registers globally, so only once per process.
 	c := &metrics.Collector{TCPConnectionsActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "active"}, []string{"module"})}
-	addr := freeAddr(t)
+	addr := testport.Hold(t)
 	m := NewManager([]ServerConfig{{Name: "echo", Address: addr, Handler: echoHandler{}}}, c)
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -107,6 +98,38 @@ func TestManager_ServesCountsAndStops(t *testing.T) {
 	if conn, err := net.Dial("tcp", addr); err == nil {
 		conn.Close()
 		t.Error("the port still accepts connections after shutdown")
+	}
+}
+
+// slowListener is closed as a real one may be: Accept fails at once, the port
+// is free a moment later, and a second Close does not wait for it.
+type slowListener struct {
+	net.Listener
+	closing      chan struct{}
+	closed, free atomic.Bool
+}
+
+func (l *slowListener) Accept() (net.Conn, error) { <-l.closing; return nil, net.ErrClosed }
+
+func (l *slowListener) Close() error {
+	if l.closed.Swap(true) {
+		return net.ErrClosed
+	}
+	close(l.closing)
+	time.Sleep(50 * time.Millisecond)
+	l.free.Store(true)
+	return nil
+}
+
+func TestManager_WaitsForThePortToBeFree(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m, ln := NewManager(nil, nil), &slowListener{closing: make(chan struct{})}
+	m.wg.Add(1)
+	go m.acceptLoop(ctx, ln, ServerConfig{Name: "echo"})
+	cancel()
+	waitStopped(t, m)
+	if !ln.free.Load() {
+		t.Error("Wait returned before the port was free")
 	}
 }
 

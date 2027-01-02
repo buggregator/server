@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -15,6 +14,8 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 const (
@@ -46,13 +47,7 @@ func gzipped(t *testing.T, b []byte) []byte {
 // startOTLPGRPC runs the real listener and returns its URL and an h2c client.
 func startOTLPGRPC(t *testing.T, h *handler) (string, *http.Client) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-
+	addr := testport.Hold(t)
 	srv := newOTLPGRPCServer(addr, h)
 	if err := srv.Start(context.Background()); err != nil {
 		t.Fatal(err)

@@ -46,7 +46,16 @@ func (m *Module) cards(items []write) {
 	}
 	runs := map[string]bool{} // whether a new card may be made
 	starts := map[string]*startRow{}
+	ctx := context.Background()
 	for _, w := range items {
+		if w.moved != nil {
+			had, err := m.cardMoved(ctx, w.moved)
+			if err != nil {
+				slog.Warn("mcp-debug: the card of a call stays with its old run", "err", err)
+			}
+			runs[w.moved.to] = runs[w.moved.to] || runs[w.moved.from] || had
+			runs[w.moved.from] = runs[w.moved.from] || had
+		}
 		switch {
 		case w.card == nil:
 		case w.card.start != nil:
@@ -55,7 +64,6 @@ func (m *Module) cards(items []write) {
 			runs[w.card.run] = runs[w.card.run] || !w.card.back
 		}
 	}
-	ctx := context.Background()
 	for id, create := range runs {
 		if err := m.runCard(ctx, id, create); err != nil {
 			slog.Warn("mcp-debug: no card of a failed call", "err", err)
@@ -66,6 +74,20 @@ func (m *Module) cards(items []write) {
 			slog.Warn("mcp-debug: no card of a server that did not start", "err", err)
 		}
 	}
+}
+
+// cardMoved says whether the run a call has left has a card. The card of a run
+// that is deleted with its last call goes too: the new run gets one.
+func (m *Module) cardMoved(ctx context.Context, w *moved) (bool, error) {
+	old, err := m.feed.FindByReplaceKey(ctx, w.project, EventType, "mcp:run:"+w.from)
+	if err != nil || old == nil {
+		return false, err
+	}
+	var left bool
+	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mcp_runs WHERE id = ?)`, w.from).Scan(&left); err != nil || left {
+		return true, err
+	}
+	return true, m.dropCard(ctx, old)
 }
 
 func (m *Module) runCard(ctx context.Context, id string, create bool) error {

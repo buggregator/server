@@ -103,6 +103,9 @@ func store(ctx context.Context, db *sql.DB, c *Call) (*Call, error) {
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return nil, err
 	}
+	if err := saveToolUses(ctx, tx, c); err != nil {
+		return nil, err
+	}
 	return c, tx.Commit()
 }
 
@@ -261,7 +264,7 @@ func deleteByEvents(ctx context.Context, db *sql.DB, uuids []string) error {
 		for i, u := range chunk {
 			args[i] = u
 		}
-		if _, err := db.ExecContext(ctx, `DELETE FROM genai_calls WHERE event_uuid != '' AND event_uuid IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...); err != nil {
+		if _, err := deleteCalls(ctx, db, `event_uuid != '' AND event_uuid IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...); err != nil {
 			return err
 		}
 	}
@@ -278,12 +281,7 @@ func (m *Module) PruneBefore(ctx context.Context, cutoff time.Time) (int, error)
 	if m.db == nil {
 		return 0, nil
 	}
-	res, err := m.db.ExecContext(ctx, `DELETE FROM genai_calls WHERE started_at < ? AND `+unkept, cutoff.UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	return deleteCalls(ctx, m.db, `started_at < ? AND `+unkept, cutoff.UnixMilli())
 }
 
 // OldestShare returns the time of the last row of the oldest share (0..1) of

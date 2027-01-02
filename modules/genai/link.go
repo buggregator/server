@@ -11,7 +11,7 @@ import (
 // How a call finds its chat, the first rule that applies:
 //
 //  1. the conversation id it carries;
-//  2. the answer it names as the one before it (OpenAI Responses);
+//  2. the answer it names as the one before it (OpenAI Responses, Anthropic);
 //  3. its history: it continues the call whose messages and answer are the
 //     beginning of its own messages, the longest such beginning. A request that
 //     failed has no answer, its messages alone are the beginning;
@@ -114,9 +114,13 @@ func (l *linker) hasOtherConversation(chat, id string) (found bool, err error) {
 func (l *linker) findPlace() (*chatPlace, error) {
 	c, h := l.c, &l.c.history
 	if previous := c.previousResponse(); previous != "" {
-		return l.place(0, `SELECT chat_id, id, 0 FROM genai_calls
+		p, err := l.place(0, `SELECT chat_id, id, 0 FROM genai_calls
 			WHERE response_id = ? AND response_id != '' AND project = ? AND id != ? AND started_at < ?
 			ORDER BY started_at DESC LIMIT 1`, previous, c.Project, c.ID, c.StartedAt.UnixMilli())
+		if p != nil && err == nil {
+			err = l.goOn(p.parent)
+		}
+		return p, err
 	}
 	if h.partial || h.request == 0 {
 		return nil, nil
@@ -163,6 +167,22 @@ func (l *linker) findPlace() (*chatPlace, error) {
 		return nil, err
 	}
 	return l.continued("tail_hash", "", *t)
+}
+
+// goOn computes the whole history of a call that sent only what is new: a later
+// call of the chat may send all of it again.
+func (l *linker) goOn(parent string) error {
+	h := &l.c.history
+	if len(h.added) == 0 {
+		return nil
+	}
+	if err := l.tx.QueryRowContext(l.ctx, `SELECT chain_hash FROM genai_calls WHERE id = ?`, parent).Scan(&h.chain); err != nil || h.chain == 0 {
+		return err
+	}
+	for _, g := range h.added {
+		h.chain = next(h.chain, g)
+	}
+	return nil
 }
 
 func (l *linker) place(known int, query string, args ...any) (*chatPlace, error) {
@@ -355,7 +375,10 @@ func (l *linker) setParent(k *Call) error {
 	}
 	_, err = l.tx.ExecContext(l.ctx, `UPDATE genai_calls SET parent_id = ?, known_messages = ?, turn = ? WHERE id = ?`,
 		k.ParentID, k.knownMessages, turn, k.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	return saveQuestion(l.ctx, l.tx, k)
 }
 
 // adoptFromTwin gives a call that arrived late what continues it, when that had

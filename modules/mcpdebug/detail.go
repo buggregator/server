@@ -117,7 +117,13 @@ func (m *Module) getCall(r *http.Request) (any, error) {
 
 	var explain, nextOK any
 	if c.State == stateProtocol && c.ErrorCode != nil {
-		explain = map[string]any{"code": c.ErrorCode, "key": explainKey(c)}
+		there := false
+		if c.Method == "tools/call" && *c.ErrorCode == -32602 {
+			if there, err = m.isTool(r.Context(), c); err != nil {
+				return nil, err
+			}
+		}
+		explain = map[string]any{"code": c.ErrorCode, "key": explainKey(c, there)}
 	}
 	if c.Source == byAgents && (c.State == stateTool || c.State == stateProtocol) {
 		if nextOK, err = m.nextOK(r.Context(), c); err != nil {
@@ -237,12 +243,34 @@ func twice(r *result) bool {
 	return json.Unmarshal(r.Structured, &a) == nil && a != nil && json.Unmarshal([]byte(r.text()), &b) == nil && reflect.DeepEqual(a, b)
 }
 
-// explainKey names a protocol error; the words are the page's.
-func explainKey(c *callRow) string {
+// isTool: the server has the tool of the call, by its newest list. A call that
+// went well says so too when it is newer than the list, when there is none, and
+// when the list names not all tools.
+func (m *Module) isTool(ctx context.Context, c *callRow) (bool, error) {
+	servers, err := m.serverRows(ctx, `id = ?`, c.ServerID)
+	if err != nil || len(servers) == 0 {
+		return false, err
+	}
+	marks, err := m.toolMarks(ctx, &servers[0])
+	if err != nil || marks[c.Name] != nil {
+		return err == nil, err
+	}
+	var worked bool
+	err = m.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mcp_calls WHERE server_id = ? AND service = 0 AND method = ? AND name = ? AND state = 'ok'
+		AND started_at > COALESCE((SELECT iif(count > json_array_length(items), 0, last_seen) FROM mcp_lists
+			WHERE server_id = ? AND kind = ? AND target = ? ORDER BY last_seen DESC, rowid DESC LIMIT 1), 0))`,
+		c.ServerID, c.Method, c.Name, c.ServerID, tools.name, servers[0].listTarget()).Scan(&worked)
+	return worked, err
+}
+
+// explainKey names a protocol error; the words are the page's. there: the server
+// has the tool, so that something else was not found.
+func explainKey(c *callRow, there bool) string {
 	switch *c.ErrorCode {
 	case -32602:
 		text := strings.ToLower(c.Error)
-		if c.Method == "tools/call" && (strings.Contains(text, "not found") || strings.Contains(text, "unknown tool")) {
+		about := strings.Contains(text, "tool") || strings.Contains(text, strings.ToLower(c.Name))
+		if c.Method == "tools/call" && !there && about && (strings.Contains(text, "not found") || strings.Contains(text, "unknown")) {
 			return "unknown_tool"
 		}
 		return "invalid_params"

@@ -252,8 +252,11 @@ func TestAPI_Status(t *testing.T) {
 	_, port, _ := net.SplitHostPort(s.addr)
 	v := s.api("GET", "status", 200)
 	for name, want := range map[string]string{"enabled": "true", "way": `"proxy"`, "listening": "true", "why_not": "null", "open_to_network": "false",
-		"address": `{"port":` + port + `,"tls_port":null,"ws_path":null}`, "clients": "1", "online": "1", "topics": "1", "messages": "1", "max_messages": "1000"} {
+		"address": `{"port":` + port + `,"tls_port":null,"ws_path":null}`, "clients": "1", "online": "1", "topics": "1", "messages": "1", "max_messages": "1000", "max_size_mb": "0"} {
 		is(t, v, want, name)
+	}
+	if n, _ := v.(map[string]any)["stored_bytes"].(float64); int64(n) != total(t, s.db) {
+		t.Errorf("stored_bytes = %v", n)
 	}
 	is(t, v, `"answers"`, "upstream", "state")
 	is(t, v, `"`+s.broker.ln.Addr().String()+`"`, "upstream", "address")
@@ -357,15 +360,38 @@ func (n *notices) of(event string) (list []notice) {
 	return list
 }
 
+// tickNotices also keeps when each tick began. The first is late, as when the
+// database is slow to read.
+type tickNotices struct {
+	notices
+	live   *live
+	began  []time.Time
+	lateBy time.Duration
+}
+
+func (n *tickNotices) Broadcast(channel, event string, payload any) {
+	if event == TickEvent {
+		n.live.mu.Lock()
+		n.began = append(n.began, n.live.last)
+		late := len(n.began) == 1
+		n.live.mu.Unlock()
+		if late {
+			time.Sleep(n.lateBy)
+		}
+	}
+	n.notices.Broadcast(channel, event, payload)
+}
+
 func TestTicks(t *testing.T) {
 	b := newBroker(t)
 	s := &stand{t: t, db: openDB(t), broker: b}
-	n := &notices{}
+	n := &tickNotices{lateBy: 300 * time.Millisecond}
 	s.m = New(Config{Addr: "127.0.0.1:0", Upstream: b.ln.Addr().String()})
 	s.m.SetBroadcaster(n)
 	if err := s.m.OnInit(s.db); err != nil {
 		t.Fatal(err)
 	}
+	n.live = s.m.live
 	if err := s.m.front.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -403,6 +429,9 @@ func TestTicks(t *testing.T) {
 		return false
 	})
 	ticks := n.of(TickEvent)
+	n.live.mu.Lock()
+	began := slices.Clone(n.began)
+	n.live.mu.Unlock()
 	for i, x := range ticks {
 		topics := at(x.data, "topics").([]any)
 		if x.channel != "events.project.default" || len(topics) > tickTopics || at(x.data, "clients", 0, "name") != "a" {
@@ -413,8 +442,13 @@ func TestTicks(t *testing.T) {
 				t.Errorf("%v", topic)
 			}
 		}
-		if i > 0 && x.at.Sub(ticks[i-1].at) < tickEvery-50*time.Millisecond {
-			t.Errorf("two ticks within %s", x.at.Sub(ticks[i-1].at))
+		// What is held is the time from begin to begin, on a slow machine too: how
+		// late a tick is sent depends on the database.
+		if i > 0 && began[i].Sub(began[i-1]) < tickEvery {
+			t.Errorf("two ticks within %s", began[i].Sub(began[i-1]))
+		}
+		if i > 0 && began[i].Before(ticks[i-1].at) {
+			t.Errorf("tick %d began before the one before it was sent", i)
 		}
 	}
 	if x := n.of(StatusEvent); len(x) != 1 || at(x[0].data, "upstream", "state") != "answers" {

@@ -80,9 +80,10 @@ func (m *Manager) Start(ctx context.Context) error {
 
 func (m *Manager) acceptLoop(ctx context.Context, ln net.Listener, sc ServerConfig) {
 	defer m.wg.Done()
-	defer ln.Close()
 
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		<-ctx.Done()
 		ln.Close()
 	}()
@@ -92,6 +93,8 @@ func (m *Manager) acceptLoop(ctx context.Context, ln net.Listener, sc ServerConf
 		if err != nil {
 			select {
 			case <-ctx.Done():
+				// Accept fails before the port is free: Wait waits for that too.
+				<-closed
 				return
 			default:
 				slog.Error("TCP accept error", "name", sc.Name, "err", err)

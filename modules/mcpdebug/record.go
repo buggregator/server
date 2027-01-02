@@ -77,6 +77,7 @@ type serverRow struct {
 	URL                                          string // as given over the API, keys included
 	Instructions, Capabilities                   string
 	Seen                                         time.Time
+	StateCall                                    string // the call that showed State, "": none did
 	face
 }
 
@@ -99,7 +100,7 @@ const (
 
 // unlearn forgets what was seen of the server at another address.
 func (s *serverRow) unlearn() {
-	s.face, s.Instructions, s.Capabilities, s.Seen = face{State: serverNeverCalled}, "", "", time.Time{}
+	s.face, s.Instructions, s.Capabilities, s.Seen, s.StateCall = face{State: serverNeverCalled}, "", "", time.Time{}, ""
 	if s.Transport == "sse" {
 		s.Transport = "http"
 	}
@@ -109,6 +110,7 @@ type runRow struct {
 	ID, Project, By, Title             string
 	Client, ClientTitle, ClientVersion string
 	TraceID, ChatID                    string
+	Turn                               string // see migration 075
 	Servers                            []string
 	Started, Last                      time.Time
 	Calls, Failed                      int
@@ -122,7 +124,8 @@ type callRow struct {
 	ErrorCode                          *int
 	Error                              string
 	HTTPStatus                         *int
-	Started                            time.Time
+	Started, Ended                     time.Time // Ended is zero while it goes on
+	EndSeq                             int64     // of a stored call that is over: see ends
 	DurationMs                         *int64
 	BytesIn, BytesOut, Rounds          int
 	Progress, ProgressTotal            *float64
@@ -133,6 +136,8 @@ type callRow struct {
 	ToolUseID, ArgsHash                string
 	Content                            bool
 	ArgsStart, AnswerStart             string
+	AnswerChars                        *int  // what a model reads of it, nil: not known
+	AnswerTwice                        *bool // see twice
 }
 
 // write is one step for the writer: rows as they are now, and new parts.
@@ -148,7 +153,8 @@ type write struct {
 	news   bool // and about the server
 	clear  *string
 	drop   *serverRow // delete it with its calls
-	card   *card      // of the feed
+	moved  *moved
+	card   *card // of the feed
 }
 
 // roundTrace is the trace context a later round of a call came with.
@@ -168,6 +174,9 @@ type recorder struct {
 	broken   []*call           // legacy: the stream ended, the answer may come on another
 	runs     []*run            // oldest first
 	pages    map[string]*pages // lists that are being read, see listed
+	models   bool              // see WatchModels
+	asked    toolUses
+	loose    []*call // whose answer of a model may still come, oldest first
 }
 
 // session is what initialize said, for the calls after it.
@@ -191,12 +200,21 @@ type server struct {
 
 type run struct {
 	runRow
-	names     []string          // of its calls, for the title
+	names     []string // of its calls, for the title
+	members   []member
+	question  string            // of the person, "" when not known
+	namesOnly bool              // it has a call without contents
 	of        map[string]*share // by server id
 	parent    string            // see link
 	open      int
 	lastEnd   time.Time
 	askedTill time.Time
+}
+
+// member is a call of a run, for when one leaves it.
+type member struct {
+	id, name string
+	started  time.Time
 }
 
 // share are the calls of one server in a run.
@@ -428,7 +446,9 @@ func (l *link) request(m *message, p *params) {
 
 	var parts []part
 	if l.keep {
-		c.ArgsHash = argsHash
+		if len(hidden) == 0 { // else other arguments may look the same
+			c.ArgsHash = argsHash
+		}
 		if string(clean) != "null" {
 			c.ArgsStart = start(string(clean), startLen)
 		}
@@ -644,11 +664,22 @@ func (c *call) round(kind string, size int, body []byte) part {
 	return part{seq: seqRounds + min(c.rounds, seqProgress-seqRounds-1), at: c.now(), kind: kind, size: size, cut: cut, body: string(fitted)}
 }
 
-// assignRun puts a call into a run: that of the agent's trace, else the last
-// one of the same agent with no long silence since. Two agents of one name are
-// told apart by the process, as far as it is known: programs only. What persons
-// call is never in the run of an agent.
+// assignRun puts a call into a run: that of the question its model was asked
+// when that is known by now, that of the agent's trace, else the last one of the
+// same agent with no long silence since. Two agents of one name are told apart
+// by the process, as far as it is known: programs only. What persons call is
+// never in the run of an agent.
 func (r *recorder) assignRun(c *call) {
+	if c.ToolUseID != "" && c.Source == byAgents && r.models {
+		if a := r.asked.of(c); a != nil {
+			r.modelRun(c, a).add(c)
+			return
+		}
+		r.loose = append(r.loose, c)
+		if len(r.loose) > maxRemembered {
+			r.loose = slices.Delete(r.loose, 0, 1)
+		}
+	}
 	now, by := c.Started, "time"
 	if c.Source != byAgents {
 		by = "person"
@@ -673,15 +704,11 @@ func (r *recorder) assignRun(c *call) {
 		}
 	}
 	if found == nil {
-		found = &run{runRow: runRow{ID: newID(), Project: c.Project, By: by, TraceID: c.runTrace, Started: now,
-			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}}
 		if c.runTrace != "" {
-			found.By = "trace"
+			by = "trace"
 		}
-		r.runs = append(r.runs, found)
-		if len(r.runs) > maxRemembered {
-			r.runs = slices.Delete(r.runs, 0, 1)
-		}
+		found = r.begin(&run{runRow: runRow{ID: newID(), Project: c.Project, By: by, TraceID: c.runTrace, Started: now,
+			Client: c.Client, ClientTitle: c.ClientTitle, ClientVersion: c.ClientVersion}})
 	}
 	found.add(c)
 }
@@ -706,8 +733,10 @@ func (r *run) add(c *call) {
 	}
 	if !slices.Contains(r.names, c.Name) {
 		r.names = append(r.names, c.Name)
-		r.Title = runTitle(r.names)
 	}
+	r.members = append(r.members, member{c.ID, c.Name, c.Started})
+	r.namesOnly = r.namesOnly || !c.Content
+	r.retitle()
 }
 
 // runTitle names a run nobody told the question of.
@@ -752,12 +781,13 @@ func (s *server) written() write {
 	return write{server: &row, news: news}
 }
 
-// seen keeps how the server took the last request. r.mu is held.
-func (r *recorder) seen(s *server, state string) {
-	if s.gone || s.row.State == state {
+// seen keeps how the server took the last request, and the call that shows it, ""
+// when none does. r.mu is held.
+func (r *recorder) seen(s *server, state, call string) {
+	if s.gone || s.row.State == state && (call == "" || call == s.row.StateCall) {
 		return
 	}
-	s.row.State = state
+	s.row.State, s.row.StateCall = state, call
 	r.queue.Put(s.written(), 0, true)
 }
 
@@ -765,7 +795,7 @@ func (r *recorder) seen(s *server, state string) {
 func (r *recorder) refused(s *server) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.seen(s, serverUnreachable)
+	r.seen(s, serverUnreachable, "")
 }
 
 // cancelled: the agent does not want the answer any more.
@@ -790,6 +820,17 @@ func (l *link) cancelled(p *params) {
 	}
 }
 
+// asked is the last call of the exchange that has no answer yet, "" when it
+// carries none. r.mu is held.
+func (l *link) asked() string {
+	for _, c := range slices.Backward(l.calls) {
+		if !c.done() && !c.parked() && c.State != stateListening {
+			return c.ID
+		}
+	}
+	return ""
+}
+
 // head takes the head of the server's answer.
 func (l *link) head(status int, h http.Header) {
 	r := l.rec
@@ -797,9 +838,9 @@ func (l *link) head(status int, h http.Header) {
 	defer r.mu.Unlock()
 	l.status = status
 	if status == http.StatusUnauthorized {
-		r.seen(l.srv, serverNeedsKey)
+		r.seen(l.srv, serverNeedsKey, l.asked())
 	} else {
-		r.seen(l.srv, serverAnswers)
+		r.seen(l.srv, serverAnswers, "")
 	}
 	if s := h.Get("Mcp-Session-Id"); s != "" {
 		l.session = s
@@ -1042,12 +1083,20 @@ func (l *link) answer(c *call, m *message) {
 		}
 	}
 
+	var chars *int
+	var doubled *bool
+	if c.Method == "tools/call" && !l.stripped && (state == stateOK || state == stateTool) {
+		n, both := res.chars(), twice(&res)
+		chars, doubled = &n, &both
+	}
+
 	r := l.rec
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c.done() && c.State != stateLost || c.srv.gone {
 		return // cancelled or deleted meanwhile
 	}
+	c.AnswerChars, c.AnswerTwice = chars, doubled
 	c.BytesOut += m.size
 	if m.Error != nil {
 		code := int(m.Error.Code)
@@ -1141,7 +1190,7 @@ func (c *call) end(state string) {
 	delete(r.open, c)
 	was := c.State
 	first := c.ended.IsZero()
-	c.State, c.ended = state, now
+	c.State, c.ended, c.Ended = state, now, now
 	if len(c.asked) > 0 { // the clock stood still
 		c.roundStart, c.asked = now, nil
 	}
@@ -1318,7 +1367,7 @@ func (l *link) end(by ending, why string) {
 		return // the answers come on the stream
 	}
 	if by == byServer && l.status == 0 && !l.shared {
-		r.seen(l.srv, serverUnreachable)
+		r.seen(l.srv, serverUnreachable, l.asked())
 	}
 	for _, c := range l.calls {
 		if c.done() || c.parked() {
@@ -1329,14 +1378,14 @@ func (l *link) end(by ending, why string) {
 		switch {
 		case c.State == stateListening && l.status < 400 && by != byStop:
 			state = stateOK
-		case by == byAgent && c.Protocol >= modern:
-			state = stateCancelled
-		case by == byServer && l.status >= 400:
+		case l.status >= 400: // refused, also when the agent did not read why
 			state = stateProtocol
 			if c.Content && why != "" {
 				parts = []part{c.round("answer", len(why), nil)}
 				parts[0].body = why
 			}
+		case by == byAgent && c.Protocol >= modern:
+			state = stateCancelled
 		}
 		c.end(state)
 		if c.Content && isFailed(state) {
@@ -1423,6 +1472,13 @@ func (l *link) shift(d time.Duration) {
 			c.run.Started = c.run.Started.Add(d)
 		}
 		c.Started, c.roundStart = c.Started.Add(d), c.roundStart.Add(d)
+		if c.run != nil {
+			for i := range c.run.members {
+				if one := &c.run.members[i]; one.id == c.ID {
+					one.started = c.Started
+				}
+			}
+		}
 	}
 }
 
@@ -1435,6 +1491,7 @@ func (r *recorder) forget(project string) {
 	r.runs = slices.DeleteFunc(r.runs, func(run *run) bool { return gone(run.Project) })
 	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return gone(c.Project) })
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return gone(c.Project) })
+	r.loose = slices.DeleteFunc(r.loose, func(c *call) bool { return gone(c.Project) })
 	r.queue.Put(write{clear: &project}, 0, true)
 	for c := range r.open {
 		if gone(c.Project) && c.run != nil {
@@ -1460,6 +1517,7 @@ func (r *recorder) dropServer(row serverRow) {
 	}
 	r.waiting = slices.DeleteFunc(r.waiting, func(c *call) bool { return c.ServerID == id })
 	r.broken = slices.DeleteFunc(r.broken, func(c *call) bool { return c.ServerID == id })
+	r.loose = slices.DeleteFunc(r.loose, func(c *call) bool { return c.ServerID == id })
 	r.queue.Put(write{drop: &row}, 0, true)
 	// The writer does the same to the stored runs. They are not written here: one
 	// may be deleted with its calls by now.

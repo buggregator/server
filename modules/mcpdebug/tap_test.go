@@ -503,7 +503,7 @@ func TestModuleStartsNoPrograms(t *testing.T) {
 		t.Fatal(files, err)
 	}
 	err = filepath.WalkDir("../../internal", func(path string, d os.DirEntry, err error) error {
-		if err == nil && strings.HasSuffix(path, ".go") && !strings.Contains(filepath.ToSlash(path), "/mcptap/") {
+		if err == nil && strings.HasSuffix(path, ".go") && !strings.Contains(filepath.ToSlash(path), "/mcptap/") && !strings.Contains(filepath.ToSlash(path), "/mcpcli/") {
 			files = append(files, path)
 		}
 		return err
@@ -521,7 +521,7 @@ func TestModuleStartsNoPrograms(t *testing.T) {
 		}
 		for _, i := range f.Imports {
 			name := strings.Trim(i.Path.Value, `"`)
-			if strings.HasSuffix(name, "internal/mcptap") || name == "os/exec" && !strings.Contains(path, "/") {
+			if strings.HasSuffix(name, "internal/mcptap") || strings.HasSuffix(name, "internal/mcpcli") || name == "os/exec" && !strings.Contains(path, "/") {
 				t.Errorf("%s imports %s", path, name)
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // fixture is a request pusher-php-server 7.3.0 sent (testdata, captured
@@ -270,10 +271,7 @@ func TestForward(t *testing.T) {
 // A down upstream: the app gets 502, as without Buggregator; the events are
 // still stored with the error.
 func TestForward_UpstreamDown(t *testing.T) {
-	up := httptest.NewServer(http.NotFoundHandler())
-	url := up.URL
-	up.Close()
-	ev, w := run(t, Config{Upstream: url}, request(fixtures(t)["trigger"]))
+	ev, w := run(t, Config{Upstream: "http://" + testport.Nobody}, request(fixtures(t)["trigger"]))
 	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "upstream") {
 		t.Errorf("answer %d %s", w.Code, w.Body.String())
 	}
@@ -406,15 +404,12 @@ func TestHandle_ProjectHeader(t *testing.T) {
 // A failed forward never shows the upstream's user or password: not in the
 // log, the card or the answer to the client.
 func TestForward_RedactsCredentials(t *testing.T) {
-	up := httptest.NewServer(http.NotFoundHandler())
-	addr := strings.TrimPrefix(up.URL, "http://")
-	up.Close()
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	ev, w := run(t, Config{Upstream: "http://reverb-user:s3cr3t-pass@" + addr}, request(fixtures(t)["trigger"]))
+	ev, w := run(t, Config{Upstream: "http://reverb-user:s3cr3t-pass@" + testport.Nobody}, request(fixtures(t)["trigger"]))
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("answer %d", w.Code)
 	}
@@ -423,7 +418,7 @@ func TestForward_RedactsCredentials(t *testing.T) {
 			t.Errorf("%s shows the credentials: %s", where, text)
 		}
 	}
-	if !strings.Contains(logs.String(), addr) {
+	if !strings.Contains(logs.String(), testport.Nobody) {
 		t.Errorf("log lost the upstream address: %s", logs.String())
 	}
 

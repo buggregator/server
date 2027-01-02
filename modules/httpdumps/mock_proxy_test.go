@@ -1,12 +1,15 @@
 package httpdumps
 
 import (
+	"bufio"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // A specific rule answers; the catch-all forwards the rest to the API, with
@@ -88,9 +91,7 @@ func TestMockProxy_ForwardsUnmatched(t *testing.T) {
 }
 
 func TestMockProxy_Failures(t *testing.T) {
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	closed := "http://" + ln.Addr().String()
-	ln.Close()
+	const closed = "http://" + testport.Nobody
 
 	for _, tc := range []struct {
 		name, mode, proxyTo string
@@ -170,5 +171,80 @@ func TestProxyTarget(t *testing.T) {
 		if got := proxyTarget(tc.proxyTo, tc.path, tc.query); got != tc.want {
 			t.Errorf("proxyTarget(%q, %q, %q) = %q, want %q", tc.proxyTo, tc.path, tc.query, got, tc.want)
 		}
+	}
+}
+
+// An answer of the API that breaks off is stored as cut, and the client sees it
+// broken too. Over real connections: a recorder cannot tell a broken end.
+func TestMockProxy_CutAnswer(t *testing.T) {
+	const part = "data: first\n\n"
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/length" {
+			w.Header().Set("Content-Length", "1000")
+		}
+		if r.URL.Path != "/empty" {
+			_, _ = io.WriteString(w, part)
+		}
+		w.(http.Flusher).Flush()
+		switch r.URL.Path {
+		case "/whole":
+		case "/leaves":
+			<-r.Context().Done() // the stream goes on until the client has left
+		default:
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	defer api.Close()
+
+	for _, tc := range []struct{ name, path, body, by string }{
+		{"whole", "/whole", part, ""},
+		{"the API breaks off, chunked", "/chunked", part, "server"},
+		{"the API breaks off, Content-Length", "/length", part, "server"},
+		{"the API breaks off before the body", "/empty", "", "server"},
+		{"the client leaves", "/leaves", part, "client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newMockEnv(t, []MockRule{{Path: "/*", ProxyTo: api.URL}})
+			srv := httptest.NewServer(env.mux)
+			defer srv.Close()
+			client := &http.Client{Timeout: 10 * time.Second}
+			resp, err := client.Get(srv.URL + "/mock" + tc.path)
+			if err != nil {
+				t.Fatalf("the status did not reach the client: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status %d", resp.StatusCode)
+			}
+			if tc.by == "client" {
+				if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+			} else {
+				body, err := io.ReadAll(resp.Body)
+				if string(body) != tc.body || (err != nil) != (tc.by == "server") {
+					t.Errorf("the client got %q, error %v", body, err)
+				}
+			}
+
+			var reqs []map[string]any
+			for i := 0; i < 500 && len(reqs) == 0; i++ {
+				time.Sleep(10 * time.Millisecond)
+				reqs = env.requests(t, "")
+			}
+			if len(reqs) != 1 {
+				t.Fatalf("captured %d requests, want 1", len(reqs))
+			}
+			stored, _ := reqs[0]["payload"].(map[string]any)["response"].(map[string]any)
+			if stored["status_code"] != float64(200) || stored["body"] != tc.body {
+				t.Errorf("stored response %v", stored)
+			}
+			cut, _ := stored["cut"].(map[string]any)
+			by, _ := cut["by"].(string)
+			if reason, _ := cut["error"].(string); by != tc.by || (reason != "") != (tc.by != "") {
+				t.Errorf("stored cut %v, want one by %q", cut, tc.by)
+			}
+		})
 	}
 }

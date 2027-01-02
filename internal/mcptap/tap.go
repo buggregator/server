@@ -114,7 +114,7 @@ func parse(args []string, stderr io.Writer) (*options, int) {
 		return nil, 2
 	}
 	if o.name = mcpwire.Name(o.name); o.name == "" {
-		o.name = nameOf(o.command, newHider(os.Environ(), false).text)
+		o.name = NameOf(o.command, os.Environ())
 	}
 	if o.to == "" {
 		o.to = os.Getenv("BUGGREGATOR_URL")

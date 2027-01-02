@@ -89,3 +89,24 @@ func Name(s string) string {
 	}
 	return strings.TrimRight(b.String(), "-")
 }
+
+// Destructive is what a server says of a tool: true, false, or nil when it says
+// nothing, or nothing readable. Nothing is not «safe»: by the protocol such a tool may destroy.
+// Destructive false is a word of the server too: the tool only adds. The page and
+// «mcp repeat» ask before a call unless this is false.
+func Destructive(tool json.RawMessage) any {
+	var of struct {
+		Annotations struct {
+			ReadOnly    json.RawMessage `json:"readOnlyHint"`
+			Destructive json.RawMessage `json:"destructiveHint"`
+		}
+	}
+	_ = json.Unmarshal(tool, &of)
+	switch {
+	case string(of.Annotations.ReadOnly) == "true", string(of.Annotations.Destructive) == "false":
+		return false
+	case string(of.Annotations.Destructive) == "true":
+		return true
+	}
+	return nil
+}

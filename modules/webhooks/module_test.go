@@ -20,6 +20,7 @@ import (
 
 	"github.com/buggregator/server/v2/internal/event"
 	"github.com/buggregator/server/v2/internal/metrics"
+	"github.com/buggregator/server/v2/internal/testport"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
@@ -677,12 +678,10 @@ func TestModule_LogsHideWebhookSecrets(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer failing.Close()
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
 
 	ev := event.Event{UUID: "u", Type: "sentry", Payload: json.RawMessage(`{}`)}
 	mod := newTestModule(t, nil)
-	for _, base := range []string{failing.URL, closed.URL, "https://example.com/%zz"} {
+	for _, base := range []string{failing.URL, "http://" + testport.Nobody, "https://example.com/%zz"} {
 		logs.Reset()
 		mod.deliver(WebhookConfig{URL: base + "/SECRET?token=SECRET"}, ev)
 		for _, msg := range []string{"webhook delivery failed", "webhook delivery exhausted all retries"} {

@@ -40,7 +40,8 @@ storage:
 # Attachments are deleted with their events.
 #
 # max_size_mb covers the database and the attachments, pinned events included.
-# Over it the oldest events, logs, metrics and traces are deleted down to 90%.
+# Over it the oldest events, logs, metrics, traces and MQTT messages are deleted
+# down to 90%.
 # It is not the memory of the whole process: leave room for the server itself.
 # A database file then shrinks on disk too; one made without this option is
 # rebuilt once for that, which needs free disk space for a copy and pauses
@@ -310,6 +311,10 @@ otlp:
 #   upstream: ${MQTT_UPSTREAM:}     # your broker: mosquitto:1883 or mqtt://host:port
 #   project: default
 #   max_messages: 1000              # kept of one topic
+#   max_size_mb: 128                # messages and packets of all together, the oldest go first; 0 = no limit
+# In the app, replace the broker's address with Buggregator's: 127.0.0.1:1883, or
+# from a container host.docker.internal:1883. The login stays the broker's.
+# retention.max_age deletes old messages, packets and connections too.
 
 # Enable/disable modules. All enabled by default.
 # Set to false to disable a module entirely (TCP port won't bind, events ignored).

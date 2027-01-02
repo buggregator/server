@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
 )
 
@@ -362,7 +363,7 @@ func (m *Module) getList(kind *listKind) func(r *http.Request) (any, error) {
 		}
 		if kind == tools {
 			for i, it := range items {
-				data[i]["confirm"] = destructive(it.Item) != false
+				data[i]["confirm"] = mcpwire.Destructive(it.Item) != false
 			}
 		}
 		out["content"], out["truncated"], out["data"] = l.Content, l.Cut, data

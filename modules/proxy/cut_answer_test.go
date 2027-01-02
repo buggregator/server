@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // When the upstream cuts its answer in the middle, the client's connection is
@@ -382,8 +384,6 @@ func TestProxy_PlainHTTPSaysClose(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	defer up.Close()
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
 
 	s := newProxyServer("127.0.0.1:0", &spyStorer{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -399,7 +399,7 @@ func TestProxy_PlainHTTPSaysClose(t *testing.T) {
 		rules     Interceptor
 	}{
 		{"answer", up.URL, 200, nil},
-		{"no upstream", down.URL, 502, nil},
+		{"no upstream", "http://" + testport.Nobody, 502, nil},
 		{"rule", up.URL, 418, sayRule{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

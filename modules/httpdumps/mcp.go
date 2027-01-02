@@ -51,7 +51,7 @@ func registerHTTPTools(server *sdkmcp.Server, db *sql.DB) {
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "http_get",
-		Description: "One captured HTTP request with headers, query, body and files, and the response when it went through the proxy or was sent again with http_dump_replay (what the mock server sent is under mock). When the answer broke off, the body is the part that arrived: a proxied call then has response.cut, a request sent again has error. Long bodies are cut (body_total_bytes tells the full size).",
+		Description: "One captured HTTP request with headers, query, body and files, and the response when it went through the proxy or was sent again with http_dump_replay (what the mock server sent is under mock). When the answer broke off, the body is the part that arrived: a proxied call (by a mock rule with proxy_to too) then has response.cut, a request sent again has error. Long bodies are cut (body_total_bytes tells the full size).",
 	}, func(ctx context.Context, req *sdkmcp.CallToolRequest, in httpGetInput) (*sdkmcp.CallToolResult, any, error) {
 		res, err := getHTTP(ctx, db, in.UUID, mcptool.Limit(in.MaxBodyChars, httpBodyDefault, httpBodyMax))
 		if err != nil {

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/buggregator/server/v2/internal/mcpwire"
 	"github.com/buggregator/server/v2/internal/secrets"
 )
 
@@ -649,7 +650,7 @@ func (m *Module) startCall(r *http.Request, row *serverRow, o *ownCall, key http
 		if err != nil {
 			return nil, err
 		}
-		if risk := destructive(tool); risk != false && !confirmed {
+		if risk := mcpwire.Destructive(tool); risk != false && !confirmed {
 			text := fmt.Sprintf("the server does not say whether «%s» changes something: confirm the call", start(name, 100))
 			if risk == true {
 				text = fmt.Sprintf("the server says «%s» may destroy something: confirm the call", start(name, 100))
@@ -712,7 +713,7 @@ func (m *Module) repeatJSON(ctx context.Context, c *callRow, parts []part) (any,
 		if err != nil {
 			return nil, err
 		}
-		out["destructive"] = destructive(tool)
+		out["destructive"] = mcpwire.Destructive(tool)
 	}
 	return out, nil
 }
@@ -739,25 +740,6 @@ func (m *Module) tool(ctx context.Context, row *serverRow, name string) (json.Ra
 		}
 	}
 	return nil, nil
-}
-
-// destructive is what a server says of a tool: true, false, or nil when it says
-// nothing, or nothing readable. Nothing is not «safe»: by the protocol such a tool may destroy.
-func destructive(tool json.RawMessage) any {
-	var of struct {
-		Annotations struct {
-			ReadOnly    json.RawMessage `json:"readOnlyHint"`
-			Destructive json.RawMessage `json:"destructiveHint"`
-		}
-	}
-	_ = json.Unmarshal(tool, &of)
-	switch {
-	case string(of.Annotations.ReadOnly) == "true", string(of.Annotations.Destructive) == "false":
-		return false
-	case string(of.Annotations.Destructive) == "true":
-		return true
-	}
-	return nil
 }
 
 // paramHeaders are the arguments a tool wants as headers, too: those its schema
