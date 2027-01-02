@@ -112,12 +112,15 @@ func (a *api) do(ctx context.Context, method, path string, in, out any) error {
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		var said struct{ Message, Reason string }
+		var said struct {
+			Message, Reason string
+			Description     string `json:"error_description"` // of a sign-in
+		}
 		_ = json.Unmarshal(raw, &said)
 		if resp.StatusCode == http.StatusUnauthorized {
 			said.Message = "Buggregator wants a sign-in: put your token into BUGGREGATOR_TOKEN"
 		}
-		return &apiError{resp.StatusCode, firstOf(said.Message, "Buggregator answered "+resp.Status), said.Reason}
+		return &apiError{resp.StatusCode, firstOf(said.Message, said.Description, "Buggregator answered "+resp.Status), said.Reason}
 	}
 	if out == nil {
 		return nil

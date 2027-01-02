@@ -64,6 +64,7 @@ type Module struct {
 	own         ownCalls
 	ends        ends
 	rules       ruleSet
+	signs       signIns
 	broadcaster module.Broadcaster
 	models      bool               // module genai is on, see WatchModels
 	events      module.EventStorer // of the feed, nil: no cards
@@ -169,6 +170,7 @@ func (m *Module) RegisterProtectedRoutes(mux *http.ServeMux, protect func(http.H
 	// Not «/mcp/»: the router would send /mcp there when our own MCP is off.
 	mux.HandleFunc("POST "+mcpwire.Path, m.takeFrames)
 	mux.HandleFunc("GET "+mcpwire.RulesPath, m.tapRules)
+	m.registerSignIn(mux)
 	mux.HandleFunc("/mcp/{name}", m.forward)
 	mux.HandleFunc("/mcp/{name}/{rest...}", m.forward)
 	m.registerAPI(mux, protect)

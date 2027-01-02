@@ -250,6 +250,7 @@ type bugg struct {
 	sources []string // of the programs started
 	blind   bool     // reaches no server
 	call    string
+	signs   map[string]any // what it says of a sign-in through it, nil: none
 }
 
 func newBugg(t *testing.T) *bugg {
@@ -275,6 +276,13 @@ func newBugg(t *testing.T) *bugg {
 			return
 		}
 		reply(w, 200, map[string]any{})
+	})
+	mux.HandleFunc("GET /.well-known/{about}/mcp/{rest...}", func(w http.ResponseWriter, _ *http.Request) {
+		if g.signs == nil {
+			reply(w, 502, map[string]any{"error": "server_error", "error_description": "it says nothing of a sign-in"})
+			return
+		}
+		reply(w, 200, g.signs)
 	})
 	mux.HandleFunc("GET /api/mcp/calls", func(w http.ResponseWriter, _ *http.Request) {
 		list := []any{}

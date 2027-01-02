@@ -356,7 +356,7 @@ func (m *Module) dropServer(ctx context.Context, s *serverRow) ([]string, error)
 		WHERE project = ?1 AND EXISTS (SELECT 1 FROM json_each(mcp_runs.servers) WHERE value = ?2)`, s.Project, s.Name); err != nil {
 		return nil, err
 	}
-	for _, table := range []string{"mcp_starts", "mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks"} {
+	for _, table := range []string{"mcp_starts", "mcp_lists", "mcp_muted", "mcp_rules", "mcp_mocks", "mcp_signin_clients"} {
 		if _, err := m.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE server_id = ?`, s.ID); err != nil {
 			return nil, err
 		}

@@ -177,6 +177,9 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	for k, v := range resp.Header {
 		w.Header()[k] = v
 	}
+	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && address.Scheme != mockTransport {
+		m.ownHint(w.Header(), address, baseURL(r)+name)
+	}
 	w.WriteHeader(resp.StatusCode)
 	out := http.NewResponseController(w)
 	_ = out.Flush() // an open stream may say nothing for long

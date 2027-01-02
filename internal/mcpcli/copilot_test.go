@@ -56,7 +56,7 @@ func TestCopilot_LeavesAlone(t *testing.T) {
 	said := b.must("", "attach", "copilot", "-yes")
 	b.has(said, "both: left as it is, it stands in "+project, "gh: left as it is, it stands in "+github, "signed: left as it is, it wants a sign-in",
 		"token: left as it is, Copilot signs in to it", "browser: left as it is, it wants a sign-in", "var: left as it is, its address has a variable", "dollar: left as it is, its address has a variable",
-		"token2: left as it is, Copilot signs in to it", "auth: left as it is, it wants a sign-in", "2 of 2 changed")
+		"token2: left as it is, Copilot signs in to it", "auth: left as it is, it wants a sign-in", "2 of 3 changed")
 	b.write(project, "{broken")
 	b.has(b.must("", "detach", "copilot"), "Put back: 2")
 }

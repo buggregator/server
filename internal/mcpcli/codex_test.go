@@ -150,7 +150,7 @@ trust_level = "trusted"
 	said := b.must("", "attach", "codex", "-yes")
 	b.has(said, "off: left as it is, you switched it off", "far: left as it is, it runs on another machine", "browser: left as it is, it wants a sign-in", "signed: left as it is, it wants a sign-in",
 		"inurl: left as it is, its address has a key", "bridge: left as it is, it is Buggregator itself", "both: left as it is, it stands in "+filepath.Join(b.dir, ".codex"), "team: left as it is, it stands in ",
-		"there: left as it is, it stands in "+other, "prof: left as it is, it stands in ", "managed: left as it is, it stands in ", "2 of 2 changed")
+		"there: left as it is, it stands in "+other, "prof: left as it is, it stands in ", "managed: left as it is, it stands in ", "2 of 3 changed")
 	b.hasNot(said+b.read(statePath(b.home)), secret)
 	b.must("", "detach")
 	if b.read(path) != was {
