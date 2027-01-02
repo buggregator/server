@@ -362,6 +362,9 @@ func (a *App) Run() bool {
 	if tcpManager.Off("mqtt") {
 		delete(ports, "mqtt")
 	}
+	if tcpManager.Off("mqtt-tls") {
+		delete(ports, "mqtt_tls")
+	}
 	if otlpSrv == nil {
 		delete(ports, "otlp_http")
 	}

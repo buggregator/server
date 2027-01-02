@@ -188,6 +188,19 @@ func (m *Module) listening() (bool, any, any) {
 	return false, port, orNull(m.front.whyNot)
 }
 
+// listeningTLS is the port for TLS, and why there is none.
+func (m *Module) listeningTLS() (port, why any) {
+	if m.front == nil || m.cfg.TLSAddr == "" {
+		return nil, "off"
+	}
+	m.front.mu.Lock()
+	defer m.front.mu.Unlock()
+	if p := m.front.tls.port; p != 0 {
+		return p, nil
+	}
+	return nil, orNull(m.front.tls.whyNot)
+}
+
 func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 	if m.upstream != nil {
 		m.upstream.check(r.Context())
@@ -209,14 +222,15 @@ func (m *Module) status(r *http.Request, _ url.Values) (any, error) {
 		way = "broker"
 	}
 	listening, port, why := m.listening()
+	tlsPort, tlsWhy := m.listeningTLS()
 	ws := any(nil)
 	if listening {
 		ws = wsPath
 	}
 	return map[string]any{
 		"enabled": true, "way": way, "listening": listening, "why_not": why,
-		"address":  map[string]any{"port": port, "tls_port": nil, "ws_path": ws},
-		"upstream": m.upstream.json(), "password": way == "broker" && m.cfg.Username+m.cfg.Password != "", "open_to_network": listening && !m.thisMachineOnly(),
+		"address":  map[string]any{"port": port, "tls_port": tlsPort, "tls_why_not": tlsWhy, "ws_path": ws},
+		"upstream": m.upstream.json(), "password": way == "broker" && m.cfg.Username+m.cfg.Password != "", "open_to_network": listening && (!m.thisMachineOnly() || tlsPort != nil && !loopback(m.cfg.TLSAddr)),
 		"clients": clients, "online": online, "topics": topics, "messages": messages, "dropped": m.queue.Dropped(),
 		"publish": m.cfg.Publish, "rules_on": 0, "problems": 0, // the last two are not built yet
 		"max_messages": m.cfg.MaxMessages, "max_size_mb": m.cfg.MaxSizeMB, "stored_bytes": stored,
@@ -257,10 +271,10 @@ func (m *Module) clients(ctx context.Context, where string, limit int, args ...a
 	// The inner list first: what is counted for each is for the page only.
 	err = m.query(ctx, func(rows *sql.Rows) error {
 		var name, project, source, version, transport, login, addrs string
-		var online bool
+		var online, tls bool
 		var since, links, third, sent, recv, refused, breaks int64
 		var subs int
-		if err := rows.Scan(&last.ID, &name, &project, &source, &version, &transport, &login, &online, &since, &links, &third, &sent, &recv, &refused, &breaks,
+		if err := rows.Scan(&last.ID, &name, &project, &source, &version, &transport, &tls, &login, &online, &since, &links, &third, &sent, &recv, &refused, &breaks,
 			&last.Last, &last.Bad, &subs, &addrs); err != nil {
 			return err
 		}
@@ -278,12 +292,12 @@ func (m *Module) clients(ctx context.Context, where string, limit int, args ...a
 			}
 		}
 		list = append(list, map[string]any{
-			"id": last.ID, "name": name, "project": project, "source": source, "version": orNull(version), "transport": transport, "tls": false,
+			"id": last.ID, "name": name, "project": project, "source": source, "version": orNull(version), "transport": transport, "tls": tls,
 			"login": orNull(login), "addresses": hosts, "state": state, "since": stamp(time.UnixMilli(since)), "sent": sent, "recv": recv, "per_minute": m.live.perMinuteOf(last.ID),
 			"refused": refused, "breaks": breaks, "links": links, "subs": subs, "last_at": stamp(time.UnixMilli(last.Last)),
 		})
 		return nil
-	}, `SELECT c.id, c.name, c.project, c.source, c.version, c.transport, c.login, c.online, c.since, c.links, c.third_at, c.sent, c.recv, c.refused, c.breaks,
+	}, `SELECT c.id, c.name, c.project, c.source, c.version, c.transport, c.tls, c.login, c.online, c.since, c.links, c.third_at, c.sent, c.recv, c.refused, c.breaks,
 		c.last_at, `+clientBad+`,
 		(SELECT COUNT(*) FROM mqtt_subs WHERE link_id = (SELECT MAX(id) FROM mqtt_links WHERE client_id = c.id) AND COALESCE(granted, 0) < 128),
 		COALESCE((SELECT GROUP_CONCAT(addr, ' ') FROM mqtt_links WHERE client_id = c.id AND (ended_at IS NULL OR id = (SELECT MAX(id) FROM mqtt_links WHERE client_id = c.id))), '')

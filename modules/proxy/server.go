@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/localca"
 )
 
 // proxyServer implements tcp.Starter.
@@ -22,10 +23,9 @@ type proxyServer struct {
 	addr         string
 	eventService EventStorer
 	observer     Observer // nil: nobody looks at the exchanges
-	caStore      *caStore
-	ca           *tls.Certificate
+	ca           *localca.Store
+	hosts        *localca.Hosts
 	rules        Interceptor // nil: every request goes upstream
-	certCache    certCache
 	listener     net.Listener
 	// transport is shared by all proxied requests so upstream connections
 	// are reused and bounded instead of leaking one pool per request.
@@ -33,7 +33,8 @@ type proxyServer struct {
 }
 
 func newProxyServer(addr string, es EventStorer) *proxyServer {
-	return &proxyServer{addr: addr, eventService: es, caStore: &caStore{}, transport: newUpstreamTransport()}
+	ca := localca.New("")
+	return &proxyServer{addr: addr, eventService: es, ca: ca, hosts: localca.NewHosts(ca), transport: newUpstreamTransport()}
 }
 
 // newUpstreamTransport is the client side of the proxy: no proxy of its
@@ -55,11 +56,9 @@ func newUpstreamTransport() *http.Transport {
 }
 
 func (s *proxyServer) Start(ctx context.Context) error {
-	ca, err := s.caStore.get()
-	if err != nil {
+	if _, err := s.ca.Get(); err != nil {
 		return fmt.Errorf("proxy: CA: %w", err)
 	}
-	s.ca = ca
 
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
@@ -151,7 +150,7 @@ func (s *proxyServer) handleConnect(ctx context.Context, conn net.Conn, connectR
 	}
 
 	// Get or create a TLS certificate for this host.
-	cert, err := s.certForHost(hostname)
+	cert, err := s.hosts.Cert(hostname)
 	if err != nil {
 		slog.Error("proxy: cert generation failed", "host", hostname, "err", err)
 		return
@@ -424,18 +423,6 @@ func (s *proxyServer) storeEvent(ctx context.Context, uuid string, req *captured
 	if err := s.eventService.HandleIncoming(ctx, inc); err != nil {
 		slog.Error("proxy: failed to store event", "err", err)
 	}
-}
-
-func (s *proxyServer) certForHost(host string) (*tls.Certificate, error) {
-	if cert := s.certCache.get(host); cert != nil {
-		return cert, nil
-	}
-	cert, err := generateHostCert(s.ca, host)
-	if err != nil {
-		return nil, err
-	}
-	s.certCache.put(host, cert)
-	return cert, nil
 }
 
 var hopHeaders = []string{

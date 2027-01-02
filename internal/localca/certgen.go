@@ -1,4 +1,4 @@
-package proxy
+package localca
 
 import (
 	"crypto/rand"
@@ -54,8 +54,9 @@ func generateCA() (*tls.Certificate, error) {
 	}, nil
 }
 
-// generateHostCert creates a TLS certificate for the given host, signed by the CA.
-func generateHostCert(ca *tls.Certificate, host string) (*tls.Certificate, error) {
+// generateHostCert creates a TLS certificate for the given host, and the other
+// names it goes by, signed by the CA.
+func generateHostCert(ca *tls.Certificate, host string, also ...string) (*tls.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, err
@@ -79,10 +80,12 @@ func generateHostCert(ca *tls.Certificate, host string) (*tls.Certificate, error
 		},
 	}
 
-	if ip := net.ParseIP(host); ip != nil {
-		template.IPAddresses = []net.IP{ip}
-	} else {
-		template.DNSNames = []string{host}
+	for _, name := range append([]string{host}, also...) {
+		if ip := net.ParseIP(name); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, name)
+		}
 	}
 
 	certDER, err := x509.CreateCertificate(rand.Reader, template, ca.Leaf, &key.PublicKey, ca.PrivateKey)

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,18 +19,76 @@ import (
 	"github.com/buggregator/server/v2/internal/mqttwire"
 )
 
-// errNoWebSocket: something answers, but does not take a WebSocket.
-var errNoWebSocket = errors.New("no WebSocket there")
+var (
+	errNoWebSocket = errors.New("no WebSocket there") // but something answers
+	errTLS         = errors.New("no TLS connection")
+)
+
+// remote is the person's broker.
+type remote struct {
+	mqttwire.Address
+	tls *tls.Config // nil: as the system trusts
+}
+
+// trust reads what an upstream over TLS is to be trusted by.
+func trust(file string, insecure bool) (*tls.Config, error) {
+	c := &tls.Config{InsecureSkipVerify: insecure} // only when the person has said so
+	if file == "" {
+		return c, nil
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("mqtt.upstream_ca: %w", err)
+	}
+	c.RootCAs = x509.NewCertPool()
+	if !c.RootCAs.AppendCertsFromPEM(raw) {
+		return nil, fmt.Errorf("mqtt.upstream_ca: no PEM certificate in %s", file)
+	}
+	return c, nil
+}
 
 // dial connects to the person's broker, all there is before its first MQTT
 // packet included.
-func dial(ctx context.Context, to mqttwire.Address, timeout time.Duration) (net.Conn, error) {
+func dial(ctx context.Context, to remote, timeout time.Duration) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if to.URL != "" {
 		return dialWebSocket(ctx, to)
 	}
+	if to.TLS {
+		return to.dialTLS(ctx, "tcp", to.Host)
+	}
 	return new(net.Dialer).DialContext(ctx, "tcp", to.Host)
+}
+
+func (to remote) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := new(net.Dialer).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	config := &tls.Config{}
+	if to.tls != nil {
+		config = to.tls.Clone()
+	}
+	config.ServerName, _, _ = net.SplitHostPort(addr)
+	over := tlsConn{tls.Client(c, config)}
+	if err := over.HandshakeContext(ctx); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("%w: %w", errTLS, err)
+	}
+	return over, nil
+}
+
+// tlsConn is a TLS connection whose end is an end also when the other side
+// has not announced it: many do not, and MQTT has a goodbye of its own.
+type tlsConn struct{ *tls.Conn }
+
+func (c tlsConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = io.EOF
+	}
+	return n, err
 }
 
 // loopHeader tells our /mqtt that a connection comes from ourselves.
@@ -37,10 +96,10 @@ const loopHeader = "Buggregator-Mqtt"
 
 var loopMark = rand.Text()
 
-func dialWebSocket(ctx context.Context, to mqttwire.Address) (net.Conn, error) {
+func dialWebSocket(ctx context.Context, to remote) (net.Conn, error) {
 	// Without the proxy of the environment, as over plain MQTT: it may be our own.
 	client := &http.Client{
-		Transport:     &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{}},
+		Transport:     &http.Transport{DisableKeepAlives: true, DialTLSContext: to.dialTLS},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	ws, resp, err := websocket.Dial(ctx, to.URL, &websocket.DialOptions{
@@ -73,16 +132,8 @@ func dialState(err error) string {
 		return "timeout"
 	case errors.Is(err, errNoWebSocket):
 		return "no_websocket"
-	case tlsFailed(err):
+	case errors.Is(err, errTLS):
 		return "tls_failed"
 	}
 	return "refused"
-}
-
-func tlsFailed(err error) bool {
-	var cert *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	var alert tls.AlertError
-	var name x509.HostnameError
-	return errors.As(err, &cert) || errors.As(err, &record) || errors.As(err, &alert) || errors.As(err, &name)
 }

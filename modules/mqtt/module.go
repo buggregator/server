@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/batch"
+	"github.com/buggregator/server/v2/internal/localca"
 	"github.com/buggregator/server/v2/internal/module"
 	"github.com/buggregator/server/v2/internal/mqttwire"
 	"github.com/buggregator/server/v2/internal/server/tcp"
@@ -26,8 +27,16 @@ var migrations embed.FS
 
 // Config is the section mqtt of buggregator.yaml.
 type Config struct {
-	Addr        string // where apps connect, "": nowhere
-	Upstream    string // the broker: host, host:port, mqtt://, ws:// or wss://; "": Buggregator is
+	Addr     string // where apps connect, "": nowhere
+	Upstream string // the broker: host, host:port, mqtt://, ws:// or wss://; "": Buggregator is
+	// UpstreamCA is a file with the only CA to trust at mqtts:// and wss://, "":
+	// those of the system. UpstreamInsecure: trust any certificate.
+	UpstreamCA       string
+	UpstreamInsecure bool
+	TLSAddr          string         // where apps connect over TLS while Addr is open, "": nowhere
+	CA               *localca.Store // that signs the certificate for them
+	ServeCA          bool           // over the API: the HTTP proxy does not
+
 	Username    string // what apps must give to Buggregator as the broker, "": any name; it signs in with it itself
 	Password    string
 	Publish     bool // messages may be sent over the API
@@ -43,6 +52,7 @@ type Module struct {
 	cfg    Config
 	front  *front // nil: the port stays closed
 	why    string // it does, for the API
+	hosts  *localca.Hosts
 	db     *sql.DB
 	rec    *recorder
 	queue  *batch.Queue[frame]
@@ -73,7 +83,10 @@ func New(cfg Config) *Module {
 	if cfg.MaxMessages <= 0 {
 		cfg.MaxMessages = 1000
 	}
-	m := &Module{cfg: cfg}
+	if cfg.CA == nil {
+		cfg.CA = localca.New("")
+	}
+	m := &Module{cfg: cfg, hosts: localca.NewHosts(cfg.CA)}
 	m.live = &live{m: m}
 	m.sender = newSender(m)
 	m.feed = &feed{m: m, quiet: cardQuiet, waiting: map[string]waitingCard{}, told: map[string]toldCard{}}
@@ -91,12 +104,16 @@ func New(cfg Config) *Module {
 		m.why = "bad_upstream"
 		return m
 	}
-	m.upstream = &upstream{to: addr, changed: m.live.status}
+	to := &remote{Address: addr}
+	if addr.TLS {
+		to.tls, err = trust(cfg.UpstreamCA, cfg.UpstreamInsecure)
+	}
+	m.upstream = &upstream{to: *to, changed: m.live.status}
 	if cfg.Addr == "" {
 		m.why = "off"
 		return m
 	}
-	m.front = &front{addr: cfg.Addr, upstream: &addr, record: m.record, reached: m.upstream.set}
+	m.front = &front{addr: cfg.Addr, upstream: to, broken: err, record: m.record, reached: m.upstream.set}
 	return m
 }
 
@@ -130,7 +147,11 @@ func (m *Module) TCPServers() []tcp.ServerConfig {
 	if m.front == nil {
 		return nil
 	}
-	return []tcp.ServerConfig{{Name: "mqtt", Address: m.cfg.Addr, Starter: m.front, Optional: true}}
+	list := []tcp.ServerConfig{{Name: "mqtt", Address: m.cfg.Addr, Starter: m.front, Optional: true}}
+	if m.cfg.TLSAddr != "" {
+		list = append(list, tcp.ServerConfig{Name: "mqtt-tls", Address: m.cfg.TLSAddr, Starter: overTLS{m.front, m.cfg.TLSAddr, m.hosts}, Optional: true})
+	}
+	return list
 }
 
 // SetBroadcaster implements module.Broadcasting.

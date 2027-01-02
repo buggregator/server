@@ -92,7 +92,11 @@ func serverFiles(cfg app.Config) runas.Files {
 	if cfg.Storage.Mode == "filesystem" {
 		f.Attachments = cfg.Storage.Path
 	}
-	if cfg.Modules.IsEnabled("proxy") {
+	mqttOn := cfg.Modules.IsEnabled("mqtt")
+	if mqttOn && cfg.MQTT.UpstreamCA != "" {
+		f.Read = append(f.Read, cfg.MQTT.UpstreamCA)
+	}
+	if cfg.Modules.IsEnabled("proxy") || mqttOn && cfg.MQTT.TLSAddr != "" {
 		f.ProxyCA = cfg.ProxyCADir
 	}
 	if cfg.MCP.Listens() && cfg.MCP.Transport != "http" {
