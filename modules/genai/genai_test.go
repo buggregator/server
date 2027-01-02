@@ -742,16 +742,20 @@ func TestReadAnswer_DecompressedSizeIsBounded(t *testing.T) {
 func TestProxy_KeyIsNotInTheRecord(t *testing.T) {
 	const key = "madeup/key+0123456789=abcdefgh"
 	long := strings.Repeat("x", previewRunes-10) + " " + key // the error is cut inside the key
-	const ask = `{"model":"m","max_tokens":9,"tools":[{"name":"t","description":"` + key + `"}],"messages":[{"role":"user","content":"my key is ` + key + `"}]}`
+	escaped := url.QueryEscape(key)
+	const ask = `{"model":"m-` + key + `","max_tokens":9,"tools":[{"name":"t","description":"` + key + `"}],"messages":[{"role":"user","content":"my key is ` + key + `"}]}`
 	sse := func(events ...string) string { return "data: " + strings.Join(events, "\n\ndata: ") + "\n\n" }
 	for name, tt := range map[string]struct {
 		path, answer, contentType string
 		status                    int
 	}{
-		"error":           {"/v1/messages", `{"error":{"message":"Incorrect API key provided: ` + key + `"}}`, "application/json", 401},
-		"long error":      {"/v1/messages", `{"error":{"message":"` + long + `"}}`, "application/json", 401},
-		"error, no JSON":  {"/v1/messages", long, "text/plain", 401},
-		"error in stream": {"/v1/messages", sse(`{"type":"error","error":{"message":"` + long + `"}}`), "text/event-stream", 200},
+		"error":               {"/v1/messages", `{"error":{"message":"Incorrect API key provided: ` + key + `"}}`, "application/json", 401},
+		"long error":          {"/v1/messages", `{"error":{"message":"` + long + `"}}`, "application/json", 401},
+		"error, no JSON":      {"/v1/messages", long, "text/plain", 401},
+		"error in stream":     {"/v1/messages", sse(`{"type":"error","error":{"message":"` + long + `"}}`), "text/event-stream", 200},
+		"escaped in an error": {"/v1/messages", `{"error":{"message":"bad url ?key=` + escaped + `"}}`, "application/json", 401},
+		"other fields": {"/v1/chat/completions", `{"id":"` + key + `","model":"` + key + `","choices":[{"finish_reason":"` + key + `","message":{"role":"` + key +
+			`","content":"","tool_calls":[{"id":"` + key + `","type":"function","function":{"name":"t","arguments":"{}"}}]}}]}`, "application/json", 200},
 		"answer": {"/v1/chat/completions", `{"id":"1","model":"m","choices":[{"message":{"role":"assistant","content":"it is ` + key +
 			`","tool_calls":[{"id":"c1","type":"function","function":{"name":"t","arguments":"{\"k\":[\"` + key + `\"]}"}}]}}]}`, "application/json", 200},
 		"answer in pieces": {"/v1/chat/completions", sse(`{"id":"1","model":"m","choices":[{"delta":{"content":"it is `+key[:12]+`"}}]}`,
