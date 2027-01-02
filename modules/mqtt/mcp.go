@@ -57,9 +57,16 @@ type messagesInput struct {
 	Limit   int    `json:"limit,omitempty" jsonschema:"Messages to return, newest first (default 20, max 100)"`
 }
 
+type problemsInput struct {
+	Kind    string `json:"kind,omitempty" jsonschema:"Only this kind: refused, loop, twins, will, nobody or no_answer"`
+	Client  string `json:"client,omitempty" jsonschema:"Only problems of this client (exact name)"`
+	Project string `json:"project,omitempty" jsonschema:"Project key"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"Problems to return (default 30, max 200)"`
+}
+
 // MCPInstructions implements mcp.Instructor.
 func (m *Module) MCPInstructions() string {
-	return "An MQTT message did not arrive: mqtt_messages, then mqtt_connections."
+	return "An MQTT message did not arrive, or an app cannot connect: mqtt_problems, then mqtt_messages."
 }
 
 // RegisterMCPTools adds the mqtt_* tools, all of them reads.
@@ -70,7 +77,8 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 			"what the broker answered (ack: refused has a code; with qos 0 a broker never answers, and one of MQTT 3.1.1 may drop a message it does not allow " +
 			"without a word) and who got it (delivered, heard is their number). subscribers are the clients with a subscription to these topics now, also refused and offline ones: " +
 			"compare since and subscribed_at with the time of the message. Start here when a message did not arrive. No message in the answer: it was not published through Buggregator under this topic, " +
-			"see mqtt_topics for a similar name and mqtt_connections for the app. Clients that talk to the broker directly are not seen. Secrets in contents are hidden.",
+			"see mqtt_topics for a similar name and mqtt_connections for the app. Clients that talk to the broker directly are not seen. Secrets in contents are hidden. " +
+			"cursor marks the last message that is stored: pass it to mqtt_wait as since.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in messagesInput) (*sdkmcp.CallToolResult, any, error) {
 		return forAgent(m.agentMessages(ctx, in))
 	})
@@ -89,6 +97,59 @@ func (m *Module) RegisterMCPTools(server *sdkmcp.Server) {
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in connectionsInput) (*sdkmcp.CallToolResult, any, error) {
 		return forAgent(m.agentConnections(ctx, in))
 	})
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name: "mqtt_problems",
+		Description: "What went wrong between apps and the MQTT broker, as Buggregator saw it, errors first. Start here when something with MQTT does not work. Kinds: " +
+			"refused (the broker said no to a login, a subscription or a message), loop (an app connects and breaks again and again), twins (two clients with one client id), " +
+			"will (an app vanished), nobody (messages to a topic no client subscribed to), no_answer (no acknowledgement within 5 s). " +
+			"Equal ones are counted together; message_id is the last one for mqtt_messages. means explains the kinds in the answer. They are facts of the past: compare last_at with now. " +
+			"muted: the person has hidden this on the page, it is still there. port: whether apps can connect at all.",
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in problemsInput) (*sdkmcp.CallToolResult, any, error) {
+		return forAgent(m.agentProblems(ctx, in))
+	})
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name: "mqtt_wait",
+		Description: "Wait until an MQTT message is published, then return it as mqtt_messages does. It only waits: something else has to send the message, now or after since. " +
+			"Take cursor from mqtt_messages before you start that, and pass it as since. " +
+			"No message in time answers timed_out=true; call again with the returned cursor to wait on, or to get the next one.",
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in waitInput) (*sdkmcp.CallToolResult, any, error) {
+		return forAgent(m.agentWait(ctx, in))
+	})
+}
+
+// meanings say what each kind is, once for an answer.
+var meanings = map[string]string{
+	kindRefused:  "Somebody said no: by is who (buggregator: the broker was not reached), type is to what, code is the reason.",
+	kindLoop:     "The app connects and breaks again and again. code and reason say why, if the broker told; see mqtt_connections with this client.",
+	kindTwins:    "Two connections with one client id: the broker ends the older one each time. Give each its own id. sure false: guessed from the time, MQTT 3.1.1 does not tell.",
+	kindWill:     "The connection ended without a goodbye and the client had left a will for that. seen: a client connected through Buggregator got it.",
+	kindNobody:   "Messages to a topic no client connected through Buggregator had subscribed to, often a typo in the topic. Clients that talk to the broker directly are not seen.",
+	kindNoAnswer: "A message with QoS 1 or 2 got no acknowledgement within 5 s from by. answered_ms: it came later.",
+}
+
+func (m *Module) agentProblems(ctx context.Context, in problemsInput) (map[string]any, error) {
+	found, err := m.readProblems(ctx, in.Project, in.Kind, in.Client)
+	if err != nil {
+		return nil, err
+	}
+	limit := mcptool.Limit(in.Limit, 30, 200)
+	list, means := []any{}, map[string]string{}
+	for _, p := range found[:min(len(found), limit)] {
+		// Flat: tidy hides a will by its topic, and explains a code.
+		v := maps.Clone(p.facts)
+		maps.Copy(v, map[string]any{"kind": p.kind, "level": p.level(), "sure": p.sure, "count": p.count, "first_at": stamp(p.first), "last_at": stamp(p.last),
+			"client": p.client, "topic": orNull(p.topic), "message_id": nullInt(p.messageID)})
+		if p.muted || p.kindMuted {
+			v["muted"] = true
+		}
+		if code, ok := p.facts["code"].(float64); ok && p.facts["type"] == "CONNECT" {
+			v["code_means"] = cmp.Or(codes[int64(code)], oldCodes[int64(code)])
+		}
+		list, means[p.kind] = append(list, v), meanings[p.kind]
+	}
+	out := map[string]any{"problems": list, "total": len(found), "means": means}
+	out["port"], err = m.port(ctx)
+	return out, err
 }
 
 func (m *Module) agentConnections(ctx context.Context, in connectionsInput) (map[string]any, error) {
@@ -424,6 +485,10 @@ func marks(n int) string {
 func (m *Module) agentMessages(ctx context.Context, in messagesInput) (map[string]any, error) {
 	out := map[string]any{}
 	ids := []int64{in.ID}
+	if in.ID == 0 {
+		last, _ := m.arrivals.last() // before the look: what it does not find comes after
+		out["cursor"] = messageCursor(last)
+	}
 	if in.ID == 0 {
 		found, more, complete, err := m.findMessages(ctx, in)
 		if err != nil {

@@ -28,7 +28,7 @@ func (s *stand) call(method, path, body string, code int) any {
 	mux := http.NewServeMux()
 	guarded := 0
 	s.m.RegisterProtectedRoutes(mux, func(h http.Handler) http.Handler { guarded++; return h })
-	if guarded != 18 {
+	if guarded != 21 {
 		s.t.Fatalf("%d routes are behind the sign-in", guarded)
 	}
 	w := httptest.NewRecorder()

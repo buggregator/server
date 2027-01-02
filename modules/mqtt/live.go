@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sync"
@@ -36,6 +37,7 @@ type live struct {
 	dropped         bool            // something went over a cap, and nobody was told yet
 	toldAt          time.Time       // of something dropped
 	telling         bool            // the notice of it is on its way
+	counted         bool            // the number of problems has changed
 	running         bool            // a tick is on its way
 	last            time.Time
 	closed          bool
@@ -119,6 +121,7 @@ func (l *live) stored(r *recorder) {
 			l.plan()
 		})
 	}
+	l.counted = l.counted || r.problemNews
 	if l.clients == nil {
 		l.clients, l.topics = map[int64]bool{}, map[int64]bool{}
 	}
@@ -156,7 +159,7 @@ func put(set map[int64]bool, id int64, most int) bool {
 
 // plan sends a tick when it is time and there is something to tell. l.mu is held.
 func (l *live) plan() {
-	if l.running || l.closed || len(l.clients)+len(l.topics)+len(l.projects) == 0 {
+	if l.running || l.closed || len(l.clients)+len(l.topics)+len(l.projects) == 0 && !l.counted {
 		return
 	}
 	l.running = true
@@ -165,16 +168,20 @@ func (l *live) plan() {
 
 func (l *live) tick() {
 	l.mu.Lock()
-	clients, topics, more, projects := l.clients, l.topics, l.more, l.projects
+	clients, topics, more, projects, counted := l.clients, l.topics, l.more, l.projects, l.counted
+	l.counted = false
 	l.clients, l.topics, l.more, l.projects = map[int64]bool{}, map[int64]bool{}, false, nil
 	l.last = time.Now()
 	l.mu.Unlock()
 
+	if counted {
+		l.status()
+	}
 	own := l.m.cfg.Project
 	for p := range projects {
 		l.m.broadcaster.Broadcast("events.project."+p, ChangedEvent, map[string]string{"project": p})
 	}
-	if !projects[own] { // else the lists are read again anyway
+	if !projects[own] && len(clients)+len(topics) > 0 { // else the lists are read again anyway
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		data, err := l.m.tickData(ctx, clients, topics)
 		cancel()
@@ -197,8 +204,24 @@ func (l *live) status() {
 	l.mu.Unlock()
 	if to := l.m.broadcaster; to != nil && !closed {
 		listening, _, _ := l.m.listening()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		problems, err := l.m.countProblems(ctx)
+		if err != nil {
+			return // closed or busy, and another number would be wrong
+		}
 		to.Broadcast("events.project."+l.m.cfg.Project, StatusEvent, map[string]any{
-			"upstream": l.m.upstream.json(), "listening": listening, "rules_on": 0, "problems": 0})
+			"upstream": l.m.upstream.json(), "listening": listening, "rules_on": 0, "problems": problems})
+	}
+}
+
+// recount has the pages told how many problems there are now.
+func (l *live) recount() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.m.broadcaster != nil {
+		l.counted = true
+		l.plan()
 	}
 }
 
@@ -210,6 +233,22 @@ func (l *live) boardChanged() {
 		l.change(l.m.cfg.Project)
 		l.plan()
 	}
+}
+
+// loudest puts ids in the order of their messages in the last minute, the most
+// first. What is as loud stays as it is.
+func (l *live) loudest(clients bool, ids []int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rates := l.rates
+	if clients {
+		rates = l.senders
+	}
+	loud := make(map[int64]int, len(ids))
+	for _, id := range ids {
+		loud[id] = lastMinute(rates[id])
+	}
+	slices.SortStableFunc(ids, func(a, b int64) int { return cmp.Compare(loud[b], loud[a]) })
 }
 
 // perMinute is how many messages a topic got in the last minute.

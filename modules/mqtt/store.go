@@ -44,6 +44,7 @@ func (m *Module) store(frames []frame) {
 		m.write([]frame{{at: time.Now()}})
 	}
 	m.goOn()
+	m.lookForLate()
 }
 
 func (m *Module) write(frames []frame) {
@@ -72,6 +73,7 @@ func (m *Module) write(frames []frame) {
 				}
 				m.rec.cutoff, m.rec.aged = f.aging.before, m.rec.aged || f.aging.rows > 0
 				m.rec.dropSilentLines(f.aging.before)
+				m.rec.dropOldProblems(f.aging.before)
 				continue
 			}
 			if f.board != nil {
@@ -83,6 +85,7 @@ func (m *Module) write(frames []frame) {
 			m.take(f)
 		}
 		m.rec.forget(frames[len(frames)-1].at)
+		m.rec.findLate(frames[len(frames)-1].at)
 		if err := m.rec.save(ctx, tx); err != nil {
 			return err
 		}
@@ -99,6 +102,9 @@ func (m *Module) write(frames []frame) {
 	if err == nil {
 		m.live.stored(m.rec)
 		m.feed.stored(m.rec)
+		if len(m.rec.messages) > 0 {
+			m.arrivals.tell(m.rec.lastMessage)
+		}
 	}
 	m.rec.saved(err == nil)
 	if err != nil {
@@ -164,6 +170,10 @@ func (r *recorder) saved(ok bool) {
 		c.updates = updates{acks: newest(r.acks), heard: newest(r.heard), subs: newest(r.subs), wills: newest(r.updates.wills), cuts: newest(r.cuts)}
 	}
 	r.changes = c
+	if ok {
+		clear(r.dirtyProblems)
+		r.goneProblems, r.problemNews = nil, false
+	}
 }
 
 // newest bounds what waits while nothing can be stored.
@@ -351,6 +361,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		s.sub(b)
 	}
 	r.saveBoard(s)
+	r.saveProblems(s)
 	r.trim(s, added)
 	return s.err
 }
@@ -373,6 +384,7 @@ func (r *recorder) wipe(s *statements, project string) {
 	}, project)
 	s.exec(`DELETE FROM mqtt_topics WHERE ? IN ('', project)`, project)
 	s.exec(`DELETE FROM mqtt_clients WHERE ? IN ('', project)`, project)
+	s.exec(`DELETE FROM mqtt_problems WHERE ? IN ('', project)`, project)
 	if project == "" || project == r.project {
 		s.exec(`DELETE FROM mqtt_points`)
 		s.exec(`DELETE FROM mqtt_lines`)
@@ -519,6 +531,14 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 	r.setOver(stored)
 	if err := r.loadBoard(ctx, db); err != nil {
 		return err
+	}
+	if err := r.loadProblems(ctx, db); err != nil {
+		return err
+	}
+	if !r.broker {
+		if err := r.loadSessions(ctx, db); err != nil {
+			return err
+		}
 	}
 	// Rows whose owner went before them. Each step finds the next owner in the
 	// index, so that not all rows are read.

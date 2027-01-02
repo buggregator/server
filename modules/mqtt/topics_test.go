@@ -109,7 +109,8 @@ func TestAPI_Topic(t *testing.T) {
 	one := s.api("GET", "topics/"+s.topicID("t"), 200)
 	is(t, one, `"t"`, "topic", "name")
 	is(t, one, `["","on","deep.t","deep.deeper.x","old"]`, "numbers")
-	is(t, one, `null`, "listeners")
+	is(t, one, `"listener"`, "listeners", 0, "client")
+	is(t, one, `false`, "listeners_more")
 	is(t, one, fmt.Sprintf(`[{"client":"a","client_id":%s,"source":"app","by":"link","count":2},{"client":"b","client_id":%[2]s,"source":"app","by":"link","count":1},{"client":"b","client_id":%[2]s,"source":"app","by":"will","count":1}]`,
 		s.id("a"), s.id("b")), "senders")
 
@@ -298,7 +299,7 @@ func TestAPI_TopicErrors(t *testing.T) {
 	s.app(4, "a", options{}).publish("t", "1", 1)
 	long := url.QueryEscape(strings.Repeat("x", maxFind+1))
 	for path, code := range map[string]int{
-		"topics?limit=0": 400, "topics?order=loud": 400, "topics?x=1": 400, "topics?q=" + long: 400, "topics/x": 400, "topics/99": 404, "topics/1?x=1": 400,
+		"topics?limit=0": 400, "topics?order=size": 400, "clients?order=name": 400, "clients?order=loud&before=x": 400, "topics?x=1": 400, "topics?q=" + long: 400, "topics/x": 400, "topics/99": 404, "topics/1?x=1": 400,
 		"topics/99/messages": 404, "topics/1/messages?limit=x": 400, "topics/1/messages?before=1&after=1": 400, "topics/1/messages?after=-1": 400,
 		"topics/1/messages?q=" + long: 400, "topics/99/numbers": 404, "topics/1/numbers?range=2m": 400, "messages/99": 404, "messages/x": 400,
 	} {
