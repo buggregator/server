@@ -14,7 +14,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/mqttwire"
@@ -62,6 +64,7 @@ type outgoing struct {
 	content            []byte
 	qos                byte
 	retain             bool
+	clear              bool // with a lower qos, when the broker does not take this one
 }
 
 // sending is a message on its way through the front and the recorder.
@@ -127,6 +130,8 @@ type ownLink struct {
 	lastID   uint16
 	late     int // messages without an answer
 	mostLate int
+	heard    atomic.Int64 // packets from the broker
+	unheard  int64        // heard, when the last message without an answer went out
 
 	// What the broker takes.
 	qos       byte
@@ -147,6 +152,10 @@ func (t *ownLink) ended() bool {
 	}
 }
 
+// silent tells that the broker has said nothing at all since a message without
+// an answer went out: the connection may be dead without anybody having ended it.
+func (t *ownLink) silent() bool { return t.late > 0 && t.heard.Load() == t.unheard }
+
 func (t *ownLink) bye() {
 	t.rest.Stop()
 	_ = t.c.SetWriteDeadline(time.Now().Add(time.Second))
@@ -164,6 +173,11 @@ func (s *sender) send(ctx context.Context, msg outgoing) (*sending, ack, error) 
 		return nil, ack{}, noBroker("the broker does not answer: an earlier message still waits for it")
 	}
 	for again := false; ; again = true {
+		// A link of 3.1.1 may be there only because the broker was starting.
+		if t := s.talk; t != nil && !t.ended() && (t.silent() || msg.contentType != "" && t.version < s.version) {
+			s.talk = nil
+			t.bye()
+		}
 		if s.talk == nil || s.talk.ended() {
 			t, err := s.open(ctx)
 			if err != nil {
@@ -199,12 +213,14 @@ func (s *sender) rest(t *ownLink) {
 	}
 }
 
-// open signs in, with 3.1.1 when the broker does not know 5.0.
+// open signs in, with 3.1.1 when the broker does not know 5.0. One that ends the
+// connection without a word may be an old one or just starting: 5.0 is tried
+// again the next time.
 func (s *sender) open(ctx context.Context) (*ownLink, error) {
 	t, code, err := s.connect(ctx, s.version)
-	if s.version == 5 && ctx.Err() == nil && (errors.Is(err, errNoWelcome) || code == 1 || code == 0x84) {
+	if tooNew := code == 1 || code == 0x84; s.version == 5 && ctx.Err() == nil && (errors.Is(err, errNoWelcome) || tooNew) {
 		older, olderCode, olderErr := s.connect(ctx, 4)
-		if older != nil {
+		if older != nil && tooNew {
 			s.version = 4
 		}
 		t, code, err = older, olderCode, olderErr
@@ -239,6 +255,14 @@ func (s *sender) open(ctx context.Context) (*ownLink, error) {
 	return nil, &notSent{http.StatusConflict, "broker_refused", fmt.Sprintf("the broker refused the connection of Buggregator (code %d)", code)}
 }
 
+// secrets are the name and the password, the longer one first: it may hold the
+// other.
+func (s *sender) secrets() []string {
+	list := slices.DeleteFunc([]string{s.m.cfg.Username, s.m.cfg.Password}, func(s string) bool { return s == "" })
+	slices.SortFunc(list, func(a, b string) int { return len(b) - len(a) })
+	return list
+}
+
 func (s *sender) login() bool { return s.m.cfg.Username+s.m.cfg.Password != "" }
 
 var (
@@ -249,7 +273,7 @@ var (
 // connect opens a link. Without a link the code tells why the broker refused.
 func (s *sender) connect(ctx context.Context, version byte) (*ownLink, byte, error) {
 	hello, login := s.hello(version)
-	l := &link{addr: "buggregator", at: time.Now(), source: sourcePage, secret: login}
+	l := &link{addr: "buggregator", at: time.Now(), source: sourcePage, secret: login, secrets: s.secrets()}
 	var c net.Conn
 	if s.m.front != nil {
 		c = s.m.front.join(l)
@@ -308,6 +332,7 @@ func (t *ownLink) listen(r *mqttwire.Reader) {
 		if err != nil {
 			return
 		}
+		t.heard.Add(1)
 		if p.Err != nil {
 			continue
 		}
@@ -349,6 +374,9 @@ func (t *ownLink) send(ctx context.Context, msg outgoing) (*sending, ack, error)
 	if msg.contentType != "" && t.version < 5 {
 		return nil, ack{}, &notSent{http.StatusConflict, "needs_mqtt5", "the broker speaks MQTT 3.1.1, which has no content_type"}
 	}
+	if msg.clear {
+		msg.qos = min(msg.qos, t.qos)
+	}
 	if t.lastID++; t.lastID == 0 {
 		t.lastID = 1
 	}
@@ -365,6 +393,7 @@ func (t *ownLink) send(ctx context.Context, msg outgoing) (*sending, ack, error)
 
 	s := &sending{put: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { t.c.Close() })
+	heard := t.heard.Load()
 	began := time.Now()
 	t.link.next = s
 	_, err := t.c.Write(raw)
@@ -396,12 +425,10 @@ func (t *ownLink) send(ctx context.Context, msg outgoing) (*sending, ack, error)
 			}
 			return s, answered(a.code, a.at.Sub(began)), nil
 		case <-t.over:
-			select {
-			case a := <-t.answers:
-				if a.id == t.lastID {
+			for len(t.answers) > 0 { // nobody adds to them any more
+				if a := <-t.answers; a.id == t.lastID {
 					return s, answered(a.code, a.at.Sub(began)), nil
 				}
-			default:
 			}
 			if t.code >= 0x80 {
 				return s, ack{state: "refused", code: t.code}, nil
@@ -409,6 +436,7 @@ func (t *ownLink) send(ctx context.Context, msg outgoing) (*sending, ack, error)
 			return s, ack{state: "lost"}, nil
 		case <-ctx.Done():
 			t.late++
+			t.unheard = heard
 			return s, ack{state: "waiting"}, nil
 		}
 	}
@@ -476,7 +504,11 @@ func appendText(b []byte, s string) []byte {
 // login, which is nobody's business, and the message it belongs to.
 func (l *link) frame(p *mqttwire.Packet) frame {
 	f := frame{link: l, at: time.Now(), packet: stored(p)}
-	if l.source != sourcePage || p.Dir != mqttwire.Up {
+	if l.source != sourcePage {
+		return f
+	}
+	if p.Dir == mqttwire.Down {
+		l.mask(f.packet)
 		return f
 	}
 	switch p.Type {
@@ -498,6 +530,35 @@ func (l *link) frame(p *mqttwire.Packet) frame {
 		f.sending = l.next
 	}
 	return f
+}
+
+// mask hides the login where the broker repeats it, as in the reason of a
+// refusal. p is a copy, but its lists are not.
+func (l *link) mask(p *mqttwire.Packet) {
+	if len(l.secrets) == 0 {
+		return
+	}
+	head := bytes.Clone(p.Head)
+	p.Props = slices.Clone(p.Props)
+	for _, secret := range l.secrets {
+		stars := strings.Repeat("*", len(secret))
+		head = bytes.ReplaceAll(head, []byte(secret), []byte(stars))
+		if int64(len(head)) < p.Size { // it may end in the middle of it
+			for n := min(len(secret)-1, len(head)); n > 0; n-- {
+				if bytes.HasSuffix(head, []byte(secret[:n])) {
+					copy(head[len(head)-n:], stars)
+					break
+				}
+			}
+		}
+		for i := range p.Props {
+			p.Props[i].Name = strings.ReplaceAll(p.Props[i].Name, secret, stars)
+			p.Props[i].Text = strings.ReplaceAll(p.Props[i].Text, secret, stars)
+		}
+	}
+	if !bytes.Equal(head, p.Head) {
+		p.Head, p.Hidden = head, append(slices.Clone(p.Hidden), "login")
+	}
 }
 
 // publish is POST /api/mqtt/publish.
@@ -547,7 +608,7 @@ func (m *Module) clearRetained(r *http.Request, _ url.Values) (any, error) {
 	if err := readBody(r, &in); err != nil {
 		return nil, err
 	}
-	return m.sendOut(r.Context(), outgoing{topic: in.Topic, qos: 1, retain: true})
+	return m.sendOut(r.Context(), outgoing{topic: in.Topic, qos: 1, retain: true, clear: true})
 }
 
 func readBody(r *http.Request, to any) error {

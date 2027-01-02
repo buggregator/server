@@ -269,7 +269,7 @@ func (r *recorder) save(ctx context.Context, tx *sql.Tx) error {
 		if last == nil {
 			last = &message{}
 		}
-		s.exec(saveTopic, t.id, r.project, t.name, t.count, t.bytes, t.retainedID, millis(t.first), millis(t.last),
+		s.exec(saveTopic, t.id, r.project, t.name, t.count, t.bytes, t.retained.id, millis(t.first), millis(t.last),
 			last.id, last.start, last.kind, last.size, last.qos, last.sender(), orZero(t.used))
 	}
 	added := int64(0)
@@ -537,7 +537,8 @@ func (r *recorder) restore(ctx context.Context, db *sql.DB) error {
 		t, last := &topic{}, &message{stored: true}
 		var firstAt, lastAt, usedAt int64
 		var from string
-		err := rows.Scan(&t.id, &t.name, &t.count, &t.bytes, &t.retainedID, &firstAt, &lastAt, &last.id, &last.start, &last.kind, &last.size, &last.qos, &from, &usedAt)
+		err := rows.Scan(&t.id, &t.name, &t.count, &t.bytes, &t.retained.id, &firstAt, &lastAt, &last.id, &last.start, &last.kind, &last.size, &last.qos, &from, &usedAt)
+		t.answered = t.retained
 		t.first, t.last, t.used, t.lastMessage = fromMillis(firstAt), fromMillis(lastAt), fromMillis(max(usedAt, lastAt)), last
 		if from != "" {
 			last.client = &client{name: from}

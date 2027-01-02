@@ -1,14 +1,21 @@
 package mqtt
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/buggregator/server/v2/internal/mqttwire"
+	"github.com/buggregator/server/v2/internal/testport"
 )
 
 // sendingStand can send, through the broker of the test or as one itself.
@@ -238,7 +245,12 @@ func TestPublish_OldBroker(t *testing.T) {
 			is(t, s.publish(`{"topic":"a","text":"b"}`, 200), `"ok"`, "ack", "state")
 		}
 		is(t, s.publish(`{"topic":"a","text":"b","content_type":"text/plain"}`, 409), `"needs_mqtt5"`, "kind")
-		s.until([]string{"3.1.1 2"}, `SELECT version, links FROM mqtt_clients`)
+		// It may only have been starting, so content_type asks it once more.
+		links := "3.1.1 2"
+		if closes {
+			links = "3.1.1 4"
+		}
+		s.until([]string{links}, `SELECT version, links FROM mqtt_clients`)
 	}
 }
 
@@ -301,4 +313,220 @@ func TestPublish_ManyAtOnce(t *testing.T) {
 		}
 		all.Wait()
 	})
+}
+
+// relay stands before a broker. The first of its links it may close at once, or
+// freeze later: it stays open and carries nothing.
+type relay struct {
+	ln                  net.Listener
+	links               atomic.Int32
+	closeFirst, freezes atomic.Bool
+}
+
+func newRelay(t *testing.T, b *broker) *relay {
+	t.Helper()
+	ln, err := net.Listen("tcp", testport.Hold(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	r := &relay{ln: ln}
+	pass := func(dst, src net.Conn, first bool) {
+		defer dst.Close()
+		buf := make([]byte, 4096)
+		for {
+			n, err := src.Read(buf)
+			if first && r.freezes.Load() {
+				_, _ = io.Copy(io.Discard, src)
+				return
+			}
+			if err != nil {
+				return
+			}
+			_, _ = dst.Write(buf[:n])
+		}
+	}
+	go func() {
+		for {
+			app, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			first := r.links.Add(1) == 1
+			if first && r.closeFirst.Load() {
+				app.Close()
+				continue
+			}
+			to, err := net.Dial("tcp", b.ln.Addr().String())
+			if err != nil {
+				app.Close()
+				continue
+			}
+			go pass(app, to, first)
+			go pass(to, app, first)
+		}
+	}()
+	return r
+}
+
+func relayStand(t *testing.T, r *relay) *stand {
+	t.Helper()
+	return runStand(t, openDB(t), nil, New(Config{Addr: "127.0.0.1:0", Publish: true, Upstream: r.ln.Addr().String()}))
+}
+
+// A link that died without an end takes one message, not all that follow.
+func TestPublish_DeadLink(t *testing.T) {
+	t.Parallel()
+	b := newBroker(t)
+	r := newRelay(t, b)
+	s := relayStand(t, r)
+	is(t, s.publish(`{"topic":"a","text":"0"}`, 200), `"ok"`, "ack", "state")
+	r.freezes.Store(true)
+	is(t, s.publish(`{"topic":"a","text":"1"}`, 200), `"waiting"`, "ack", "state")
+	is(t, s.publish(`{"topic":"a","text":"2"}`, 200), `"ok"`, "ack", "state")
+	if n := r.links.Load(); n != 2 {
+		t.Errorf("%d links", n)
+	}
+	// The one without an answer was not sent again.
+	s.until([]string{"0", "1", "2"}, `SELECT start FROM mqtt_messages ORDER BY id`)
+}
+
+// A slow broker keeps its link.
+func TestPublish_LateAnswer(t *testing.T) {
+	t.Parallel()
+	s := sendingStand(t, newBroker(t), Config{})
+	s.publish(`{"topic":"a","text":"0"}`, 200)
+	ctx, cancel := context.WithTimeout(t.Context(), lateTime/5)
+	defer cancel()
+	if _, a, err := s.m.sender.send(ctx, outgoing{topic: "late/a", qos: 1}); err != nil || a.state != "waiting" {
+		t.Fatalf("%v, %v", a, err)
+	}
+	s.until([]string{"0"}, `SELECT COUNT(*) FROM mqtt_packets WHERE type = 'PUBLISH' AND code IS NULL`)
+	// The record has the answer a moment before the sender.
+	for end := time.Now().Add(20 * time.Second); s.m.sender.talk.silent() && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	is(t, s.publish(`{"topic":"a","text":"1"}`, 200), `"ok"`, "ack", "state")
+	s.until([]string{"1"}, `SELECT links FROM mqtt_clients`)
+}
+
+// A 5.0 broker that was starting is not taken for an old one.
+func TestPublish_StartingBroker(t *testing.T) {
+	t.Parallel()
+	r := newRelay(t, newBroker(t))
+	r.closeFirst.Store(true)
+	s := relayStand(t, r)
+	is(t, s.publish(`{"topic":"a","text":"b"}`, 200), `"ok"`, "ack", "state")
+	is(t, s.publish(`{"topic":"a","text":"b","content_type":"text/plain"}`, 200), `"ok"`, "ack", "state")
+	s.until([]string{"5.0"}, `SELECT version FROM mqtt_clients`)
+}
+
+func TestPublish_ClearAtQoS0(t *testing.T) {
+	b := newBroker(t)
+	b.hello = []byte{0, 0, 2, 0x24, 0}
+	s := sendingStand(t, b, Config{})
+	s.publish(`{"topic":"a","text":"on","qos":0,"retain":true}`, 200)
+	is(t, s.api("GET", "topics", 200), `true`, "data", 0, "retained")
+	v := s.call("POST", "publish/clear", `{"topic":"a"}`, 200)
+	is(t, v, `"none"`, "ack", "state")
+	is(t, v, `"empty"`, "message", "kind")
+	is(t, s.api("GET", "topics", 200), `false`, "data", 0, "retained")
+}
+
+// A broker that repeats the login does not bring it into the record.
+func TestPublish_LoginRepeated(t *testing.T) {
+	// The password holds the name, and the bytes that are kept end inside it.
+	const name, password = "geheim", "geheim-wort"
+	text := func(id byte, s string) []byte { return append([]byte{id}, str(s)...) }
+	why := "no " + password + " of " + name
+	for _, props := range [][]byte{
+		slices.Concat(text(0x1f, why), text(0x26, "user "+name), str(password)),
+		text(0x1f, strings.Repeat("x", 512-10-5)+password),
+	} {
+		b := newBroker(t)
+		b.hello = slices.Concat([]byte{0, 0x87}, length(len(props)), props)
+		s := sendingStand(t, b, Config{Username: name, Password: password})
+		v := s.publish(`{"topic":"a","text":"b"}`, 409)
+		is(t, v, `"login_needed"`, "kind")
+		id := s.id(s.m.sender.name)
+		all := s.everything() + fmt.Sprint(v, s.api("GET", "clients/"+id, 200), s.api("GET", "clients/"+id+"/packets", 200))
+		for _, row := range s.rows(`SELECT id FROM mqtt_packets`) {
+			all += fmt.Sprint(s.api("GET", "packets/"+row, 200))
+		}
+		for _, secret := range []string{"gehe", fmt.Sprintf("% x", "gehe")} {
+			if strings.Contains(all, secret) {
+				t.Errorf("%q is in %s", secret, all)
+			}
+		}
+		if bytes.Contains(props, []byte(why)) {
+			s.until([]string{"no *********** of ******"}, `SELECT end_reason FROM mqtt_links`)
+		}
+	}
+}
+
+// What the broker refused has changed nothing.
+func TestPublish_RefusedRetained(t *testing.T) {
+	b := newBroker(t)
+	s := sendingStand(t, b, Config{})
+	retained := func(want string) {
+		t.Helper()
+		s.until([]string{want}, `SELECT retained FROM mqtt_topics WHERE name = 'admin/x'`)
+	}
+	s.publish(`{"topic":"admin/x","text":"on","retain":true}`, 200)
+	retained("0")
+	s.publish(`{"topic":"admin/x","text":"on","retain":true,"qos":0}`, 200) // nobody says no to it
+	retained("2")
+	is(t, s.call("POST", "publish/clear", `{"topic":"admin/x"}`, 200), `"refused"`, "ack", "state")
+	retained("2")
+	s.publish(`{"topic":"admin/x","text":"off","retain":true}`, 200)
+	retained("2")
+}
+
+// Answers may come in any order, those of several clients do.
+func TestKeep(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		answers []int // of messages 2 to 4, refused ones below zero
+		want    int64
+	}{
+		{"none", nil, 4},
+		{"all refused", []int{-2, -3, -4}, 1},
+		{"all refused, the last first", []int{-4, -3, -2}, 1},
+		{"the last refused", []int{2, 3, -4}, 3},
+		{"the last refused first", []int{-4, 2, 3}, 3},
+		{"only the first taken", []int{-4, -3, 2}, 2},
+		{"only the last taken", []int{4, -2, -3}, 4},
+	} {
+		r := newRecorder("default", 10)
+		topic := r.topic("a", time.Now())
+		messages := map[int]*message{}
+		for id := 1; id <= 4; id++ {
+			messages[id] = &message{id: int64(id), topic: topic, size: 1}
+			topic.retained = keepingAfter(messages[id])
+		}
+		topic.answered = keepingAfter(messages[1])
+		for _, n := range c.answers {
+			r.keep(messages[max(n, -n)], n > 0)
+		}
+		if topic.retained.id != c.want {
+			t.Errorf("%s: %d is kept, want %d", c.name, topic.retained.id, c.want)
+		}
+	}
+}
+
+// The link ends with a late answer before ours.
+func TestPublish_AnswersAtTheEnd(t *testing.T) {
+	ours, theirs := net.Pipe()
+	link := &ownLink{c: ours, link: &link{}, version: 5, qos: 2, maxPacket: 1000, late: 1, lastID: 1, mostLate: maxUnanswered,
+		answers: make(chan answer, maxUnanswered+1), over: make(chan struct{})}
+	go func() {
+		_, _ = theirs.Read(make([]byte, 100))
+		close(link.link.next.put)
+		link.answers <- answer{id: 1, at: time.Now()}
+		link.answers <- answer{id: 2, at: time.Now()}
+		close(link.over)
+	}()
+	if _, a, err := link.send(t.Context(), outgoing{topic: "a", qos: 1}); err != nil || a.state != "ok" {
+		t.Errorf("%v, %v", a, err)
+	}
 }

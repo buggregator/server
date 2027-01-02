@@ -3992,7 +3992,7 @@ paths:
       summary: Clear the retained message of a topic.
       description: >-
         Sends an empty retained message, as the protocol asks: those who subscribe later get nothing. Connected listeners get the empty message.
-        Answers and errors are those of `POST /api/mqtt/publish`.
+        Answers and errors are those of `POST /api/mqtt/publish`. It goes with QoS 1, or with 0 to a broker that takes no more: `ack.state` is `none` then.
       security:
       - authToken: []
       requestBody:

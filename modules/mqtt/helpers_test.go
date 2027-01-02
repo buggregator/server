@@ -92,7 +92,9 @@ func publishBytes(v int, topic, content string, qos, id, flags byte) []byte {
 
 // broker is a small MQTT broker: it signs everybody in, passes messages on to
 // those who asked for the very topic, or for #, and refuses topics of admin/. To
-// those of silent/ it says nothing.
+// those of silent/ it says nothing, to those of late/ only after lateTime.
+const lateTime = 500 * time.Millisecond
+
 type broker struct {
 	t        *testing.T
 	ln       net.Listener
@@ -213,6 +215,14 @@ func (b *broker) serve(c net.Conn) {
 		case mqttwire.Publish:
 			id := []byte{byte(p.ID >> 8), byte(p.ID)}
 			if strings.HasPrefix(p.Topic, "silent/") {
+				break
+			}
+			if strings.HasPrefix(p.Topic, "late/") {
+				time.AfterFunc(lateTime, func() {
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					send(c, wire(0x40, id))
+				})
 				break
 			}
 			if refused := v5 && strings.HasPrefix(p.Topic, "admin/"); refused {
