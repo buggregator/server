@@ -44,10 +44,14 @@ func none(v int) []byte {
 type options struct {
 	user, password, willTopic, will string
 	props                           []byte
+	session                         bool // go on with that of before, and keep it
 }
 
 func connectBytes(v int, name string, o options) []byte {
 	flags, tail := byte(2), []byte{}
+	if o.session {
+		flags = 0
+	}
 	if o.willTopic != "" {
 		flags |= 4
 		tail = slices.Concat(none(v), str(o.willTopic), str(o.will))
@@ -60,7 +64,11 @@ func connectBytes(v int, name string, o options) []byte {
 	if o.props != nil {
 		props = append([]byte{byte(len(o.props))}, o.props...)
 	}
-	return wire(0x10, str("MQTT"), []byte{byte(v), flags, 0, 60}, props, str(name), tail)
+	protocol := "MQTT"
+	if v == 3 {
+		protocol = "MQIsdp"
+	}
+	return wire(0x10, str(protocol), []byte{byte(v), flags, 0, 60}, props, str(name), tail)
 }
 
 func publishBytes(v int, topic, content string, qos, id, flags byte) []byte {
@@ -240,7 +248,11 @@ func newStand(t *testing.T) *stand {
 
 func startStand(t *testing.T, db *sql.DB, b *broker, upstream string) *stand {
 	t.Helper()
-	m := New(Config{Addr: "127.0.0.1:0", Upstream: upstream})
+	return runStand(t, db, b, New(Config{Addr: "127.0.0.1:0", Upstream: upstream}))
+}
+
+func runStand(t *testing.T, db *sql.DB, b *broker, m *Module) *stand {
+	t.Helper()
 	if err := m.OnInit(db); err != nil {
 		t.Fatal(err)
 	}

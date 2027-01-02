@@ -203,6 +203,8 @@ func TestStart(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	if err := (&front{addr: ln.Addr().String(), upstream: "127.0.0.1:1"}).Start(context.Background()); err == nil {
 		t.Error("a taken port is no error")
+	} else if !strings.Contains(err.Error(), "MQTT_ADDR=off") || !strings.Contains(err.Error(), "new since v2.25.0") {
+		t.Errorf("the log does not say what to do: %v", err)
 	}
 	own := func(ip string) *net.TCPAddr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: port} }
 	for _, c := range []struct {
@@ -233,8 +235,8 @@ func TestStart(t *testing.T) {
 			t.Error("a login is in the error")
 		}
 	}
-	if m := New(Config{Addr: ":1883"}); m.TCPServers() != nil {
-		t.Error("without a broker the port must stay closed")
+	if m := New(Config{Addr: ":1883", Upstream: "mqtts://broker"}); m.TCPServers() != nil {
+		t.Error("with an upstream that cannot be used the port must stay closed")
 	}
 }
 

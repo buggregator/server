@@ -15740,8 +15740,9 @@ components:
           type: boolean
         way:
           type: string
-          description: "`none`: no broker is set, the port stays closed."
+          description: "`broker`: Buggregator is the broker itself. `proxy`: it passes everything on to another one, see `upstream`. `none`: the port stays closed, see `why_not`."
           enum:
+          - broker
           - proxy
           - none
         listening:
@@ -15802,6 +15803,7 @@ components:
               format: date-time
         password:
           type: boolean
+          description: Buggregator as the broker asks for a name or a password. Another broker asks for its own, this is false then.
         open_to_network:
           type: boolean
           description: The port is open to other machines.

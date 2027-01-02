@@ -154,7 +154,7 @@ Start it (web UI at http://127.0.0.1:8000):
   $cmd
 
 Only on this machine (no other hosts on the network):
-  HTTP_ADDR=127.0.0.1:8000 SMTP_ADDR=127.0.0.1:1025 MONOLOG_ADDR=127.0.0.1:9913 VAR_DUMPER_ADDR=127.0.0.1:9912 PROXY_ADDR=127.0.0.1:8080 OTLP_GRPC_ADDR=127.0.0.1:4317 OTLP_HTTP_ADDR=127.0.0.1:4318 $cmd
+  HTTP_ADDR=127.0.0.1:8000 SMTP_ADDR=127.0.0.1:1025 MONOLOG_ADDR=127.0.0.1:9913 VAR_DUMPER_ADDR=127.0.0.1:9912 PROXY_ADDR=127.0.0.1:8080 OTLP_GRPC_ADDR=127.0.0.1:4317 OTLP_HTTP_ADDR=127.0.0.1:4318 MQTT_ADDR=127.0.0.1:1883 $cmd
 
 Connect Claude Code while it runs, then start a new session:
   claude mcp add --transport http buggregator http://localhost:8000/mcp
