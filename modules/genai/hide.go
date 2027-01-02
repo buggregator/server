@@ -6,20 +6,27 @@ import "github.com/buggregator/server/v2/internal/secrets"
 // repeat one in an error, a model in its answer. Before finalize, which cuts
 // the texts.
 func (c *Call) hide(keys *secrets.Keys) {
-	c.Error = keys.Text(c.Error)
+	clean := func(texts ...*string) {
+		for _, s := range texts {
+			*s = keys.Text(*s)
+		}
+	}
+	clean(&c.Error, &c.Model, &c.RequestModel, &c.ResponseID, &c.ConversationID, &c.FinishReason)
 	d := &c.Detail
 	for _, msgs := range [][]Message{d.Messages, d.Output} {
 		for i := range msgs {
+			clean(&msgs[i].Role, &msgs[i].FinishReason)
 			for j := range msgs[i].Parts {
 				p := &msgs[i].Parts[j]
-				p.Content, p.Name, p.URI = keys.Text(p.Content), keys.Text(p.Name), keys.Text(p.URI)
+				clean(&p.Content, &p.ID, &p.Name, &p.URI, &p.FileID, &p.MimeType)
 				p.Arguments, p.Response = hideIn(p.Arguments, keys), hideIn(p.Response, keys)
 			}
 		}
 	}
 	for i := range d.Tools {
 		t := &d.Tools[i]
-		t.Name, t.Description, t.Parameters = keys.Text(t.Name), keys.Text(t.Description), hideIn(t.Parameters, keys)
+		clean(&t.Type, &t.Name, &t.Description)
+		t.Parameters = hideIn(t.Parameters, keys)
 	}
 	for k, v := range d.Params {
 		d.Params[k] = hideIn(v, keys)

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -132,6 +133,8 @@ func isKeyParam(name string) bool { return secrets.Field(name) || strings.EqualF
 // one («ollama», «test») may be a word of the conversation.
 const minKey = 16
 
+var lowerHex = regexp.MustCompile(`%[0-9A-F]{2}`)
+
 // KeysOf are the keys a request with these headers and this query is sent with.
 func KeysOf(headers http.Header, query url.Values) *secrets.Keys {
 	return secrets.NewKeys(keysOf(headers, query))
@@ -139,8 +142,14 @@ func KeysOf(headers http.Header, query url.Values) *secrets.Keys {
 
 func keysOf(headers http.Header, query url.Values) (keys []string) {
 	add := func(v string) {
-		if len(v) >= minKey {
-			keys = append(keys, v)
+		if len(v) < minKey {
+			return
+		}
+		keys = append(keys, v)
+		if esc := url.QueryEscape(v); esc != v { // as it stands in an address inside a text
+			for _, e := range []string{esc, url.PathEscape(v), strings.ReplaceAll(esc, "%2F", "/")} {
+				keys = append(keys, e, lowerHex.ReplaceAllStringFunc(e, strings.ToLower))
+			}
 		}
 	}
 	for name, values := range headers {
@@ -215,12 +224,21 @@ func (h *hider) address(raw string) string {
 	params := strings.Split(query, "&")
 	for i, p := range params {
 		name, value, hasValue := strings.Cut(p, "=")
-		params[i] = h.escaped(name, url.QueryUnescape, url.QueryEscape)
+		params[i] = h.inQuery(name)
 		if hasValue {
-			params[i] += "=" + h.escaped(value, url.QueryUnescape, url.QueryEscape)
+			params[i] += "=" + h.inQuery(value)
 		}
 	}
 	return raw + "?" + strings.Join(params, "&")
+}
+
+// inQuery hides the keys in a name or a value of a raw query. A + there is a
+// space, or a + that somebody forgot to escape.
+func (h *hider) inQuery(s string) string {
+	if clean := h.escaped(s, url.QueryUnescape, url.QueryEscape); clean != s {
+		return clean
+	}
+	return h.escaped(s, url.PathUnescape, url.QueryEscape)
 }
 
 // path hides the keys in the path of a URL: in its segments first, so that the
@@ -236,6 +254,19 @@ func (h *hider) path(raw string) string {
 // maxEscaped is how many times a key may be escaped and still be found.
 const maxEscaped = 3
 
+// anyPercent finds each % with what it escapes, if anything.
+var anyPercent = regexp.MustCompile(`%(?:[0-9A-Fa-f]{2})?`)
+
+// escapeStray escapes each % that escapes nothing: it must not stop the decoding.
+func escapeStray(s string) string {
+	return anyPercent.ReplaceAllStringFunc(s, func(m string) string {
+		if m == "%" {
+			return "%25"
+		}
+		return m
+	})
+}
+
 // escaped hides the keys in a text that may be escaped, also more than once.
 func (h *hider) escaped(s string, decode func(string) (string, error), encode func(string) string) string {
 	return h.unwrap(s, decode, encode, maxEscaped)
@@ -245,7 +276,7 @@ func (h *hider) unwrap(s string, decode func(string) (string, error), encode fun
 	if clean := h.keys.Text(s); clean != s || more == 0 {
 		return clean
 	}
-	plain, err := decode(s)
+	plain, err := decode(escapeStray(s))
 	if err != nil || plain == s {
 		return s
 	}
@@ -350,6 +381,9 @@ func MaskedKey(h http.Header, u *url.URL, urlMasked bool) string {
 	}
 	if urlMasked && strings.Contains(u.Path, secrets.Mark) {
 		return "path of the URL"
+	}
+	if urlMasked && strings.Contains(u.RawQuery, secrets.Mark) { // in a pair Query cannot read
+		return "query of the URL"
 	}
 	return ""
 }

@@ -232,6 +232,11 @@ func TestKeys_HiddenInTheAddressAndUnderAzuresName(t *testing.T) {
 		"query, twice":     {anthropic + "info?k=" + url.QueryEscape(escaped), "", bearer, "k in the URL"},
 		"query, plain /":   {anthropic + "info?k=" + strings.Replace(escaped, "%2F", "/", 1), "", bearer, "k in the URL"},
 		"query, plain +":   {anthropic + "info?k=" + key, "", bearer, "k in the URL"},
+		"query, + alone":   {anthropic + "info?k=" + strings.Replace(escaped, "%2B", "+", 1), "", bearer, "k in the URL"},
+		"name, + alone":    {anthropic + "info?" + strings.Replace(escaped, "%2B", "+", 1) + "=1", "", bearer, "*** in the URL"},
+		"broken %":         {anthropic + "info?k=%%%zz" + escaped, "", bearer, "query of the URL"},
+		"plain %, twice":   {anthropic + "info?k=100%25+" + url.QueryEscape(escaped), "", bearer, "k in the URL"},
+		"escaped in body":  {anthropic + "log", `{"note":"bad url ?k=` + escaped + `"}`, bearer, "a key in the body"},
 		"cut body":         {anthropic + "log", strings.Repeat("a b ", proxy.MaxCapturedBody/4-5) + key, bearer, "were stored"},
 	} {
 		t.Run(name, func(t *testing.T) {
