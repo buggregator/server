@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/buggregator/server/v2/internal/event"
+	"github.com/buggregator/server/v2/internal/secrets"
 	"github.com/buggregator/server/v2/modules/proxy"
 	"github.com/buggregator/server/v2/modules/sentry"
 )
@@ -129,6 +130,7 @@ func (m *Module) Observe(r *http.Request) proxy.Exchange {
 	if d := azureDeployment.FindStringSubmatch(r.URL.Path); d != nil {
 		ex.call.RequestModel = d[1]
 	}
+	ex.keys = proxy.KeysOf(r.Header, r.URL.Query())
 	ex.reqHeaders = http.Header{"Content-Encoding": r.Header.Values("Content-Encoding")}
 	return ex
 }
@@ -145,7 +147,8 @@ type exchange struct {
 	resHeaders http.Header
 	req, res   captured
 	hasAnswer  bool
-	atProvider bool // sent to a provider's own host
+	keys       *secrets.Keys // sent with the call, never in its record
+	atProvider bool          // sent to a provider's own host
 }
 
 var _ proxy.Exchange = (*exchange)(nil)
@@ -196,6 +199,7 @@ func (e *exchange) Done(eventUUID, proxyErr string) (maskKeys bool) {
 	} else {
 		c.Error = first(proxyErr, "no answer")
 	}
+	c.hide(e.keys)
 	if err := e.m.record(c); err != nil {
 		slog.Error("genai: failed to store a call", "err", err)
 	}
@@ -214,6 +218,7 @@ func (e *exchange) readAnswer(chunks []chunk, cut bool) bool {
 			return false
 		}
 		raw, _ := io.ReadAll(io.LimitReader(body, 1<<20))
+		raw = e.keys.JSON(raw) // before the text is cut
 		v, ok := decodeJSON(raw)
 		c.Error = errorText(v)
 		if !ok {

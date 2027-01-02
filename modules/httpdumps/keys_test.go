@@ -2,6 +2,7 @@ package httpdumps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,13 @@ import (
 type answerWith proxy.Decision
 
 func (a *answerWith) Intercept(*http.Request, []byte) *proxy.Decision { return (*proxy.Decision)(a) }
+
+// noNetwork answers nothing: what a test sends by mistake stays here.
+type noNetwork struct{}
+
+func (noNetwork) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no network in this test")
+}
 
 // storedDumps passes the proxy's dumps on and tells their uuids.
 type storedDumps struct {
@@ -217,16 +225,24 @@ func TestKeys_HiddenInTheAddressAndUnderAzuresName(t *testing.T) {
 		"path":             {anthropic + "keys/" + escaped + "/info?a=%2F1", "", bearer, "path of the URL"},
 		"path, lower case": {anthropic + "keys/" + strings.ToLower(escaped[:12]) + escaped[12:] + "/info", "", bearer, "path of the URL"},
 		"odd query name":   {anthropic + "info?k=" + escaped + "&a=%2F1", "", bearer, "k in the URL"},
+		"name of a query":  {anthropic + "info?" + escaped + "=1&a=%2F1", "", bearer, "*** in the URL"},
+		"name alone":       {anthropic + "info?" + escaped, "", bearer, "*** in the URL"},
+		"path, plain /":    {anthropic + "keys/" + strings.Replace(escaped, "%2F", "/", 1) + "/info", "", bearer, "path of the URL"},
+		"path, twice":      {anthropic + "keys/" + url.PathEscape(escaped) + "/info", "", bearer, "path of the URL"},
+		"query, twice":     {anthropic + "info?k=" + url.QueryEscape(escaped), "", bearer, "k in the URL"},
+		"query, plain /":   {anthropic + "info?k=" + strings.Replace(escaped, "%2F", "/", 1), "", bearer, "k in the URL"},
+		"query, plain +":   {anthropic + "info?k=" + key, "", bearer, "k in the URL"},
 		"cut body":         {anthropic + "log", strings.Repeat("a b ", proxy.MaxCapturedBody/4-5) + key, bearer, "were stored"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := newMockEnv(t, nil)
 			uuid := throughProxy(t, env, &proxy.Decision{Status: 200}, "POST", tt.url, tt.h, tt.body)
+			env.mod.replayClient = &http.Client{Transport: noNetwork{}}
 			texts := everyTable(t, env)
 			for _, format := range []string{ExportCurl, ExportHTTP, ExportHAR} {
 				texts += env.do(t, "GET", "/api/http-dumps/export?format="+format+"&uuids="+uuid, "", nil).Body.String()
 			}
-			for _, part := range []string{"madeup+key/01", "madeup%2Bkey", "madeup%2bkey", `madeup\u002bkey`} {
+			for _, part := range []string{"madeup+key/01", "madeup key", "madeup%2Bkey", "madeup%252Bkey", "madeup%2bkey", `madeup\u002bkey`} {
 				if strings.Contains(texts, part) {
 					t.Errorf("%s is in %s", part, texts[max(0, strings.Index(texts, part)-200):][:300])
 				}

@@ -132,14 +132,18 @@ func isKeyParam(name string) bool { return secrets.Field(name) || strings.EqualF
 // one («ollama», «test») may be a word of the conversation.
 const minKey = 16
 
-// keysOf are the keys req was sent with.
-func keysOf(req *capturedRequest) (keys []string) {
+// KeysOf are the keys a request with these headers and this query is sent with.
+func KeysOf(headers http.Header, query url.Values) *secrets.Keys {
+	return secrets.NewKeys(keysOf(headers, query))
+}
+
+func keysOf(headers http.Header, query url.Values) (keys []string) {
 	add := func(v string) {
 		if len(v) >= minKey {
 			keys = append(keys, v)
 		}
 	}
-	for name, values := range req.Headers {
+	for name, values := range headers {
 		for _, v := range values {
 			switch {
 			case isCookie(name):
@@ -152,7 +156,7 @@ func keysOf(req *capturedRequest) (keys []string) {
 			}
 		}
 	}
-	for name, values := range req.Query {
+	for name, values := range query {
 		if isKeyParam(name) {
 			for _, v := range values {
 				add(v)
@@ -166,7 +170,7 @@ func keysOf(req *capturedRequest) (keys []string) {
 // in the bodies and in the answer. toProvider: it was sent to a provider's own
 // host.
 func maskKeys(req *capturedRequest, toProvider, modelCall bool) {
-	known := keysOf(req)
+	known := keysOf(req.Headers, req.Query)
 	h := &hider{keys: secrets.NewKeys(known), known: known, fields: toProvider && !modelCall}
 	req.hide, req.modelCall = h, modelCall
 	req.Headers = h.headers(req.Headers)
@@ -174,18 +178,19 @@ func maskKeys(req *capturedRequest, toProvider, modelCall bool) {
 	// A key the request was sent with may stand in the address too, under any name.
 	clean := h.address(req.URL)
 	req.urlMasked = clean != req.URL
-	req.URL, req.URI = clean, h.keys.Text(req.URI)
-	query := maps.Clone(req.Query)
-	for name, values := range query {
+	req.URL, req.URI = clean, h.path(req.URI)
+	query := make(map[string][]string, len(req.Query))
+	for name, values := range req.Query {
 		values = slices.Clone(values)
 		for i, v := range values {
 			if isKeyParam(name) {
 				values[i] = maskSecret(v)
 			} else {
-				values[i] = h.keys.Text(v)
+				values[i] = h.param(v)
 			}
 		}
-		query[name] = values
+		name = h.param(name)
+		query[name] = append(query[name], values...)
 	}
 	req.Query = query
 }
@@ -193,29 +198,76 @@ func maskKeys(req *capturedRequest, toProvider, modelCall bool) {
 // address hides the keys in a URL, however they are escaped. The parts without
 // one stay as they were sent.
 func (h *hider) address(raw string) string {
-	var b strings.Builder
 	raw = h.keys.Text(raw)
-	inQuery := false
-	for raw != "" {
-		end := strings.IndexAny(raw, "/?&=")
-		part, sep := raw, ""
-		if end >= 0 {
-			part, sep = raw[:end], raw[end:end+1]
+	path, query, hasQuery := strings.Cut(raw, "?")
+	origin := ""
+	if i := strings.Index(path, "://"); i >= 0 {
+		if j := strings.IndexByte(path[i+3:], '/'); j >= 0 {
+			origin, path = path[:i+3+j], path[i+3+j:]
+		} else {
+			origin, path = path, ""
 		}
-		raw = raw[len(part)+len(sep):]
-		decode, encode := url.PathUnescape, url.PathEscape
-		if inQuery {
-			decode, encode = url.QueryUnescape, url.QueryEscape
-		}
-		if plain, err := decode(part); err == nil {
-			if clean := h.keys.Text(plain); clean != plain {
-				part = strings.ReplaceAll(encode(clean), url.QueryEscape(secrets.Mark), secrets.Mark)
-			}
-		}
-		b.WriteString(part + sep)
-		inQuery = inQuery || sep == "?"
 	}
-	return b.String()
+	raw = origin + h.path(path)
+	if !hasQuery {
+		return raw
+	}
+	params := strings.Split(query, "&")
+	for i, p := range params {
+		name, value, hasValue := strings.Cut(p, "=")
+		params[i] = h.escaped(name, url.QueryUnescape, url.QueryEscape)
+		if hasValue {
+			params[i] += "=" + h.escaped(value, url.QueryUnescape, url.QueryEscape)
+		}
+	}
+	return raw + "?" + strings.Join(params, "&")
+}
+
+// path hides the keys in the path of a URL: in its segments first, so that the
+// others stay as they are, then in the whole, for a key with a plain / in it.
+func (h *hider) path(raw string) string {
+	segments := strings.Split(raw, "/")
+	for i, s := range segments {
+		segments[i] = h.escaped(s, url.PathUnescape, url.PathEscape)
+	}
+	return h.escaped(strings.Join(segments, "/"), url.PathUnescape, func(s string) string { return (&url.URL{Path: s}).EscapedPath() })
+}
+
+// maxEscaped is how many times a key may be escaped and still be found.
+const maxEscaped = 3
+
+// escaped hides the keys in a text that may be escaped, also more than once.
+func (h *hider) escaped(s string, decode func(string) (string, error), encode func(string) string) string {
+	return h.unwrap(s, decode, encode, maxEscaped)
+}
+
+func (h *hider) unwrap(s string, decode func(string) (string, error), encode func(string) string, more int) string {
+	if clean := h.keys.Text(s); clean != s || more == 0 {
+		return clean
+	}
+	plain, err := decode(s)
+	if err != nil || plain == s {
+		return s
+	}
+	clean := h.unwrap(plain, decode, encode, more-1)
+	if clean == plain {
+		return s
+	}
+	return strings.ReplaceAll(encode(clean), url.QueryEscape(secrets.Mark), secrets.Mark)
+}
+
+// param hides the keys in a name or a value of a query that was read once: a +
+// that was not escaped has become a space.
+func (h *hider) param(s string) string {
+	if clean := h.escaped(s, url.QueryUnescape, url.QueryEscape); clean != s {
+		return clean
+	}
+	if plus := strings.ReplaceAll(s, " ", "+"); plus != s {
+		if clean := h.keys.Text(plus); clean != plus {
+			return clean
+		}
+	}
+	return s
 }
 
 // maskURLKey masks the keys in the query; the rest of the URL stays as it was
@@ -287,6 +339,9 @@ func MaskedKey(h http.Header, u *url.URL, urlMasked bool) string {
 	}
 	query := u.Query()
 	for _, name := range slices.Sorted(maps.Keys(query)) {
+		if urlMasked && strings.Contains(name, secrets.Mark) {
+			return name + " in the URL"
+		}
 		for _, v := range query[name] {
 			if isKeyParam(name) && strings.HasPrefix(v, secrets.Mark) || urlMasked && strings.Contains(v, secrets.Mark) {
 				return name + " in the URL"
