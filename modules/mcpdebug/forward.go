@@ -116,6 +116,10 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	l.target = shown
 	safely(func() { l.follow(body, !m.cfg.NoTrace) })
+	var spoils *spoil
+	if old == nil {
+		safely(func() { spoils = m.spoilOf(l, body) })
+	}
 	// Beside the talk: hiding the secrets of a long request takes its time.
 	recorded := make(chan struct{})
 	go func() {
@@ -143,8 +147,12 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 		<-recorded
 		safely(func() { trace = l.resumedTrace() })
 	}
-	resp, err := m.send(ctx, r, address, query, body, trace)
+	resp, err := spoils.send(ctx, func() (*http.Response, error) { return m.send(ctx, r, address, query, body, trace) })
 	<-recorded
+	if errors.Is(err, errDropped) {
+		why = err.Error()
+		panic(http.ErrAbortHandler)
+	}
 	if err != nil {
 		by = whoEnded()
 		why = reason(err)
@@ -155,7 +163,7 @@ func (m *Module) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	safely(func() { l.head(resp.StatusCode, resp.Header) })
-	if resp.StatusCode < 300 && old == nil {
+	if resp.StatusCode < 300 && old == nil && !l.unasked {
 		m.remember(srv, address, r.Header)
 	}
 

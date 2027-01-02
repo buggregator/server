@@ -2669,6 +2669,137 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/mcp/rules:
+    get:
+      tags:
+      - MCP debugger
+      operationId: listMCPRules
+      summary: List the rules that spoil answers on purpose, the newest first.
+      description: >-
+        Not over the RPC of the WebSocket, as all of `/api/mcp/rules`.
+      security:
+      - authToken: []
+      responses:
+        '200':
+          description: The rules.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - 'on'
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MCPRule'
+                  'on':
+                    type: integer
+                    description: How many spoil answers now, as `rules_on` of `GET /api/mcp/status`.
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags:
+      - MCP debugger
+      operationId: addMCPRule
+      summary: Spoil the answers of a server or of one tool, to see what the agent does.
+      description: >-
+        For servers over HTTP. A rule acts on `tools/call`, `resources/read` and `prompts/get` of agents and of persons, one for a tool on
+        `tools/call` only; `hide` also takes the tool off `tools/list`. One rule acts on a call. `hide` comes first, then a rule for the tool, then one
+        for the server, of equal ones the older. Batches, and an answer that comes on a resumed `GET` stream, are not touched. The call is marked in `changed`, and `GET /api/mcp/problems` leaves it out. Every change is sent as `mcp.rules`
+        with the number of rules that are on. 409 with a `reason` (`program`, `old_sse`, `not_connected`, `forward_off`) for a server where rules do not work, and over 200 rules.
+      security:
+      - authToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPRuleInput'
+      responses:
+        '200':
+          description: The rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPRule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/mcp/rules/{id}:
+    put:
+      tags:
+      - MCP debugger
+      operationId: putMCPRule
+      summary: Change a rule, switch it on or off.
+      description: >-
+        Only the fields that are given change. `{"enabled": false}` switches it off, which also works when the server is out of reach for rules.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The rule's `id`.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPRuleInput'
+      responses:
+        '200':
+          description: The rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPRule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags:
+      - MCP debugger
+      operationId: deleteMCPRule
+      summary: Delete a rule.
+      description: The calls it changed keep their mark.
+      security:
+      - authToken: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: The rule's `id`.
+        schema:
+          type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusTrue'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/mcp/runs:
     get:
       tags:
@@ -11363,6 +11494,7 @@ components:
           description: Whether a person can call a tool, from the form or as a repeat (`mcp_debug.repeat`).
         rules_on:
           type: integer
+          description: Rules that spoil answers now.
         base_url:
           type: string
           description: "Agents reach a server at this address and its name."
@@ -11902,6 +12034,11 @@ components:
         truncated:
           type: boolean
           description: The arguments or the answer are not whole here.
+        changed:
+          type:
+          - object
+          - 'null'
+          description: As in `MCPCall`, when a rule spoiled the call on purpose.
     MCPCall:
       type: object
       properties:
@@ -12010,10 +12147,110 @@ components:
           type:
           - object
           - 'null'
-          description: Not used yet.
+          description: "A rule spoiled this call on purpose: no fault of the server. Null: nothing did."
+          properties:
+            rule_id:
+              type: string
+            name:
+              type: string
+              description: The rule's name at that time.
+            what:
+              type: string
+              enum:
+              - delay
+              - error
+              - cut
+              - drop
+              - hide
+            text:
+              type: string
+              description: What it did, in words.
         content:
           type: boolean
           description: "`false`: only names, sizes and times were kept."
+    MCPRuleInput:
+      type: object
+      properties:
+        server:
+          type: string
+          description: The server's `id` or name. Needed for a new rule.
+        tool:
+          type: string
+          description: Exact name of a tool. Empty, every call to the server.
+        action:
+          type: string
+          enum:
+          - delay
+          - error
+          - cut
+          - drop
+          - hide
+          description: "Needed for a new rule. `delay`: hold the call back, then pass it on. `error`: the agent gets `text` as an error of the tool. `cut`: only the first half of each text of the answer is left, `structuredContent` goes. `drop`: the connection breaks without an answer. `hide`: the agent does not see the tool, a call to it is «not found». With `error`, `drop` and `hide` the server is not asked."
+        delay_ms:
+          type: integer
+          minimum: 0
+          maximum: 600000
+          description: For `delay`, from 1.
+        text:
+          type: string
+          maxLength: 10000
+          description: For `error`.
+        name:
+          type: string
+          maxLength: 100
+          description: Made of the action and the tool when it is empty.
+        enabled:
+          type: boolean
+          description: A new rule is on unless this is `false`.
+    MCPRule:
+      type: object
+      required:
+      - id
+      - name
+      - server
+      - tool
+      - action
+      - enabled
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        server:
+          type: string
+          description: The server's `id`.
+        server_name:
+          type: string
+        project:
+          type: string
+          description: That of the server.
+        tool:
+          type: string
+          description: Empty, every call to the server.
+        action:
+          type: string
+          enum:
+          - delay
+          - error
+          - cut
+          - drop
+          - hide
+        delay_ms:
+          type: integer
+        text:
+          type: string
+        enabled:
+          type: boolean
+        why_not:
+          type:
+          - string
+          - 'null'
+          description: "Why it cannot act now, whether it is on or not: `program`, `old_sse`, `not_connected` or `forward_off`. Null: it can."
+        hits:
+          type: integer
+          description: How often it acted.
+        created_at:
+          type: string
     MCPProblem:
       type: object
       required:
@@ -12541,6 +12778,11 @@ components:
                 type:
                 - string
                 - 'null'
+              changed:
+                type:
+                - object
+                - 'null'
+                description: As in `MCPCall`, when a rule spoiled the call on purpose. Null for all other rows.
               event:
                 type:
                 - object

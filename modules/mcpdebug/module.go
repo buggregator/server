@@ -63,6 +63,7 @@ type Module struct {
 	oldSSE      oldSessions
 	own         ownCalls
 	ends        ends
+	rules       ruleSet
 	broadcaster module.Broadcaster
 	models      bool               // module genai is on, see WatchModels
 	events      module.EventStorer // of the feed, nil: no cards
@@ -136,6 +137,9 @@ func (m *Module) OnInit(db *sql.DB) error {
 		}}
 	m.rec.queue = batch.New(2000, 64<<20, 200, 100*time.Millisecond, m.store)
 	if err := m.restore(context.Background()); err != nil {
+		return fmt.Errorf("mcp-debug: %w", err)
+	}
+	if err := m.loadRules(context.Background()); err != nil {
 		return fmt.Errorf("mcp-debug: %w", err)
 	}
 	m.rec.queue.Put(write{}, 0, true) // the limits may be lower than before

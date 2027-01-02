@@ -116,7 +116,7 @@ func (m *Module) getCall(r *http.Request) (any, error) {
 	}
 
 	var explain, nextOK any
-	if c.State == stateProtocol && c.ErrorCode != nil {
+	if c.State == stateProtocol && c.ErrorCode != nil && c.Changed == "" {
 		there := false
 		if c.Method == "tools/call" && *c.ErrorCode == -32602 {
 			if there, err = m.isTool(r.Context(), c); err != nil {

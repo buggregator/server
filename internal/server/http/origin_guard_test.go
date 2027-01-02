@@ -150,6 +150,7 @@ func TestOriginGuard_OtherSite(t *testing.T) {
 		{"call of an mcp tool", evil, "cross-site", "POST", "/api/mcp/call", "", `{"server":"s","tool":"t","confirm":true}`, 403, ""},
 		{"repeat of an mcp call", evil, "cross-site", "POST", "/api/mcp/repeat", "", `{"call_id":"c","confirm":true}`, 403, ""},
 		{"stop of an mcp call", evil, "cross-site", "POST", "/api/mcp/repeat/stop", "", `{"call_id":"c"}`, 403, ""},
+		{"rule for an mcp server", evil, "cross-site", "POST", "/api/mcp/rules", "", `{"server":"s","action":"drop"}`, 403, ""},
 		{"reply to an mcp server", evil, "cross-site", "POST", "/api/mcp/repeat/reply", "", `{"call_id":"c","replies":{}}`, 403, ""},
 		{"message to an mqtt broker", evil, "cross-site", "POST", "/api/mqtt/publish", "", `{"topic":"a","text":"b"}`, 403, ""},
 		{"clearing a retained mqtt message", evil, "cross-site", "POST", "/api/mqtt/publish/clear", "", `{"topic":"a"}`, 403, ""},

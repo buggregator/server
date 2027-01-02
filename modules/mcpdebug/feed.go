@@ -122,10 +122,14 @@ func (m *Module) runCard(ctx context.Context, id string, create bool) error {
 	if c.Content {
 		text = orNull(c.Error)
 	}
-	return m.putCard(ctx, run.Project, key, map[string]any{
+	card := map[string]any{
 		"kind": "run", "run_id": id, "call_id": c.ID, "server": c.ServerName, "tool": c.Name, "state": c.State, "code": c.ErrorCode, "text": text,
 		"client": clientJSON(run.Client, run.ClientTitle, run.ClientVersion), "failed": run.Failed, "calls_total": run.Calls,
-	})
+	}
+	if c.Changed != "" {
+		card["changed"] = raw(c.Changed)
+	}
+	return m.putCard(ctx, run.Project, key, card)
 }
 
 // dropCard takes back a card whose only failure was none. A pinned one stays:
@@ -200,7 +204,10 @@ func (previewMapper) ToPreview(payload json.RawMessage) (json.RawMessage, error)
 
 // ToSearchableText is also the summary of the event in the API.
 func (previewMapper) ToSearchableText(payload json.RawMessage) string {
-	var p struct{ Server, Tool, State, Text string }
+	var p struct {
+		Server, Tool, State, Text string
+		Changed                   *change
+	}
 	_ = json.Unmarshal(payload, &p)
 	name, said := p.Server, p.Text
 	if p.Tool != "" {
@@ -208,6 +215,9 @@ func (previewMapper) ToSearchableText(payload json.RawMessage) string {
 	}
 	if said == "" {
 		said = strings.ReplaceAll(p.State, "_", " ")
+	}
+	if p.Changed != nil {
+		said += " (a rule in Buggregator: " + p.Changed.Name + ")"
 	}
 	return name + ": " + said
 }
