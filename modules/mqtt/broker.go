@@ -552,7 +552,7 @@ func (h *hook) OnWill(cl *lib.Client, w lib.Will) (lib.Will, error) {
 	// again, and a session must not hold the rest.
 	cl.Properties.Will = lib.Will{Flag: w.Flag}
 	// The end of the session does not wait. Its time may have changed since.
-	will.WillDelayInterval = min(w.WillDelayInterval, cl.Properties.Props.SessionExpiryInterval)
+	will.WillDelayInterval = min(w.WillDelayInterval, cl.Properties.Props.SessionExpiryInterval, uint32(sessionTime/time.Second))
 	if will.WillDelayInterval == 0 {
 		return w, nil
 	}

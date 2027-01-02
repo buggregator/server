@@ -217,3 +217,22 @@ func TestBroker_RepeatsAuthMethod(t *testing.T) {
 		t.Errorf("CONNACK without the method: %q", a.in.String())
 	}
 }
+
+// A goodbye that asks for the will and a session for ever.
+func TestBroker_DelayedWillGoodbyeForever(t *testing.T) {
+	s := ownStand(t)
+	own := s.m.front.own
+	s.app(5, "a", delayed("state/a", 0xffffffff, 0xffffffff, 0)).send(append([]byte{0xe0, 7, 4, 5}, seconds(0x11, 0xffffffff)...))
+	for end := time.Now().Add(5 * time.Second); own.wills.Len() == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	for id, p := range own.wills.GetAll() {
+		d := time.Duration(p.Expiry-time.Now().Unix()) * time.Second
+		t.Logf("%s waits %v", id, d)
+		if d > sessionTime+time.Minute {
+			t.Errorf("the will waits %v, over the limit of a day", d)
+		}
+	}
+	if own.wills.Len() != 1 {
+		t.Errorf("%d wait", own.wills.Len())
+	}
+}
