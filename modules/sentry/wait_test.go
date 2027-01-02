@@ -190,8 +190,8 @@ func TestWait_BadParams(t *testing.T) {
 		"logs":   {"level=,", "source=,", "search=%22%22", "level=bad", "order=up", "level=error&level=info", "project="},
 	} {
 		for _, query := range append(more, both...) {
-			if query != "timeout=soon" {
-				query += "&timeout=1ms"
+			if query != "timeout=soon" { // over before the first look: what is wrong is told first
+				query += "&timeout=1ns"
 			}
 			if a := e.wait(what, query); a.code != 400 || a.body["message"] == "" {
 				t.Errorf("%s %s: %d %v", what, query, a.code, a.body)
