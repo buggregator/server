@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"time"
 
@@ -293,8 +295,9 @@ func run() bool {
 		registry.Register(xdebugMod)
 	}
 	// MCP debugger: agents reach their MCP servers through /mcp/{name}.
+	var mcpDebugMod *mcpdebug.Module
 	if enabled.IsEnabled("mcp-debug") {
-		mcpDebugMod := mcpdebug.New(mcpDebugConfig(cfg.MCPDebug, cfg.Auth.Enabled))
+		mcpDebugMod = mcpdebug.New(mcpDebugConfig(cfg.MCPDebug, cfg.Auth.Enabled))
 		defer mcpDebugMod.Close()
 		if genaiMod != nil {
 			mcpDebugMod.WatchModels(genaiMod)
@@ -373,6 +376,10 @@ func run() bool {
 	pluginsMod.SetAddress(cfg.HTTPAddr, cfg.ListenPorts())
 	pluginsMod.SetContainer(selfupdate.InContainer())
 	defer pluginsMod.Close()
+	if mcpDebugMod != nil {
+		own := slices.Collect(maps.Values(cfg.ListenPorts()))
+		mcpDebugMod.SetOwnPort(func(port int) bool { return slices.Contains(own, port) || pluginsMod.Listens(port) })
+	}
 	registry.Register(pluginsMod)
 	if httpDumpMod != nil {
 		registry.Register(httpDumpMod) // catch-all, must be last

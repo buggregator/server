@@ -165,6 +165,7 @@ func (m *Module) recordSignIn(s *signInStep, step string, began time.Time, e *si
 	if n.skip {
 		return
 	}
+	n.client = start(n.client, startLen) // it is kept, also when nobody knows it
 	// A server without a key needs no sign-in, and agents look for one all the same.
 	asked, wasAsked := m.signs.askedOf(s.id)
 	if n.why == stuckNoDescription && !wasAsked {
@@ -197,7 +198,7 @@ func (m *Module) recordSignIn(s *signInStep, step string, began time.Time, e *si
 	defer m.signs.rows.Unlock()
 	row := m.signs.rowOf(s, step, now)
 	if row == nil {
-		row = &signInRow{id: newID(), server: s.id, project: s.project, kind: "sign_in", browser: s.r.UserAgent(), started: began}
+		row = &signInRow{id: newID(), server: s.id, project: s.project, kind: "sign_in", browser: start(s.r.UserAgent(), startLen), started: began}
 		if step != stepBrowser && step != stepBack { // else it is the browser's
 			row.agent = start(s.r.UserAgent(), startLen)
 		}
@@ -210,6 +211,7 @@ func (m *Module) recordSignIn(s *signInStep, step string, began time.Time, e *si
 			row.steps = []signInMark{{Step: stepAsked, State: "ok", At: stamp(asked.at), HTTPStatus: &status, Facts: map[string]any{"hint": asked.hint}, Times: 1}}
 		}
 		m.signs.list = append(m.signs.list, row)
+		m.signs.list = slices.Delete(m.signs.list, 0, max(0, len(m.signs.list)-maxSignIns))
 	}
 	row.client = cmp.Or(n.client, row.client)
 	if name, _ := n.facts["client_name"].(string); name != "" {
@@ -236,7 +238,7 @@ func (o *signIns) rowOf(s *signInStep, step string, now time.Time) *signInRow {
 		case r.server != s.id || r.kind != kind:
 		case !reads && r.client != "" && r.client == s.note.client:
 			return r
-		case r.client == "" && kind == "sign_in" && now.Sub(r.last) < signInReadTogether && (step == stepBrowser || reads && r.browser == s.r.UserAgent()):
+		case r.client == "" && kind == "sign_in" && now.Sub(r.last) < signInReadTogether && (step == stepBrowser || reads && r.browser == start(s.r.UserAgent(), startLen)):
 			return r
 		}
 	}

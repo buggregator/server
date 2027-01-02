@@ -318,6 +318,7 @@ func TestSignIn(t *testing.T) {
 	}
 
 	// After a restart the agent goes on with what it has.
+	s.m.rec.queue.Flush()
 	s = standOn(t, s.db, g.config())
 	b := s.signAgent()
 	b.client = a.client
@@ -415,6 +416,119 @@ func TestSignIn_TheCode(t *testing.T) {
 	}
 }
 
+// The way back is never Buggregator: the code would be in an event, or go on to
+// another MCP server.
+func TestSignIn_BackToUs(t *testing.T) {
+	g := newSignShop(t)
+	s := newStand(t, g.config())
+	s.m.SetOwnPort(func(port int) bool { return port == 8080 })
+	a := s.signAgent()
+	_, port, _ := strings.Cut(strings.TrimPrefix(s.url, "http://"), ":")
+	ours := []string{s.url + "/mcp/other", "http://localhost:" + port + "/mock/x", "http://[::1]:0" + port + "/x", "https://127.0.0.1:" + port + "/x", "http://127.0.0.1:8080/x"}
+	for _, back := range ours {
+		if resp, got := a.register(back); resp.StatusCode != 400 || got["error"] != "invalid_redirect_uri" || len(g.clients) != 0 {
+			t.Errorf("%s: %d %v", back, resp.StatusCode, got)
+		}
+	}
+	a.register("http://127.0.0.1:5/mock/x")
+	for _, port := range []string{port, "8080"} { // a program may take any port
+		a.back = "http://127.0.0.1:" + port + "/mock/x"
+		if resp, _ := s.visit("GET", a.address(), "", ""); resp.StatusCode != 400 {
+			t.Errorf("the browser goes on to port %s: %d", port, resp.StatusCode)
+		}
+	}
+	// Who asked for the page may have named another host than the browser does.
+	a.back = "http://127.0.0.1:41999/mock/x"
+	page, _ := s.visit("GET", a.address(), "", "")
+	signIn, _ := s.visit("GET", page.Header.Get("Location"), "", "")
+	s.m.SetOwnPort(func(port int) bool { return port == 41999 })
+	if resp, _ := s.visit("GET", signIn.Header.Get("Location"), "", ""); resp.StatusCode != 400 || resp.Header.Get("Location") != "" {
+		t.Errorf("the code goes on: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Without a port in the name of the host it is the usual one.
+	r := httptest.NewRequest("GET", "http://bugs.example/", nil)
+	for back, want := range map[string]bool{"http://127.0.0.1/x": true, "https://localhost/x": true, "http://127.0.0.1:81/x": false, "cursor://localhost/x": false} {
+		if got := s.m.atUs(r, back); got != want {
+			t.Errorf("%s: %v", back, got)
+		}
+	}
+}
+
+// What is checked is what goes on, and nothing of it fills the memory.
+func TestSignIn_Parameters(t *testing.T) {
+	g := newSignShop(t)
+	s := newStand(t, g.config())
+	a := s.signAgent()
+	a.register(a.back)
+	for what, more := range map[string]string{"twice": "&code_challenge_method=plain", "a long state": ""} {
+		address := a.address() + more
+		if more == "" {
+			address = strings.Replace(address, "state=its+own", "state="+strings.Repeat("x", maxSignInText), 1)
+		}
+		if resp, _ := s.visit("GET", address, "", ""); resp.StatusCode != 400 {
+			t.Errorf("%s: %d", what, resp.StatusCode)
+		}
+	}
+	if resp, got := a.register("http://127.0.0.1:1/" + strings.Repeat("x", maxSignInText)); resp.StatusCode != 400 {
+		t.Errorf("a long way back: %d %v", resp.StatusCode, got)
+	}
+	a.register(a.back)
+	code := a.arrive().Get("code")
+	before := len(g.asked)
+	form := "client_id=" + fmt.Sprint(a.client["client_id"]) + "&code=" + code
+	if resp, got := s.visit("POST", a.server["token_endpoint"].(string), "application/x-www-form-urlencoded", form+"&grant_type=refresh_token&grant_type=authorization_code"); resp.StatusCode != 400 || got["error"] != "invalid_request" || len(g.asked) != before {
+		t.Errorf("two grants: %d %v", resp.StatusCode, got)
+	}
+	for i := range maxSignIns + 5 { // refused, and each is a sign-in of its own in the list
+		s.visit("GET", a.server["issuer"].(string)+"/authorize?client_id=x"+fmt.Sprint(i), "", "")
+		if i == 0 {
+			s.visit("GET", a.server["issuer"].(string)+"/authorize?client_id="+strings.Repeat("y", 100*startLen), "", "")
+		}
+	}
+	s.m.signs.rows.Lock()
+	for _, r := range s.m.signs.list {
+		if len(r.client) > startLen {
+			t.Errorf("%d characters of a client id are kept", len(r.client))
+		}
+	}
+	if n := len(s.m.signs.list); n > maxSignIns {
+		t.Errorf("%d sign-ins are kept", n)
+	}
+	s.m.signs.rows.Unlock()
+	// A code that waits counts as an open sign-in.
+	s.m.signs.mu.Lock()
+	for i := len(s.m.signs.open) + len(s.m.signs.codes); i < maxSignIns; i++ {
+		s.m.signs.codes[sha256.Sum256([]byte(fmt.Sprint(i)))] = signInOpen{until: time.Now().Add(time.Hour)}
+	}
+	s.m.signs.mu.Unlock()
+	if resp, _ := s.visit("GET", a.address(), "", ""); resp.StatusCode != 503 {
+		t.Errorf("one too many: %d", resp.StatusCode)
+	}
+	if resp, got := a.change(code); resp.StatusCode != 200 {
+		t.Errorf("the code: %d %v", resp.StatusCode, got)
+	}
+}
+
+// A sign-in server may give every agent the same id: each keeps its way back.
+func TestSignIn_SameClient(t *testing.T) {
+	g := newSignShop(t)
+	s := newStand(t, g.config())
+	a, b := s.signAgent(), s.signAgent()
+	a.register(a.back)
+	b.back = "cursor://anysphere.cursor-mcp/oauth/callback"
+	g.mu.Lock()
+	clear(g.clients) // it counts from there
+	g.mu.Unlock()
+	b.register(b.back)
+	if a.client["client_id"] != b.client["client_id"] {
+		t.Fatal(a.client, b.client)
+	}
+	if resp, got := a.change(a.arrive().Get("code")); resp.StatusCode != 200 {
+		t.Errorf("the first agent: %d %v", resp.StatusCode, got)
+	}
+}
+
 // A server may not ask for tokens of another one, nor for a refresh token that
 // another sign-in server gave.
 func TestSignIn_OfAnotherServer(t *testing.T) {
@@ -427,7 +541,17 @@ func TestSignIn_OfAnotherServer(t *testing.T) {
 	g.mu.Lock()
 	g.signInAt = other.as
 	g.mu.Unlock()
-	s.signAgent()
+	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {got["refresh_token"].(string)}}
+	b := s.signAgent()
+	if b.register(b.back); b.client["client_id"] != a.client["client_id"] { // the new sign-in server gives out the id of the old one
+		t.Fatal(b.client)
+	}
+	if resp, got := a.token(refresh); resp.StatusCode != 400 || got["error"] != "invalid_client" || slices.Contains(other.asked, "POST /token") {
+		t.Errorf("the refresh token went on, its client id is known there: %d %v", resp.StatusCode, other.asked)
+	}
+	if _, err := s.db.Exec(`DELETE FROM mcp_signin_clients WHERE issuer = ?`, other.as); err != nil {
+		t.Fatal(err)
+	}
 	if resp, _ := a.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {got["refresh_token"].(string)}}); resp.StatusCode != 400 || slices.Contains(other.asked, "POST /token") {
 		t.Errorf("the refresh token went on: %d %v", resp.StatusCode, other.asked)
 	}
